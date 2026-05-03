@@ -1,0 +1,29 @@
+{
+  "ai_model": "llama3.2:3b",
+  "api_endpoint": "http://localhost:11434/api/generate",
+  "timeout_seconds": 15,
+  "temperature": 0.3,
+  "max_tokens": 256,
+  "output_format": {
+    "sections": [
+      "诊断",
+      "行动",
+      "概率预测"
+    ],
+    "required_keywords": [
+      "买入",
+      "持有",
+      "止损",
+      "观望",
+      "高",
+      "中",
+      "低"
+    ]
+  },
+  "trading_rules": {
+    "position_limit": 0.3,
+    "stop_loss": 0.02,
+    "take_profit": 0.05,
+    "time_window": "T+1/T+2"
+  }
+}

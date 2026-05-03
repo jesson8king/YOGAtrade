@@ -1,0 +1,14 @@
+{
+  "relay_secret": "",
+  "tushare_token": "",
+  "sct_key": "",
+  "qwen_key": "",
+  "deepseek_key": "",
+  "kimi_key": "",
+  "gemini_api_key": "",
+  "kaipanla": {
+    "user_id": "",
+    "token": "",
+    "device_id": ""
+  }
+}

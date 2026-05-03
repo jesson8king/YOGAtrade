@@ -1,0 +1,20 @@
+{
+  "model": "Qwen/Qwen2.5-7B-Instruct",
+  "train": true,
+  "data": "/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base/training_data",
+  "lora_layers": 16,
+  "lora_rank": 16,
+  "lora_scale": 16.0,
+  "batch_size": 1,
+  "iters": 600,
+  "val_batches": 25,
+  "learning_rate": 1e-05,
+  "steps_per_report": 10,
+  "steps_per_eval": 200,
+  "save_every": 200,
+  "max_seq_length": 2048,
+  "grad_checkpoint": true,
+  "test": false,
+  "seed": 42,
+  "adapter_path": "/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base/models/lora/adapters"
+}

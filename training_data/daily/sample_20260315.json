@@ -1,0 +1,18 @@
+{
+  "date": "20260315",
+  "compiled_at": "2026-04-19 15:04:06",
+  "instruction": "你是YOGA短线交易AI。基于以下A股市场数据，分析明日交易机会，给出BUY/WATCH/REJECT决策。目标T+1至T+2内获得3-5%收益。",
+  "input": "## 大盘环境\n评分: 35 | Neutral(上证-0.28% | 深成-0.51% | 创业板-0.63% | rise24% | vol0.92x)",
+  "output": "市场判断: 大盘环境评分较低，外围环境不安全，不宜进场操作\n[REJECT] 协鑫集成: 当前处于派发阶段，且ST未经Test确认，风险较高\n[REJECT] 拓维信息: 当前处于派发阶段，且ST未经Test确认，风险较高\n[REJECT] 拉卡拉: 虽然有吸筹迹象，但UTAD的出现增加了派发的风险，需要进一步观察\n[REJECT] 融发核电: 虽然有Markup迹象，但LPSY的出现增加了派发的风险，需要进一步观察\n[REJECT] 科华数据: 当前处于派发阶段，且ST未经Test确认，风险较高",
+  "label": {
+    "verified": true,
+    "buy_count": 0,
+    "hit_count": 0,
+    "hit_rate": 0,
+    "quality": "neutral",
+    "hits": [],
+    "misses": []
+  },
+  "input_length": 78,
+  "output_length": 251
+}

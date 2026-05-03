@@ -1,0 +1,1173 @@
+{
+  "compiled_at": "2026-03-27 22:31:31",
+  "version": "V8.0",
+  "trade_date": "20260327",
+  "tactics": {
+    "position_tactics": {
+      "301526.SZ": {
+        "action": "WATCH",
+        "support": "10.60",
+        "resistance": "11.35",
+        "stop_loss": "10.50",
+        "target": "11.80",
+        "target_2": "13.00",
+        "entry_zone": "10.60-10.85",
+        "wyckoff_phase": "Phase B",
+        "phase_summary": "处于吸筹区间构建，缩量反弹确认不再下跌。",
+        "composite_man": "主力意图转向温和止血，市场进入磨洋工阶段，成交量阶梯式缩减显示供需平衡。",
+        "watching_trigger": "下周一开盘30分钟内，成交量进一步缩减至10万手以内且股价不跌。",
+        "attack_trigger": "股价放量突破11.25元且Net MF净流入超过3000万元。",
+        "abort_trigger": "股价跌破10.55元且伴随主力资金大幅流出超2000万元。",
+        "battle_summary": "国际复材处于威科夫Phase B吸筹区间，目前缩量反弹确认不再下跌。建议观察“供应枯竭”的持续性，并在股价放量突破11.25元时顺势加仓。若股价跌破10.55元则需立即清仓离场。",
+        "notes": null,
+        "confidence": "75%",
+        "position_limit_pct": "10%",
+        "atr_14": 0.7079,
+        "atr_pct": 6.44,
+        "atr_date": "2026-03-27"
+      },
+      "300265.SZ": {
+        "action": "HOLD/ATTACK",
+        "support": "16.80元",
+        "resistance": "18.40-18.95元",
+        "stop_loss": "16.80元",
+        "target": "20.50元",
+        "target_2": "24.50元",
+        "entry_zone": "17.20-17.55元",
+        "wyckoff_phase": "Phase D (BUEC 二次测试与供应衰竭)",
+        "phase_summary": "股价缩量反弹，触及JAC后止跌，证明空头动能衰竭。",
+        "composite_man": "主力通过小规模锁筹和静默吸纳，完成LPS加固，市场进入‘跌不动’的博弈临界点。",
+        "watching_trigger": null,
+        "attack_trigger": "下周开盘小幅低开至17.40-17.60元，且分时图前30分钟量能保持在地量。",
+        "abort_trigger": "收盘价跌破16.80元防线，或超大单（ELG）单边流出超过5000万元且价格无支撑。",
+        "battle_summary": "通光线缆处于威科夫Phase D阶段，主力通过缩量反抽完成LPS加固，建议在17.40-17.60元区间顺势补仓，止损设在16.80元，目标位分别为20.50元和24.50元。",
+        "notes": null,
+        "confidence": "85%",
+        "position_limit_pct": "20%",
+        "atr_14": 1.3036,
+        "atr_pct": 7.31,
+        "atr_date": "2026-03-27"
+      }
+    },
+    "new_stock_tactics": {},
+    "key_watch_points": [
+      "3月25日放量滞涨",
+      "3月27日收于11.00元",
+      "301526.SZ: 国际复材处于威科夫Phase B吸筹区间，目前缩量反弹确认不再下跌。建议观察“供应枯竭”的持续性，并在股价放量突破11.",
+      "3月26日大跌5.87%回测17.31元",
+      "3月27日温和反弹+3.00%，收于17.83元",
+      "300265.SZ: 通光线缆处于威科夫Phase D阶段，主力通过缩量反抽完成LPS加固，建议在17.40-17.60元区间顺势补仓，止损设"
+    ],
+    "rich_analysis": {
+      "301526.SZ": {
+        "ts_code": "301526.SZ",
+        "stock_name": "国际复材",
+        "is_position": true,
+        "action": "WATCH",
+        "confidence": "75%",
+        "wyckoff_phase": "Phase B",
+        "phase_summary": "处于吸筹区间构建，缩量反弹确认不再下跌。",
+        "composite_man_intent": "主力意图转向温和止血，市场进入磨洋工阶段，成交量阶梯式缩减显示供需平衡。",
+        "watching_trigger": "下周一开盘30分钟内，成交量进一步缩减至10万手以内且股价不跌。",
+        "watching_action": "判定为无供应，持仓待涨。",
+        "attack_trigger": "股价放量突破11.25元且Net MF净流入超过3000万元。",
+        "attack_action": "执行顺势加仓，增加5%仓位。",
+        "abort_trigger_space": "股价跌破10.55元且伴随主力资金大幅流出超2000万元。",
+        "abort_trigger_time": null,
+        "abort_action": "立即清仓离场，保全本金安全。",
+        "entry_zone": "10.60-10.85",
+        "stop_loss": "10.50",
+        "target_1": "11.80",
+        "target_2": "13.00",
+        "support": "10.60",
+        "resistance": "11.35",
+        "vwap": null,
+        "ma20": null,
+        "position_limit_pct": "10%",
+        "atr_14": null,
+        "volume_signal": "极致缩量，成交量连续两日萎缩，较3月25日巨量减幅超50%。",
+        "money_flow_signal": "今日主力净流入约1452.33万元，扭转了连续两日的净流出态势。",
+        "key_price_events": [
+          "3月25日放量滞涨",
+          "3月27日收于11.00元"
+        ],
+        "catalyst": null,
+        "battle_summary": "国际复材处于威科夫Phase B吸筹区间，目前缩量反弹确认不再下跌。建议观察“供应枯竭”的持续性，并在股价放量突破11.25元时顺势加仓。若股价跌破10.55元则需立即清仓离场。",
+        "notes": null
+      },
+      "300265.SZ": {
+        "ts_code": "300265.SZ",
+        "stock_name": "通光线缆",
+        "is_position": true,
+        "action": "HOLD/ATTACK",
+        "confidence": "85%",
+        "wyckoff_phase": "Phase D (BUEC 二次测试与供应衰竭)",
+        "phase_summary": "股价缩量反弹，触及JAC后止跌，证明空头动能衰竭。",
+        "composite_man_intent": "主力通过小规模锁筹和静默吸纳，完成LPS加固，市场进入‘跌不动’的博弈临界点。",
+        "watching_trigger": null,
+        "watching_action": null,
+        "attack_trigger": "下周开盘小幅低开至17.40-17.60元，且分时图前30分钟量能保持在地量。",
+        "attack_action": "执行【顺势补仓】，回补昨日减掉的10%仓位。",
+        "abort_trigger_space": "收盘价跌破16.80元防线，或超大单（ELG）单边流出超过5000万元且价格无支撑。",
+        "abort_trigger_time": null,
+        "abort_action": "立即【执行离场】，保全原始本金安全。",
+        "entry_zone": "17.20-17.55元",
+        "stop_loss": "16.80元",
+        "target_1": "20.50元",
+        "target_2": "24.50元",
+        "support": "16.80元",
+        "resistance": "18.40-18.95元",
+        "vwap": null,
+        "ma20": null,
+        "position_limit_pct": "20%",
+        "atr_14": null,
+        "volume_signal": "缩量上涨，成交量大幅缩减。",
+        "money_flow_signal": "今日主力净流入约1831.75万元，ELG净流入1322.47万元。",
+        "key_price_events": [
+          "3月26日大跌5.87%回测17.31元",
+          "3月27日温和反弹+3.00%，收于17.83元"
+        ],
+        "catalyst": null,
+        "battle_summary": "通光线缆处于威科夫Phase D阶段，主力通过缩量反抽完成LPS加固，建议在17.40-17.60元区间顺势补仓，止损设在16.80元，目标位分别为20.50元和24.50元。",
+        "notes": null
+      }
+    }
+  },
+  "rich_analysis": {
+    "301526.SZ": {
+      "ts_code": "301526.SZ",
+      "stock_name": "国际复材",
+      "is_position": true,
+      "action": "WATCH",
+      "confidence": "75%",
+      "wyckoff_phase": "Phase B",
+      "phase_summary": "处于吸筹区间构建，缩量反弹确认不再下跌。",
+      "composite_man_intent": "主力意图转向温和止血，市场进入磨洋工阶段，成交量阶梯式缩减显示供需平衡。",
+      "watching_trigger": "下周一开盘30分钟内，成交量进一步缩减至10万手以内且股价不跌。",
+      "watching_action": "判定为无供应，持仓待涨。",
+      "attack_trigger": "股价放量突破11.25元且Net MF净流入超过3000万元。",
+      "attack_action": "执行顺势加仓，增加5%仓位。",
+      "abort_trigger_space": "股价跌破10.55元且伴随主力资金大幅流出超2000万元。",
+      "abort_trigger_time": null,
+      "abort_action": "立即清仓离场，保全本金安全。",
+      "entry_zone": "10.60-10.85",
+      "stop_loss": "10.50",
+      "target_1": "11.80",
+      "target_2": "13.00",
+      "support": "10.60",
+      "resistance": "11.35",
+      "vwap": null,
+      "ma20": null,
+      "position_limit_pct": "10%",
+      "atr_14": null,
+      "volume_signal": "极致缩量，成交量连续两日萎缩，较3月25日巨量减幅超50%。",
+      "money_flow_signal": "今日主力净流入约1452.33万元，扭转了连续两日的净流出态势。",
+      "key_price_events": [
+        "3月25日放量滞涨",
+        "3月27日收于11.00元"
+      ],
+      "catalyst": null,
+      "battle_summary": "国际复材处于威科夫Phase B吸筹区间，目前缩量反弹确认不再下跌。建议观察“供应枯竭”的持续性，并在股价放量突破11.25元时顺势加仓。若股价跌破10.55元则需立即清仓离场。",
+      "notes": null
+    },
+    "300265.SZ": {
+      "ts_code": "300265.SZ",
+      "stock_name": "通光线缆",
+      "is_position": true,
+      "action": "HOLD/ATTACK",
+      "confidence": "85%",
+      "wyckoff_phase": "Phase D (BUEC 二次测试与供应衰竭)",
+      "phase_summary": "股价缩量反弹，触及JAC后止跌，证明空头动能衰竭。",
+      "composite_man_intent": "主力通过小规模锁筹和静默吸纳，完成LPS加固，市场进入‘跌不动’的博弈临界点。",
+      "watching_trigger": null,
+      "watching_action": null,
+      "attack_trigger": "下周开盘小幅低开至17.40-17.60元，且分时图前30分钟量能保持在地量。",
+      "attack_action": "执行【顺势补仓】，回补昨日减掉的10%仓位。",
+      "abort_trigger_space": "收盘价跌破16.80元防线，或超大单（ELG）单边流出超过5000万元且价格无支撑。",
+      "abort_trigger_time": null,
+      "abort_action": "立即【执行离场】，保全原始本金安全。",
+      "entry_zone": "17.20-17.55元",
+      "stop_loss": "16.80元",
+      "target_1": "20.50元",
+      "target_2": "24.50元",
+      "support": "16.80元",
+      "resistance": "18.40-18.95元",
+      "vwap": null,
+      "ma20": null,
+      "position_limit_pct": "20%",
+      "atr_14": null,
+      "volume_signal": "缩量上涨，成交量大幅缩减。",
+      "money_flow_signal": "今日主力净流入约1831.75万元，ELG净流入1322.47万元。",
+      "key_price_events": [
+        "3月26日大跌5.87%回测17.31元",
+        "3月27日温和反弹+3.00%，收于17.83元"
+      ],
+      "catalyst": null,
+      "battle_summary": "通光线缆处于威科夫Phase D阶段，主力通过缩量反抽完成LPS加固，建议在17.40-17.60元区间顺势补仓，止损设在16.80元，目标位分别为20.50元和24.50元。",
+      "notes": null
+    }
+  },
+  "market_regime": {
+    "bucket": "退潮反抽/震荡",
+    "confidence": 0.7,
+    "above_ma5_ratio": 81.31,
+    "down_count": 0,
+    "highest_board": 0,
+    "summary": "",
+    "risk_advice": "严格执行主题回避：所有避免层级主题下的个股均不得进入最终关注清单，仅保留防御性板块（金融、公用事业）且与避免主题关联度低的标的",
+    "position_limit": 0.05,
+    "best_strategy": "",
+    "strategy_win_rates": {},
+    "decay_warnings": [],
+    "risk_themes": [
+      "有色金属: 主题热度较高，趋势为新起，资金流入强劲，但整体评分偏低且处于避免层级，短期拉升后存在次日风险惩罚，需谨慎观察。（证据：热度=70.00；趋势=new；主题得分=34.00；梯队=避免）（历史标签=样本不足，样本=5，次日(T+1)胜率=80",
+      "电子-半导体-半导体设备: 主题热度高但趋势向下，整体评分低且处于避免层级，资金流入尚可但短期动量偏弱，不符合高盈亏比条件。（证据：热度=75.00；趋势=down；主题得分=33.00；梯队=避免）",
+      "医药生物-化学制药-化学制剂: 主题评分低，趋势向下，处于避免层级，尽管短期涨幅较大，但次日风险惩罚极高，拥挤度偏高，追涨风险极大。（证据：主题得分=23.00；趋势=down；梯队=避免；次日风险惩罚=-5.30）",
+      "汽车-汽车整车-乘用车: 主题评分极低，处于避免层级，资金流偏弱，拥挤度极高，整体结构不健康，无参与价值。（证据：主题得分=16.00；梯队=避免；人气集中度=0.16；3日资金净流入(亿元)=5.83）",
+      "计算机-软件开发-垂直应用软件: 数据缺失严重（是否找到数据=否），主题评分极低，无法进行有效分析，风险不可控。（证据：是否找到数据=否；主题得分=12.00；梯队=避免）",
+      "新能源汽车: 概念评分尚可，资金流入强劲，但趋势向下且处于避免层级，需等待趋势转强信号。（证据：主题得分=41.00；趋势=down；梯队=避免；3日资金净流入(亿元)=453.63）（历史标签=样本不足，样本=1，次日(T+1)胜率=100.00%）",
+      "创新药: 趋势为新起，资金流入积极，广度结构较好，但评分不高、处于避免层级，且短期涨幅大、次日风险惩罚高，需防范回撤。（证据：趋势=new；主题得分=31.00；梯队=避免；3日资金净流入(亿元)=85.87）",
+      "机器人: 主题热度高但趋势向下，评分低且处于避免层级，资金流和广度结构均偏弱，不符合关注条件。（证据：热度=70.00；趋势=down；主题得分=25.00；梯队=避免）"
+    ],
+    "industry_rankings": [
+      {
+        "name": "电子-半导体-半导体设备",
+        "heat": 75,
+        "trend": "下降"
+      },
+      {
+        "name": "有色金属",
+        "heat": 70,
+        "trend": "新进"
+      },
+      {
+        "name": "医药生物-化学制药-化学制剂",
+        "heat": 65,
+        "trend": "下降"
+      },
+      {
+        "name": "计算机-软件开发-垂直应用软件",
+        "heat": 60,
+        "trend": "新进"
+      },
+      {
+        "name": "汽车-汽车整车-乘用车",
+        "heat": 55,
+        "trend": "新进"
+      }
+    ]
+  },
+  "sector_intel": {
+    "leading": [],
+    "watching": [],
+    "avoid": [
+      {
+        "name": "医药生物-化学制药-化学制剂",
+        "next_day_penalty": -5.3
+      },
+      {
+        "name": "创新药",
+        "next_day_penalty": -4.5
+      },
+      {
+        "name": "有色金属",
+        "next_day_penalty": -1.8
+      },
+      {
+        "name": "汽车-汽车整车-乘用车",
+        "next_day_penalty": -0.0
+      },
+      {
+        "name": "电子-半导体-半导体设备",
+        "next_day_penalty": -0.0
+      },
+      {
+        "name": "机器人",
+        "next_day_penalty": -0.0
+      },
+      {
+        "name": "国产芯片",
+        "next_day_penalty": -0.0
+      },
+      {
+        "name": "人工智能",
+        "next_day_penalty": -0.0
+      },
+      {
+        "name": "新能源汽车",
+        "next_day_penalty": -0.0
+      },
+      {
+        "name": "计算机-软件开发-垂直应用软件",
+        "next_day_penalty": -0.0
+      }
+    ],
+    "decay": [],
+    "overnight_risk": {
+      "医药生物-化学制药-化学制剂": -5.3,
+      "创新药": -4.5,
+      "有色金属": -1.8
+    },
+    "hot_sectors": [],
+    "weak_sectors": [],
+    "sector_strength": {
+      "date": "",
+      "strong": [],
+      "weak": [],
+      "neutral": []
+    }
+  },
+  "highwin_stocks": [
+    {
+      "code": "600900",
+      "ts_code": "600900.SH",
+      "name": "长江电力",
+      "strategy_type": "公用事业-电力｜全市场回调吸筹",
+      "action": "观察",
+      "confidence": 0.65,
+      "entry_conservative": 27.1,
+      "entry_aggressive": 27.18,
+      "position_size": 0.06,
+      "stop_individual": "结构性证伪：收盘价放量跌破5日及20日均线，且当日资金流资金流_1日连续两日转负；行为确认：人气排名快速跌出500名；开盘后快速下跌超过-1%且无资金回流迹象；量能显著萎缩（如量比<0.50）或放量下跌（量比>1.50且下跌）",
+      "bear_score": 4.0,
+      "bear_conclusion": "观察",
+      "next_day_verify": "",
+      "entry_reason": "基",
+      "risks": "防御品种，资金流入但量能极小，上涨弹性不足，易沦为市场避险情绪退潮后的滞涨票；公用事业板块轮动缓慢，低换手率可能缺乏弹性；若大盘调整，防御性虽强但上涨动力不足",
+      "key_indicators": {
+        "money_flow_1d": -2.11,
+        "money_flow_3d": null,
+        "money_flow_5d": null,
+        "rsi_14": 56.59,
+        "vwap_position": null,
+        "popular_rank_change_3d": null,
+        "turnover_rate": 0.28
+      }
+    },
+    {
+      "code": "300059",
+      "ts_code": "300059.SZ",
+      "name": "东方财富",
+      "strategy_type": "非银金融-证券｜高胜率策略:低波动超低相对强弱指数",
+      "action": "观察",
+      "confidence": 0.6,
+      "entry_conservative": 19.21,
+      "entry_aggressive": 19.52,
+      "position_size": 0.06,
+      "stop_individual": "个股级证伪：股价放量跌破前一日最低价，或分时图呈现持续无量阴跌，资金流(资金流_1日)转负；题材级证伪：券商/大金融板块整体走弱（如板块指数跌幅>1%），市场情绪转向防御；开盘后快速下跌且无资金回流，股价跌破前一日最低价；量能不足（如量比<0.80）或分时图持续无量阴跌",
+      "bear_score": 5.0,
+      "bear_conclusion": "观察",
+      "next_day_verify": "",
+      "entry_reason": "收",
+      "risks": "券商权重，相对强弱指数低位但股价在均线下，属左侧博弈；板块未明确启动前，易陷入低位阴跌磨底；作为大市值券商股，弹性可能不足；若市场整体缩量，板块难以持续",
+      "key_indicators": {
+        "money_flow_1d": null,
+        "money_flow_3d": null,
+        "money_flow_5d": null,
+        "rsi_14": null,
+        "vwap_position": null,
+        "popular_rank_change_3d": null,
+        "turnover_rate": null
+      }
+    },
+    {
+      "code": "600030",
+      "ts_code": "600030.SH",
+      "name": "中信证券",
+      "strategy_type": "非银金融-证券｜高胜率策略:低波动超低相对强弱指数",
+      "action": "观察",
+      "confidence": 0.55,
+      "entry_conservative": 24.26,
+      "entry_aggressive": 24.34,
+      "position_size": 0.06,
+      "stop_individual": "个股级证伪：股价跌破前一日低点且反弹无力，资金流(资金流_1日)转为大幅净流出；题材级证伪：券商板块指数走弱，市场无风险偏好提升迹象，资金流向其他题材；开盘后量能萎缩且股价弱于板块，或快速下跌超过-1%；券商板块指数开盘即走弱，板块内多数个股下跌",
+      "bear_score": 5.0,
+      "bear_conclusion": "观察",
+      "next_day_verify": "",
+      "entry_reason": "收",
+      "risks": "券商龙头，逻辑同东方财富，均为埋伏左侧；板块启动需大量资金，当前市场环境尚不支持；作为权重股，弹性可能小于小盘券商；若市场无量，板块难以持续",
+      "key_indicators": {
+        "money_flow_1d": null,
+        "money_flow_3d": null,
+        "money_flow_5d": null,
+        "rsi_14": null,
+        "vwap_position": null,
+        "popular_rank_change_3d": null,
+        "turnover_rate": null
+      }
+    },
+    {
+      "code": "605028",
+      "ts_code": "605028.SH",
+      "name": "世茂能源",
+      "strategy_type": "观察",
+      "action": "置信度=0.60",
+      "confidence": 0.6,
+      "entry_conservative": 28.37,
+      "entry_aggressive": 29.13,
+      "position_size": 0.05,
+      "stop_individual": "个股级：收盘价跌破5日均线或当日分时图出现放量（换手率>8%）下跌。题材级：电力/环保板块整体走弱，板块内多只核心股出现大幅下跌。",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "2",
+      "risks": "策略突破信号可能为假突破，当日涨幅5.81%后存在获利盘抛压。 | [空头观点] 放量大涨触发突破信号，但涨幅近6%且换手偏高，易成短期高点。追高易套，需等待回踩验证。",
+      "key_indicators": {
+        "money_flow_1d": null,
+        "money_flow_3d": null,
+        "money_flow_5d": null,
+        "rsi_14": null,
+        "vwap_position": null,
+        "popular_rank_change_3d": null,
+        "turnover_rate": 4.26
+      }
+    },
+    {
+      "code": "300483",
+      "ts_code": "300483.SZ",
+      "name": "首华燃气",
+      "strategy_type": "观察",
+      "action": "置信度=0.55",
+      "confidence": 0.55,
+      "entry_conservative": 22.03,
+      "entry_aggressive": 23.85,
+      "position_size": 0.05,
+      "stop_individual": "个股级：收盘价跌破20日均线或出现放量（换手率>20%）下跌。题材级：天然气/油气开采板块情绪退潮，板块指数大幅走弱。",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "V",
+      "risks": "当日涨幅2.10%，换手率高达17.53%，筹码交换剧烈，存在短期调整风险。",
+      "key_indicators": {
+        "money_flow_1d": null,
+        "money_flow_3d": null,
+        "money_flow_5d": null,
+        "rsi_14": 60.69,
+        "vwap_position": null,
+        "popular_rank_change_3d": 79.0,
+        "turnover_rate": 17.53
+      }
+    },
+    {
+      "code": "300769",
+      "ts_code": "300769.SZ",
+      "name": "德方纳米",
+      "strategy_type": "观察",
+      "action": "置信度=0.50",
+      "confidence": 0.5,
+      "entry_conservative": 44.49,
+      "entry_aggressive": 47.54,
+      "position_size": 0.05,
+      "stop_individual": "个股级：收盘价跌破5日均线或当日分时图出现连续大单卖出。题材级：锂电池/储能板块整体转弱，龙头股出现大幅回调。",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "V",
+      "risks": "相对强弱指数为67.01，处于相对高位，当日涨幅5.11%，追高风险较大。 | [空头观点] 单日大涨超5%且相对强弱指数偏高，属典型追高风险。锂电池板块持续性存疑，易成板块轮动末期补涨。",
+      "key_indicators": {
+        "money_flow_1d": 2.08,
+        "money_flow_3d": null,
+        "money_flow_5d": null,
+        "rsi_14": 67.01,
+        "vwap_position": null,
+        "popular_rank_change_3d": null,
+        "turnover_rate": 13.06
+      }
+    },
+    {
+      "code": "600249",
+      "ts_code": "600249.SH",
+      "name": "两面针",
+      "strategy_type": "观察",
+      "action": "置信度=0.50",
+      "confidence": 0.5,
+      "entry_conservative": 5.9,
+      "entry_aggressive": 6.37,
+      "position_size": 0.05,
+      "stop_individual": "个股级：收盘价跌破5日均线或当日换手率异常放大（>15%）但股价下跌。题材级：市场风格切换至大盘股，小盘题材股普遍失血。",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "V",
+      "risks": "题材概念较为小众，缺乏板块联动效应，走势可能独立且波动大。 | [空头观点] 冷门题材独立走势，资金流入微弱但涨幅近6%。缺乏板块效应支撑，延续性差，易快速回落。",
+      "key_indicators": {
+        "money_flow_1d": null,
+        "money_flow_3d": null,
+        "money_flow_5d": null,
+        "rsi_14": null,
+        "vwap_position": null,
+        "popular_rank_change_3d": 2801.0,
+        "turnover_rate": 8.82
+      }
+    },
+    {
+      "code": "603288",
+      "ts_code": "603288.SH",
+      "name": "海天味业",
+      "strategy_type": "观察",
+      "action": "置信度=0.60",
+      "confidence": 0.6,
+      "entry_conservative": 37.28,
+      "entry_aggressive": 39.7,
+      "position_size": 0.05,
+      "stop_individual": "1) 个股级证伪：股价放量跌破5日均线或当日最低点，资金流入转为流出。2) 题材级证伪：食品饮料板块整体走弱，市场风格切换至其他方向。",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "2",
+      "risks": "当日涨幅较大，相对强弱指数偏高，存在短期获利盘抛压。若次日直接低开低走，则信号失效。",
+      "key_indicators": {
+        "money_flow_1d": 5.55,
+        "money_flow_3d": null,
+        "money_flow_5d": null,
+        "rsi_14": 65.5,
+        "vwap_position": null,
+        "popular_rank_change_3d": null,
+        "turnover_rate": null
+      }
+    },
+    {
+      "code": "301626",
+      "ts_code": "301626.SZ",
+      "name": "苏州天脉",
+      "strategy_type": "观察",
+      "action": "置信度=0.55",
+      "confidence": 0.55,
+      "entry_conservative": 245.32,
+      "entry_aggressive": 257.0,
+      "position_size": 0.05,
+      "stop_individual": "1) 个股级证伪：股价放量跌破VWAP支撑位（对应VWAP位置=0.80），或RPS强度快速回落。2) 题材级证伪：消费电子/手机产业链板块情绪退潮，资金大幅流出。",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "2",
+      "risks": "pop_peak_drop_ratio显示人气从高点回落，当日涨幅近8%，追高风险大。",
+      "key_indicators": {
+        "money_flow_1d": null,
+        "money_flow_3d": 1.07,
+        "money_flow_5d": null,
+        "rsi_14": null,
+        "vwap_position": 0.8,
+        "popular_rank_change_3d": null,
+        "turnover_rate": null
+      }
+    },
+    {
+      "code": "600251",
+      "ts_code": "600251.SH",
+      "name": "冠农股份",
+      "strategy_type": "观察",
+      "action": "置信度=0.50",
+      "confidence": 0.5,
+      "entry_conservative": 11.09,
+      "entry_aggressive": 11.74,
+      "position_size": 0.05,
+      "stop_individual": "1) 个股级证伪：股价放量跌破关键支撑位（如VWAP支撑或5日均线），RPS强度显著下降。2) 题材级证伪：农业、食品等防御性板块被市场抛弃，资金流向进攻性板块。",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "2",
+      "risks": "td13_sell_count=12存在潜在卖出信号，需警惕。当日涨幅6.24%，短期有调整压力。 | [空头观点] RPS高但涨幅已大，且出现TD序列卖出信号。多头逻辑以“等待更好时机”结尾，暴露底",
+      "key_indicators": {
+        "money_flow_1d": null,
+        "money_flow_3d": null,
+        "money_flow_5d": null,
+        "rsi_14": null,
+        "vwap_position": 0.32,
+        "popular_rank_change_3d": null,
+        "turnover_rate": null
+      }
+    },
+    {
+      "code": "300803",
+      "ts_code": "300803.SZ",
+      "name": "指南针",
+      "strategy_type": "观察",
+      "action": "置信度=0.65",
+      "confidence": 0.65,
+      "entry_conservative": 98.4,
+      "entry_aggressive": 99.21,
+      "position_size": 0.05,
+      "stop_individual": "个股级证伪：次日收盘价跌破今日阳线实体中点，或盘中出现放量（如成交额超过昨日1.80倍）滞涨或下跌。题材级证伪：金融科技/人工智能题材整体退潮，同概念股（如东方财富）表现疲软，市场风险偏好下降。",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "收",
+      "risks": "流通市值相对较小（595.65亿），波动可能较大。若市场偏好转向防御，成长型金融科技股可能承压。 | [空头观点] 金融科技弹性大，但已反弹。RPS仅为2，说明相对强度极弱，资金流入或为自救，难言反转",
+      "key_indicators": {
+        "money_flow_1d": null,
+        "money_flow_3d": null,
+        "money_flow_5d": null,
+        "rsi_14": 28.82,
+        "vwap_position": null,
+        "popular_rank_change_3d": 45.0,
+        "turnover_rate": null
+      }
+    },
+    {
+      "code": "600183",
+      "ts_code": "600183.SH",
+      "name": "生益科技",
+      "strategy_type": "观察",
+      "action": "置信度=0.55",
+      "confidence": 0.55,
+      "entry_conservative": 54.75,
+      "entry_aggressive": 56.14,
+      "position_size": 0.05,
+      "stop_individual": "1. 个股级证伪：放量跌破前一日低点，或相对强弱指数再次拐头向下。2. 题材级证伪：华为产业链、消费电子板块整体走弱，市场资金流出科技股。",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "收",
+      "risks": "电子板块受市场情绪影响较大，若大盘调整，该股可能跟随补跌。当日已收阴线，存在惯性下跌风险。 | [空头观点] 当日收跌，资金流入或为左侧布局。多头逻辑明确“需观察是否止跌”，未提供任何进攻信号。",
+      "key_indicators": {
+        "money_flow_1d": null,
+        "money_flow_3d": null,
+        "money_flow_5d": null,
+        "rsi_14": 33.73,
+        "vwap_position": 0.11,
+        "popular_rank_change_3d": null,
+        "turnover_rate": null
+      }
+    },
+    {
+      "code": "002471",
+      "ts_code": "002471.SZ",
+      "name": "中超控股",
+      "strategy_type": "观察",
+      "action": "置信度=0.60",
+      "confidence": 0.6,
+      "entry_conservative": 8.6,
+      "entry_aggressive": 8.9,
+      "position_size": 0.05,
+      "stop_individual": "个股级证伪：股价放量跌破5日均线或当日最低点，且资金流向转为持续净流出。题材级证伪：机器人、低空经济等核心题材板块整体走弱，市场情绪转向避险或资金切换至其他主线。",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "2",
+      "risks": "高换手率可能意味着筹码松动或短期博弈激烈，若次日承接不力易出现快速回调。相对强弱指数 53.95处于中性，但若市场整体调整，该股可能因前期活跃而补跌。",
+      "key_indicators": {
+        "money_flow_1d": null,
+        "money_flow_3d": 4.02,
+        "money_flow_5d": null,
+        "rsi_14": null,
+        "vwap_position": null,
+        "popular_rank_change_3d": null,
+        "turnover_rate": null
+      }
+    },
+    {
+      "code": "002497",
+      "ts_code": "002497.SZ",
+      "name": "雅化集团",
+      "strategy_type": "观察",
+      "action": "置信度=0.55",
+      "confidence": 0.55,
+      "entry_conservative": 23.88,
+      "entry_aggressive": 24.2,
+      "position_size": 0.05,
+      "stop_individual": "个股级证伪：股价跌破昨日阳线实体中部或5日均线，且伴随量能萎缩或放量下跌。相对强度丢失，走势弱于锂电池板块指数。题材级证伪：新能源汽车产业链整体退潮，市场风险偏好下降，资金流出周期/资源类板块。",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "2",
+      "risks": "当日涨幅接近5%，存在短期获利盘压力。volume_signal=1显示放量，但需区分是启动量还是出货量。若次日无法维持强势，容易形成短期高点。 | [空头观点] 当日涨幅近5%，已部分透支突破信号。",
+      "key_indicators": {
+        "money_flow_1d": null,
+        "money_flow_3d": null,
+        "money_flow_5d": null,
+        "rsi_14": null,
+        "vwap_position": null,
+        "popular_rank_change_3d": 871.0,
+        "turnover_rate": null
+      }
+    },
+    {
+      "code": "600256",
+      "ts_code": "600256.SH",
+      "name": "广汇能源",
+      "strategy_type": "entry",
+      "action": "置信度=0.65",
+      "confidence": 0.65,
+      "entry_conservative": 6.97,
+      "entry_aggressive": 7.02,
+      "position_size": 0.05,
+      "stop_individual": "结构性证伪：收盘价跌破MA20或MA60。行为确认：当日资金流资金流_1日转负且放量下跌（如跌幅超-3%）。",
+      "bear_score": 0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "V",
+      "risks": "隔夜油气板块情绪转弱，今日涨幅较大可能面临获利回吐，人气榜排名靠后显示关注度不足。 | [空头观点] 多头多次推荐但理由矛盾（人气下滑与策略看多）。当日涨幅已大，资金流入或为拉高出货，追高风险高。",
+      "key_indicators": {
+        "money_flow_1d": 2.14,
+        "money_flow_3d": null,
+        "money_flow_5d": null,
+        "rsi_14": null,
+        "vwap_position": null,
+        "popular_rank_change_3d": null,
+        "turnover_rate": null
+      }
+    },
+    {
+      "code": "688390",
+      "ts_code": "688390.SH",
+      "name": "固德威",
+      "strategy_type": "观察",
+      "action": "置信度=0.55",
+      "confidence": 0.55,
+      "entry_conservative": 97.38,
+      "entry_aggressive": 99.45,
+      "position_size": 0.05,
+      "stop_individual": "个股级证伪：股价放量跌破3月27日K线实体下沿或5日均线，且日内无反抽。题材级证伪：光伏/储能板块指数出现明显破位下跌，或板块内核心权重股（如阳光电源、宁德时代）大幅走弱，资金流出新能源赛道。",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "2",
+      "risks": "相对强弱指数 58.38接近超买区域，短期上涨空间可能受限。人气排名909位较低，市场关注度不足。科创板流动性风险，且当日涨幅2.21%后存在技术性回调压力。 | [空头观点] 光伏赛道整体疲软，个股",
+      "key_indicators": {
+        "money_flow_1d": null,
+        "money_flow_3d": null,
+        "money_flow_5d": null,
+        "rsi_14": 58.38,
+        "vwap_position": null,
+        "popular_rank_change_3d": null,
+        "turnover_rate": null
+      }
+    },
+    {
+      "code": "600487",
+      "ts_code": "600487.SH",
+      "name": "亨通光电",
+      "strategy_type": "观察",
+      "action": "置信度=0.60",
+      "confidence": 0.6,
+      "entry_conservative": 47.21,
+      "entry_aggressive": 48.95,
+      "position_size": 0.05,
+      "stop_individual": "个股级证伪：放量跌破前一日阳线实体下沿或分时均线持续压制；相对强度丢失，板块内排名落后。题材级证伪：光通信/5G板块整体转弱，资金大幅流出相关概念。",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "2",
+      "risks": "相对强弱指数已接近60，若次日高开过多易引发获利回吐；板块轮动过快可能导致资金切换。 | [空头观点] 题材过多过杂，缺乏核心主线。RPS 99+相对强弱指数接近60，显示短期过热，需防利好出尽。",
+      "key_indicators": {
+        "money_flow_1d": 3.12,
+        "money_flow_3d": null,
+        "money_flow_5d": null,
+        "rsi_14": 59.53,
+        "vwap_position": 0.89,
+        "popular_rank_change_3d": null,
+        "turnover_rate": null
+      }
+    },
+    {
+      "code": "300383",
+      "ts_code": "300383.SZ",
+      "name": "光环新网",
+      "strategy_type": "观察",
+      "action": "置信度=0.55",
+      "confidence": 0.55,
+      "entry_conservative": 15.97,
+      "entry_aggressive": 17.33,
+      "position_size": 0.05,
+      "stop_individual": "个股级证伪：放量跌破当日低点或分时均线；换手率维持高位但股价滞涨或下跌。题材级证伪：算力/人工智能服务器板块集体退潮，资金大幅流出。",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "2",
+      "risks": "高换手率可能意味着筹码松动或分歧巨大；近期涨幅后存在调整压力。 | [空头观点] 算力概念边缘票，资金流入但股价滞涨（仅涨1.46%）。换手率高企，有放量滞涨的出货嫌疑。",
+      "key_indicators": {
+        "money_flow_1d": null,
+        "money_flow_3d": null,
+        "money_flow_5d": null,
+        "rsi_14": null,
+        "vwap_position": null,
+        "popular_rank_change_3d": null,
+        "turnover_rate": 13.41
+      }
+    },
+    {
+      "code": "688313",
+      "ts_code": "688313.SH",
+      "name": "仕佳光子",
+      "strategy_type": "观察",
+      "action": "置信度=0.50",
+      "confidence": 0.5,
+      "entry_conservative": 82.51,
+      "entry_aggressive": 88.6,
+      "position_size": 0.05,
+      "stop_individual": "个股级证伪：股价回落至突破位置下方且放量；资金流入中断（资金流_1日转负）。题材级证伪：CPO/光通信板块高开低走或集体转弱。",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "2",
+      "risks": "人气排名较低，市场关注度不足可能导致流动性或持续性风险；相对强弱指数 57.25处于中性偏高位置。 | [空头观点] CPO概念后排股，信号触发但涨幅有限，人气一般。板块内卷严重，后排个股跟风意愿弱。",
+      "key_indicators": {
+        "money_flow_1d": null,
+        "money_flow_3d": null,
+        "money_flow_5d": null,
+        "rsi_14": 57.25,
+        "vwap_position": null,
+        "popular_rank_change_3d": null,
+        "turnover_rate": null
+      }
+    },
+    {
+      "code": "002891",
+      "ts_code": "002891.SZ",
+      "name": "中宠股份",
+      "strategy_type": "观察",
+      "action": "置信度=0.60",
+      "confidence": 0.6,
+      "entry_conservative": 37.14,
+      "entry_aggressive": 38.71,
+      "position_size": 0.05,
+      "stop_individual": "个股级证伪：股价跌破今日阳线实体下沿（即今日涨幅的1/2位置），或出现放量下跌（量比>1.50且下跌）。题材级证伪：宠物经济或消费板块整体走弱，板块内无涨停或领涨股出现。",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "5",
+      "risks": "日内涨幅已超3%，存在获利盘兑现压力。人气排名改善幅度大，但基础排名仍靠后，持续性存疑。 | [空头观点] 当日涨3.78%但资金流入极弱，显示跟风盘不足。消费股弹性差，次日承接力堪忧。",
+      "key_indicators": {
+        "money_flow_1d": 0.3,
+        "money_flow_3d": null,
+        "money_flow_5d": null,
+        "rsi_14": 34.68,
+        "vwap_position": null,
+        "popular_rank_change_3d": 894.0,
+        "turnover_rate": null
+      }
+    },
+    {
+      "code": "002182",
+      "ts_code": "002182.SZ",
+      "name": "宝武镁业",
+      "strategy_type": "观察",
+      "action": "置信度=0.55",
+      "confidence": 0.55,
+      "entry_conservative": 15.4,
+      "entry_aggressive": 15.51,
+      "position_size": 0.05,
+      "stop_individual": "个股级证伪：股价跌破今日最低点，或连续两日资金净流出（资金流_1日为负）。题材级证伪：飞行汽车、有色金属板块指数走弱，板块内无强势股引领。",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "5",
+      "risks": "近期资金流（3日资金流合计, 5日资金流合计）偏弱，显示买盘持续性不足。绝对人气排名较低（1386），市场关注度有限。 | [空头观点] 近期资金流整体为负，靠题材热度支撑。人气排名绝对靠后，说明市场",
+      "key_indicators": {
+        "money_flow_1d": null,
+        "money_flow_3d": null,
+        "money_flow_5d": -0.19,
+        "rsi_14": 33.38,
+        "vwap_position": null,
+        "popular_rank_change_3d": 238.0,
+        "turnover_rate": null
+      }
+    },
+    {
+      "code": "301171",
+      "ts_code": "301171.SZ",
+      "name": "易点天下",
+      "strategy_type": "观察",
+      "action": "置信度=0.50",
+      "confidence": 0.5,
+      "entry_conservative": 43.61,
+      "entry_aggressive": 44.06,
+      "position_size": 0.05,
+      "stop_individual": "个股级证伪：股价放量跌破今日低点（量比>1.20）。资金流出现单日大幅净流出（资金流_1日转负且幅度较大）。题材级证伪：生成式人工智能、Kimi等人工智能应用题材整体退潮，板块内核心个股大跌。",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "5",
+      "risks": "近期涨幅可能已部分反映资金流入，且RPS综合强度较高（73），相对强度已不低，追高风险增大。 | [空头观点] 人工智能概念边缘应用股，资金流入但涨幅不显。板块情绪退潮期，后排股补跌风险大于补涨机会。",
+      "key_indicators": {
+        "money_flow_1d": null,
+        "money_flow_3d": null,
+        "money_flow_5d": 1.86,
+        "rsi_14": 33.95,
+        "vwap_position": null,
+        "popular_rank_change_3d": null,
+        "turnover_rate": null
+      }
+    },
+    {
+      "code": "600732",
+      "ts_code": "600732.SH",
+      "name": "爱旭股份",
+      "strategy_type": "观察",
+      "action": "置信度=0.50",
+      "confidence": 0.5,
+      "entry_conservative": 14.97,
+      "entry_aggressive": 15.19,
+      "position_size": 0.05,
+      "stop_individual": "个股级证伪：股价放量跌破5日均线，且日内反弹无力；资金流向转为持续净流出。题材级证伪：光伏板块整体走弱，龙头股出现大幅下跌。",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "2",
+      "risks": "光伏产业链竞争激烈，个股基本面存在不确定性；市场对光伏板块偏好可能变化。 | [空头观点] 光伏电池内卷严重，业绩承压。策略信号与资金流入微弱，属技术性反抽，难改下行趋势。",
+      "key_indicators": {
+        "money_flow_1d": null,
+        "money_flow_3d": null,
+        "money_flow_5d": null,
+        "rsi_14": null,
+        "vwap_position": null,
+        "popular_rank_change_3d": null,
+        "turnover_rate": null
+      }
+    },
+    {
+      "code": "000729",
+      "ts_code": "000729.SZ",
+      "name": "燕京啤酒",
+      "strategy_type": "观察",
+      "action": "置信度=0.50",
+      "confidence": 0.5,
+      "entry_conservative": 12.88,
+      "entry_aggressive": 13.02,
+      "position_size": 0.05,
+      "stop_individual": "个股级证伪：股价跌破昨日阳线实体一半或放量下跌，且资金流向转为负值。题材级证伪：市场风格切换至进攻板块，消费股整体被资金抛弃。",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "2",
+      "risks": "当日涨幅较大（3.25%），在T+1下追高风险高；近期资金流入总量小（7日流0.35亿），推动力可能不足；人气排名靠后（1273），市场关注度低。 | [空头观点] 消费股跟涨，量能不足（仅3亿）。R",
+      "key_indicators": {
+        "money_flow_1d": null,
+        "money_flow_3d": null,
+        "money_flow_5d": null,
+        "rsi_14": null,
+        "vwap_position": null,
+        "popular_rank_change_3d": null,
+        "turnover_rate": null
+      }
+    },
+    {
+      "code": "600396",
+      "ts_code": "600396.SH",
+      "name": "华电辽能",
+      "strategy_type": "观察",
+      "action": "置信度=0.40",
+      "confidence": 0.4,
+      "entry_conservative": 5.9,
+      "entry_aggressive": 8.99,
+      "position_size": 0.05,
+      "stop_individual": "个股级证伪：放量跌破前一日阳线实体一半或分时结构转弱（如跌破分时均线后无法收回）。题材级证伪：电力板块整体走弱，或市场资金从高标股切换至低位板块。",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "V",
+      "risks": "相对强弱指数极高（95.82）表明短期严重超买，存在技术性回调风险。人气过热，一旦转弱可能引发踩踏。",
+      "key_indicators": {
+        "money_flow_1d": null,
+        "money_flow_3d": null,
+        "money_flow_5d": null,
+        "rsi_14": 95.82,
+        "vwap_position": null,
+        "popular_rank_change_3d": null,
+        "turnover_rate": null
+      }
+    },
+    {
+      "code": "605117",
+      "ts_code": "605117.SH",
+      "name": "德业股份",
+      "strategy_type": "观察",
+      "action": "置信度=0.60",
+      "confidence": 0.6,
+      "entry_conservative": 127.95,
+      "entry_aggressive": 129.83,
+      "position_size": 0.05,
+      "stop_individual": "结构性证伪：放量跌破20日均线且资金流资金流_1日转负超过-2亿；行为确认：人气排名跌出800名或换手率异常放大",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "2",
+      "risks": "光伏板块整体调整风险；前期涨幅较大，回调深度可能超预期；隔夜市场情绪转弱 | [空头观点] 资金大幅流入后连续流出，疑似拉高出货。人气快速退潮，3日净流出超4.50亿，警惕趋势逆转。",
+      "key_indicators": {
+        "money_flow_1d": null,
+        "money_flow_3d": -4.56,
+        "money_flow_5d": null,
+        "rsi_14": 58.92,
+        "vwap_position": null,
+        "popular_rank_change_3d": null,
+        "turnover_rate": 1.66
+      }
+    },
+    {
+      "code": "601985",
+      "ts_code": "601985.SH",
+      "name": "中国核电",
+      "strategy_type": "观察",
+      "action": "置信度=0.55",
+      "confidence": 0.55,
+      "entry_conservative": 8.97,
+      "entry_aggressive": 9.16,
+      "position_size": 0.05,
+      "stop_individual": "结构性证伪：放量跌破60日均线且资金流资金流_1日转负超过-2亿；行为确认：人气排名跌出500名或换手率异常放大",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "2",
+      "risks": "核电板块受政策影响大；近期涨幅后回调压力；市场风险偏好下降时可能承压 | [空头观点] 单日资金流入后随即流出，游资一日游痕迹明显。人气从峰值快速回落，警惕短期获利盘兑现压力。",
+      "key_indicators": {
+        "money_flow_1d": null,
+        "money_flow_3d": 3.06,
+        "money_flow_5d": null,
+        "rsi_14": null,
+        "vwap_position": null,
+        "popular_rank_change_3d": null,
+        "turnover_rate": 0.89
+      }
+    },
+    {
+      "code": "002281",
+      "ts_code": "002281.SZ",
+      "name": "光迅科技",
+      "strategy_type": "观察",
+      "action": "置信度=0.55",
+      "confidence": 0.55,
+      "entry_conservative": 83.14,
+      "entry_aggressive": 84.5,
+      "position_size": 0.05,
+      "stop_individual": "结构性证伪：收盘价跌破MA60。行为确认：当日资金流资金流_1日小于-3且放量下跌（换手率显著高于5.63%）。",
+      "bear_score": 0.0,
+      "bear_conclusion": "",
+      "next_day_verify": "",
+      "entry_reason": "2",
+      "risks": "科技股波动较大，近期人气排名持续下滑显示热度减退，存在假回调风险。 | [空头观点] 今日资金流出，人气下滑，多头逻辑为“需观察次日修复”，自身逻辑不硬，属被动防御。",
+      "key_indicators": {
+        "money_flow_1d": -2.29,
+        "money_flow_3d": null,
+        "money_flow_5d": null,
+        "rsi_14": 54.72,
+        "vwap_position": null,
+        "popular_rank_change_3d": null,
+        "turnover_rate": null
+      }
+    }
+  ],
+  "intelligence": {
+    "ai_summary_for_prompt": "今日市场处于退潮反抽与震荡状态，整体环境较为复杂。建议严格执行风控措施，避免所有高风险主题下的个股，重点关注金融和公用事业等防御性板块。对于有色金属、电子-半导体设备及医药生物-化学制剂等行业，尽管短期内表现亮眼或资金流入强劲，但鉴于其整体评分偏低且处于避免层级，需谨慎对待，不建议追涨。",
+    "market_state": "",
+    "hot_sectors": [],
+    "weak_sectors": [],
+    "risk_warnings": [
+      "有色金属: 主题热度较高，趋势为新起，资金流入强劲，但整体评分偏低且处于避免层级，短期拉升后存在次日风险惩罚，需谨慎观察。（证据：热度=70.00；趋势=new；主题得分=34.00；梯队=避免）（历史标签=样本不足，样本=5，次日(T+1)胜率=80",
+      "电子-半导体-半导体设备: 主题热度高但趋势向下，整体评分低且处于避免层级，资金流入尚可但短期动量偏弱，不符合高盈亏比条件。（证据：热度=75.00；趋势=down；主题得分=33.00；梯队=避免）",
+      "医药生物-化学制药-化学制剂: 主题评分低，趋势向下，处于避免层级，尽管短期涨幅较大，但次日风险惩罚极高，拥挤度偏高，追涨风险极大。（证据：主题得分=23.00；趋势=down；梯队=避免；次日风险惩罚=-5.30）"
+    ],
+    "opportunities": [],
+    "key_events_tomorrow": [
+      "电子-半导体-半导体设备(热度75,趋势下降)",
+      "有色金属(热度70,趋势新进)",
+      "医药生物-化学制药-化学制剂(热度65,趋势下降)"
+    ],
+    "theme_stocks": [],
+    "high_win_stocks": [],
+    "strategy_advice": "",
+    "report_count": 0
+  },
+  "fundamentals": {
+    "300265": {
+      "ts_code": "300265",
+      "bullish_factors": [],
+      "bearish_factors": [],
+      "fundamental_score": 50,
+      "risk_level": "MEDIUM"
+    },
+    "301526.SZ": {
+      "ts_code": "301526.SZ",
+      "bullish_factors": [],
+      "bearish_factors": [
+        "高PE(543.8)",
+        "近5日主力净流出0万"
+      ],
+      "fundamental_score": 34,
+      "risk_level": "HIGH",
+      "name": "国际复材"
+    },
+    "301526": {
+      "ts_code": "301526",
+      "bullish_factors": [],
+      "bearish_factors": [],
+      "fundamental_score": 50,
+      "risk_level": "MEDIUM"
+    },
+    "026032": {
+      "ts_code": "026032",
+      "bullish_factors": [],
+      "bearish_factors": [],
+      "fundamental_score": 50,
+      "risk_level": "MEDIUM"
+    },
+    "300265.SZ": {
+      "ts_code": "300265.SZ",
+      "bullish_factors": [
+        "活跃换手(10.5%)"
+      ],
+      "bearish_factors": [
+        "高PE(308.6)",
+        "近5日主力净流出1万"
+      ],
+      "fundamental_score": 42,
+      "risk_level": "MEDIUM",
+      "name": "通光线缆",
+      "concept": [
+        "航空航天",
+        "特高压",
+        "年报预增",
+        "大上海",
+        "军民融合"
+      ]
+    },
+    "026020": {
+      "ts_code": "026020",
+      "bullish_factors": [],
+      "bearish_factors": [],
+      "fundamental_score": 50,
+      "risk_level": "MEDIUM"
+    }
+  },
+  "swan_signals": {
+    "600487": [
+      {
+        "level": "YELLOW",
+        "title": "亨通光电:亨通光电关于实控人部分股权解除质押及控股股东部分股权质押公告",
+        "date": "2026-03-28",
+        "url": "https://data.eastmoney.com/notices/detail/600487/AN202603271820798939.html"
+      }
+    ],
+    "002463": [
+      {
+        "level": "GREEN",
+        "title": "沪电股份:关于全资子公司通过高新技术企业重新认定的公告",
+        "date": "2026-03-26",
+        "url": "https://data.eastmoney.com/notices/detail/002463/AN202603251820743587.html"
+      }
+    ]
+  },
+  "sniper_prompts": "600188: LDS: 49.8% | RVOL: 1.00x | VWAP: 20.25 | OBI: -0.003\n002281: LDS: 47.0% | RVOL: 1.00x | VWAP: 83.56 | OBI: -0.060\n002463: LDS: 53.4% | RVOL: 1.00x | VWAP: 77.03 | OBI: +0.068\n002460: LDS: 55.1% | RVOL: 1.00x | VWAP: 71.49 | OBI: +0.102\n002182: LDS: 43.5% | RVOL: 1.00x | VWAP: 15.11 | OBI: -0.131\n000729: LDS: 60.5% | RVOL: 1.00x | VWAP: 12.50 | OBI: +0.209\n600508: LDS: 46.9% | RVOL: 1.00x | VWAP: 14.10 | OBI: -0.061\n300769: LDS: 55.7% | RVOL: 1.00x | VWAP: 44.32 | OBI: +0.113\n301012: LDS: 41.2% | RVOL: 1.00x | VWAP: 29.37 | OBI: -0.175\n603288: LDS: 61.1% | RVOL: 1.00x | VWAP: 37.90 | OBI: +0.223\n300476: LDS: 45.6% | RVOL: 1.00x | VWAP: 261.50 | OBI: -0.088\n300483: LDS: 56.1% | RVOL: 1.00x | VWAP: 22.95 | OBI: +0.122\n600875: LDS: 46.6% | RVOL: 1.00x | VWAP: 36.28 | OBI: -0.067\n688313: LDS: 53.1% | RVOL: 1.00x | VWAP: 83.76 | OBI: +0.061\n301511: LDS: 50.1% | RVOL: 1.00x | VWAP: 37.50 | OBI: +0.003\n000155: LDS: 48.8% | RVOL: 1.00x | VWAP: 14.52 | OBI: -0.024\n300274: LDS: 45.5% | RVOL: 1.00x | VWAP: 165.99 | OBI: -0.089\n- ⚠️ 当前战斗指标弱势（战斗分≤40）: LDS < 50%\n600249: LDS: 58.8% | RVOL: 1.00x | VWAP: 5.99 | OBI: +0.176\n301526: LDS: 51.0% | RVOL: 1.00x | VWAP: 10.74 | OBI: +0.020\n688630: LDS: 54.8% | RVOL: 1.00x | VWAP: 175.74 | OBI: +0.095\n300661: LDS: 46.1% | RVOL: 1.00x | VWAP: 70.88 | OBI: -0.077\n002497: LDS: 55.4% | RVOL: 1.00x | VWAP: 22.73 | OBI: +0.107\n300383: LDS: 52.5% | RVOL: 1.00x | VWAP: 17.50 | OBI: +0.051\n300131: LDS: 54.0% | RVOL: 1.00x | VWAP: 10.89 | OBI: +0.080\n300394: LDS: 49.6% | RVOL: 1.00x | VWAP: 311.00 | OBI: -0.008\n301626: LDS: 57.0% | RVOL: 1.00x | VWAP: 232.80 | OBI: +0.140\n603897: LDS: 53.7% | RVOL: 1.00x | VWAP: 28.67 | OBI: +0.073\n600251: LDS: 57.5% | RVOL: 1.00x | VWAP: 11.15 | OBI: +0.149\n002222: LDS: 52.1% | RVOL: 1.00x | VWAP: 63.54 | OBI: +0.042\n600732: LDS: 54.7% | RVOL: 1.00x | VWAP: 14.78 | OBI: +0.094\n002241: LDS: 46.5% | RVOL: 1.00x | VWAP: 22.39 | OBI: -0.070\n603119: LDS: 46.6% | RVOL: 1.00x | VWAP: 74.21 | OBI: -0.068\n600030: LDS: 53.2% | RVOL: 1.00x | VWAP: 24.05 | OBI: +0.065\n605117: LDS: 45.3% | RVOL: 1.00x | VWAP: 129.10 | OBI: -0.095\n601985: LDS: 44.0% | RVOL: 1.00x | VWAP: 9.19 | OBI: -0.120\n600256: LDS: 55.3% | RVOL: 1.00x | VWAP: 6.90 | OBI: +0.106\n688390: LDS: 48.4% | RVOL: 1.00x | VWAP: 97.78 | OBI: -0.033\n301171: LDS: 48.7% | RVOL: 1.00x | VWAP: 43.10 | OBI: -0.026\n601689: LDS: 47.5% | RVOL: 1.00x | VWAP: 57.12 | OBI: -0.051\n600900: LDS: 46.0% | RVOL: 1.00x | VWAP: 27.28 | OBI: -0.080\n600183: LDS: 50.4% | RVOL: 1.00x | VWAP: 54.66 | OBI: +0.008\n002471: LDS: 52.8% | RVOL: 1.00x | VWAP: 8.68 | OBI: +0.055\n300953: LDS: 54.9% | RVOL: 1.00x | VWAP: 168.00 | OBI: +0.098\n002891: LDS: 52.8% | RVOL: 1.00x | VWAP: 37.12 | OBI: +0.057\n603118: LDS: 47.9% | RVOL: 1.00x | VWAP: 13.15 | OBI: -0.042\n603778: LDS: 53.3% | RVOL: 1.00x | VWAP: 21.68 | OBI: +0.067\n300115: LDS: 47.6% | RVOL: 1.00x | VWAP: 31.32 | OBI: -0.048\n601898: LDS: 51.5% | RVOL: 1.00x | VWAP: 17.69 | OBI: +0.030\n002202: LDS: 44.1% | RVOL: 1.00x | VWAP: 27.40 | OBI: -0.119\n300059: LDS: 51.8% | RVOL: 1.00x | VWAP: 18.93 | OBI: +0.037\n300803: LDS: 59.0% | RVOL: 1.00x | VWAP: 96.74 | OBI: +0.180\n605028: LDS: 49.3% | RVOL: 1.00x | VWAP: 27.18 | OBI: -0.014\n600487: LDS: 51.1% | RVOL: 1.00x | VWAP: 46.88 | OBI: +0.022\n300265: LDS: 51.0% | RVOL: 1.00x | VWAP: 16.89 | OBI: +0.020",
+  "moat_config": {
+    "301526.SZ": {
+      "moat_low": 10.6,
+      "moat_high": 10.85,
+      "stop_loss": 10.5,
+      "source": "intel_auto",
+      "updated": "2026-03-27 22:31",
+      "abort_condition_space": "股价跌破10.55元且伴随主力资金大幅流出超2000万元。",
+      "target_1": 11.8,
+      "target_2": 13.0
+    },
+    "300265.SZ": {
+      "moat_low": 17.2,
+      "moat_high": 17.55,
+      "stop_loss": 16.8,
+      "source": "intel_auto",
+      "updated": "2026-03-27 22:31",
+      "abort_condition_space": "收盘价跌破16.80元防线，或超大单（ELG）单边流出超过5000万元且价格无支撑。",
+      "target_1": 20.5,
+      "target_2": 24.5
+    }
+  }
+}

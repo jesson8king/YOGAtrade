@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""
+kpl_auction_judge.py — V17.0 竞价裁决模块
+09:27 执行: 对昨晚Top10 + 持仓做竞价强度评分 → 推送"今日作战清单"
+"""
+
+import json, os, sys
+from datetime import datetime
+
+BASE_PATH = os.path.dirname(os.path.abspath(__file__))
+TRACK_PATH = os.path.join(BASE_PATH, "track")
+sys.path.insert(0, BASE_PATH)
+
+try:
+    from kaipanla_client import get_client as _get_kpl
+    KPL_OK = True
+except ImportError:
+    KPL_OK = False
+
+try:
+    from jaeger_core import push_wechat, log as _log
+except ImportError:
+    def push_wechat(title, content, module="AuctionJudge"):
+        print(f"[PUSH] {title}\n{content}")
+    def _log(msg, module="AuctionJudge"):
+        print(f"[{datetime.now().strftime('%H:%M:%S')}][{module}] {msg}")
+
+MODULE = "AuctionJudge"
+
+
+def compute_auction_score(code: str, kpl) -> dict:
+    """
+    竞价强度评分 (0~100)
+    """
+    au = kpl.get_auction_bid(code)
+    if not au or not au.get("bid"):
+        return {"code": code, "score": 0, "verdict": "❓无竞价数据", "reasons": ["无数据"], "bid_count": 0, "open_pct": 0}
+
+    bids = au["bid"]
+    preclose = float(au.get("preclose_px", 0) or 0)
+    openpx = float(au.get("openpx", 0) or 0)
+
+    score = 0
+    reasons = []
+
+    # (1) 竞价笔数 → 机构关注度 (0~30)
+    bid_count = len(bids)
+    if bid_count >= 100:
+        score += 30; reasons.append(f"竞价{bid_count}笔(极高)")
+    elif bid_count >= 60:
+        score += 20; reasons.append(f"竞价{bid_count}笔(高)")
+    elif bid_count >= 30:
+        score += 10; reasons.append(f"竞价{bid_count}笔(中)")
+    else:
+        reasons.append(f"竞价仅{bid_count}笔(低)")
+
+    # (2) 竞价价格趋势 — 尾部方向 (0~25)
+    prices = [b[1] for b in bids if isinstance(b, list) and len(b) > 1]
+    if len(prices) >= 6:
+        n = len(prices)
+        early_avg = sum(prices[:max(1, n // 3)]) / max(1, n // 3)
+        late_avg = sum(prices[-max(1, n // 3):]) / max(1, n // 3)
+        if early_avg > 0:
+            if late_avg > early_avg * 1.005:
+                score += 25; reasons.append("尾部拉升")
+            elif late_avg > early_avg * 1.001:
+                score += 15; reasons.append("尾部走强")
+            elif late_avg < early_avg * 0.995:
+                reasons.append("⚠️尾部砸盘")
+            else:
+                score += 10; reasons.append("价格平稳")
+
+    # (3) 开盘价 vs 昨收 (0~25)
+    open_pct = 0
+    if preclose > 0 and openpx > 0:
+        open_pct = round((openpx - preclose) / preclose * 100, 2)
+        if open_pct >= 3.0:
+            score += 25; reasons.append(f"高开{open_pct:.1f}%强势")
+        elif open_pct >= 1.0:
+            score += 15; reasons.append(f"高开{open_pct:.1f}%")
+        elif open_pct >= 0:
+            score += 10; reasons.append(f"平开{open_pct:.1f}%")
+        else:
+            reasons.append(f"⚠️低开{open_pct:.1f}%")
+
+    # (4) 累计量趋势 (0~20)
+    vols = [b[3] for b in bids if isinstance(b, list) and len(b) > 3]
+    if len(vols) >= 10:
+        q1 = vols[len(vols) // 4] - vols[0] if vols[len(vols) // 4] != vols[0] else 1
+        q4 = vols[-1] - vols[3 * len(vols) // 4]
+        if q1 > 0 and q4 > q1 * 2:
+            score += 20; reasons.append("量能加速")
+        elif q1 > 0 and q4 > q1:
+            score += 10; reasons.append("量能平稳")
+        else:
+            score += 5; reasons.append("量能萎缩")
+
+    # 判定
+    if score >= 70:
+        verdict = "✅可操作"
+    elif score >= 50:
+        verdict = "👀观望"
+    else:
+        verdict = "❌放弃"
+
+    return {
+        "code": code,
+        "score": score,
+        "verdict": verdict,
+        "reasons": reasons,
+        "bid_count": bid_count,
+        "open_pct": open_pct,
+    }
+
+
+def run_auction_judge():
+    """主入口: 竞价裁决"""
+    _log("═══ 竞价裁决 开始 ═══", module=MODULE)
+
+    if not KPL_OK:
+        _log("⚠️ KPL客户端不可用，跳过", module=MODULE)
+        return
+
+    kpl = _get_kpl()
+    today = datetime.now().strftime("%Y%m%d")
+
+    # 收集需要评估的标的: Top10 + 持仓
+    targets = []
+
+    # 1. 从 yoga_state 读取 Top10
+    state_path = os.path.join(TRACK_PATH, "yoga_state.json")
+    if os.path.exists(state_path):
+        try:
+            state = json.load(open(state_path))
+            for i, s in enumerate(state.get("top10", [])[:10], 1):
+                targets.append({
+                    "ts_code": s.get("ts_code", ""),
+                    "name": s.get("name", "?"),
+                    "tag": f"Top#{i}",
+                    "overnight_score": s.get("inst_score", 0),
+                })
+        except Exception as e:
+            _log(f"  ⚠️ 读取yoga_state失败: {e}", module=MODULE)
+
+    # 2. 从 positions 读取持仓
+    pos_path = os.path.join(TRACK_PATH, "positions.json")
+    if os.path.exists(pos_path):
+        try:
+            pos = json.load(open(pos_path))
+            seen = {t["ts_code"] for t in targets}
+            for p in pos.get("positions", []):
+                ts = p.get("ts_code", "")
+                if ts and ts not in seen:
+                    targets.append({
+                        "ts_code": ts,
+                        "name": p.get("name", "?"),
+                        "tag": "持仓",
+                        "overnight_score": 0,
+                    })
+        except Exception as e:
+            _log(f"  ⚠️ 读取positions失败: {e}", module=MODULE)
+
+    if not targets:
+        _log("  无评估标的，跳过", module=MODULE)
+        return
+
+    # 逐票评分
+    results = []
+    for t in targets:
+        code = t["ts_code"].split(".")[0]
+        if not code:
+            continue
+        result = compute_auction_score(code, kpl)
+        result["name"] = t["name"]
+        result["tag"] = t["tag"]
+        result["overnight_score"] = t["overnight_score"]
+        results.append(result)
+        _log(f"  {t['tag']} {t['name']}({code}) → 竞价{result['score']}分 {result['verdict']}", module=MODULE)
+
+    # 保存结果
+    output = {
+        "date": today,
+        "time": datetime.now().strftime("%H:%M:%S"),
+        "results": results,
+        "summary": {
+            "total": len(results),
+            "actionable": sum(1 for r in results if r["score"] >= 70),
+            "watch": sum(1 for r in results if 50 <= r["score"] < 70),
+            "reject": sum(1 for r in results if r["score"] < 50),
+        }
+    }
+
+    out_path = os.path.join(TRACK_PATH, f"auction_judge_{today}.json")
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(output, f, ensure_ascii=False, indent=2)
+    _log(f"  💾 保存: {out_path}", module=MODULE)
+
+    # 生成推送内容
+    lines = [f"🎯 今日作战清单 | 竞价裁决\n"]
+
+    # 先排序: 可操作 > 观望 > 放弃
+    results.sort(key=lambda r: r["score"], reverse=True)
+
+    for r in results:
+        emoji = "✅" if r["score"] >= 70 else "👀" if r["score"] >= 50 else "❌"
+        tag = f"[{r['tag']}]" if r["tag"] != "持仓" else "[持仓📌]"
+        reason_str = " | ".join(r.get("reasons", []))
+        lines.append(f"{emoji} {r['name']} {tag} 竞价{r['score']}分")
+        lines.append(f"   {reason_str}")
+        lines.append("")
+
+    s = output["summary"]
+    lines.append(f"━━━━━━━━━━━━━━━━")
+    lines.append(f"合格:{s['actionable']} | 观望:{s['watch']} | 放弃:{s['reject']}")
+
+    push_content = "\n".join(lines)
+    push_wechat("🎯 竞价裁决", push_content, module=MODULE)
+    _log(f"  📱 推送完成 | 合格{s['actionable']}只", module=MODULE)
+    _log("═══ 竞价裁决 结束 ═══", module=MODULE)
+
+    return output
+
+
+if __name__ == "__main__":
+    run_auction_judge()

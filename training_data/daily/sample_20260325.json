@@ -1,0 +1,18 @@
+{
+  "date": "20260325",
+  "compiled_at": "2026-04-19 15:04:06",
+  "instruction": "你是YOGA短线交易AI。基于以下A股市场数据，分析明日交易机会，给出BUY/WATCH/REJECT决策。目标T+1至T+2内获得3-5%收益。",
+  "input": "## 大盘环境\n评分: 45 | 上证-0.09%中性",
+  "output": "市场判断: ",
+  "label": {
+    "verified": true,
+    "buy_count": 0,
+    "hit_count": 0,
+    "hit_rate": 0,
+    "quality": "neutral",
+    "hits": [],
+    "misses": []
+  },
+  "input_length": 27,
+  "output_length": 6
+}

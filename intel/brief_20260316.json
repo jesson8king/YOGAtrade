@@ -1,0 +1,396 @@
+{
+  "compiled_at": "2026-03-16 22:50:16",
+  "version": "V8.0",
+  "trade_date": "20260316",
+  "tactics": {
+    "position_tactics": {
+      "301526.SZ": {
+        "action": "BUY",
+        "support": "11.55",
+        "resistance": "12.35",
+        "stop_loss": "11.55",
+        "target": "12.86",
+        "target_2": "14.50",
+        "entry_zone": "11.90-12.15",
+        "wyckoff_phase": "Phase C Spring",
+        "phase_summary": "处于吸筹/洗盘末期，今日完成弹簧测试。",
+        "composite_man": "主力通过制造恐慌榨干浮动供应，利用资金倒戈和年报利好准备拉升。",
+        "watching_trigger": "早盘若低开回踩 11.90 - 12.15 元区间，分时图量能极度萎缩（地量）。",
+        "attack_trigger": "盘面稳于 12.14 元上方，伴随连续买单突击，强力撕裂 12.35 元缺口下沿。",
+        "abort_trigger": "放量跌破 11.55 元生命线，15 分钟内无法收回。",
+        "battle_summary": "股票处于威科夫Phase C阶段，主力通过制造恐慌榨干浮动供应，利用资金倒戈和年报利好准备拉升。建议在11.90-12.15元区间试探性建仓，突破12.35元则加仓，止损设在11.55元。",
+        "notes": null,
+        "confidence": "85%",
+        "abort_trigger_space": "放量跌破 11.55 元生命线，15 分钟内无法收回。",
+        "abort_trigger_time": "建仓后 3 个交易日内，股价仍僵死于 12.15 元下方未能脱离成本区。",
+        "target_1": "12.86",
+        "position_limit_pct": "20%",
+        "composite_man_intent": "主力通过制造恐慌榨干浮动供应，利用资金倒戈和年报利好准备拉升。",
+        "entry_zone_low": 11.9,
+        "entry_zone_high": 12.15
+      },
+      "601727.SH": {
+        "action": "WATCH",
+        "support": "8.70",
+        "resistance": "9.40",
+        "stop_loss": "8.55",
+        "target": "10.20-10.50",
+        "target_2": null,
+        "entry_zone": "8.72-8.88, 9.15-9.25",
+        "wyckoff_phase": "Phase D LPS / Back-up BU",
+        "phase_summary": "当前处于放量突破后的回测阶段，是对3月5日跳空长阳后的筹码清洗。",
+        "composite_man": "主力正在利用缩量阴跌洗掉3月初入场的短线浮筹，等待年报前夕的第二波势能。",
+        "watching_trigger": "股价回落至8.70-8.90元区间，成交量缩减至1.8亿股以下（较3月5日峰值萎缩60%以上）。",
+        "attack_trigger": "股价放量站稳9.15元（放量突破近日下行趋势压力线），且伴随游资龙虎榜异动。",
+        "abort_trigger": "收盘价有效跌破8.55元（3月初起涨放量阴线底端）。",
+        "battle_summary": "上海电气目前正处于‘跨越小溪’后的关键回测期，供应正在衰竭，战机初现。守住8.70支撑，静待缩量极致后的需求反弹。确认跌势终结后右侧介入，目标位在10.20-10.50元附近。",
+        "notes": null,
+        "confidence": "75%",
+        "abort_trigger_space": "收盘价有效跌破8.55元（3月初起涨放量阴线底端）。",
+        "abort_trigger_time": "至3月24日股东大会前，股价仍无法重新跨越9.40元阻力区。",
+        "target_1": "10.20-10.50",
+        "composite_man_intent": "主力正在利用缩量阴跌洗掉3月初入场的短线浮筹，等待年报前夕的第二波势能。",
+        "entry_zone_low": 8.72,
+        "entry_zone_high": 8.88
+      }
+    },
+    "new_stock_tactics": {},
+    "key_watch_points": [
+      "最低探至 11.55 元",
+      "翻红收于 12.14 元",
+      "301526.SZ: 股票处于威科夫Phase C阶段，主力通过制造恐慌榨干浮动供应，利用资金倒戈和年报利好准备拉升。建议在11.90-12.",
+      "3月5日跳空长阳",
+      "3月初的异动带有明显的游资合力特征",
+      "601727.SH: 上海电气目前正处于‘跨越小溪’后的关键回测期，供应正在衰竭，战机初现。守住8.70支撑，静待缩量极致后的需求反弹。确认跌"
+    ],
+    "rich_analysis": {
+      "301526.SZ": {
+        "ts_code": "301526.SZ",
+        "stock_name": "国际复材",
+        "is_position": true,
+        "action": "BUY",
+        "confidence": "85%",
+        "wyckoff_phase": "Phase C Spring",
+        "phase_summary": "处于吸筹/洗盘末期，今日完成弹簧测试。",
+        "composite_man_intent": "主力通过制造恐慌榨干浮动供应，利用资金倒戈和年报利好准备拉升。",
+        "watching_trigger": "早盘若低开回踩 11.90 - 12.15 元区间，分时图量能极度萎缩（地量）。",
+        "watching_action": "执行【首仓潜伏】，此阶段仅做 LPS 支撑测试的仓位占位。",
+        "attack_trigger": "盘面稳于 12.14 元上方，伴随连续买单突击，强力撕裂 12.35 元缺口下沿。",
+        "attack_action": "JAC 确权！执行【跨越小溪加仓术】，重拳出击，顺势推舟。",
+        "abort_trigger_space": "放量跌破 11.55 元生命线，15 分钟内无法收回。",
+        "abort_trigger_time": "建仓后 3 个交易日内，股价仍僵死于 12.15 元下方未能脱离成本区。",
+        "abort_action": "立即执行【清仓撤退】，收回兵力。",
+        "entry_zone": "11.90-12.15",
+        "stop_loss": "11.55",
+        "target_1": "12.86",
+        "target_2": "14.50",
+        "support": "11.55",
+        "resistance": "12.35",
+        "vwap": null,
+        "ma20": "12.86",
+        "position_limit_pct": "20%",
+        "volume_signal": "在剧烈下杀探底中，成交量大幅萎缩至 124.0 万手。",
+        "money_flow_signal": "主力资金在深水区首次转正（净流入 3537.27 元）。",
+        "key_price_events": [
+          "最低探至 11.55 元",
+          "翻红收于 12.14 元"
+        ],
+        "catalyst": "年报扭亏为盈",
+        "battle_summary": "股票处于威科夫Phase C阶段，主力通过制造恐慌榨干浮动供应，利用资金倒戈和年报利好准备拉升。建议在11.90-12.15元区间试探性建仓，突破12.35元则加仓，止损设在11.55元。",
+        "notes": null
+      },
+      "601727.SH": {
+        "ts_code": "601727.SH",
+        "stock_name": "上海电气",
+        "is_position": true,
+        "action": "WATCH",
+        "confidence": "75%",
+        "wyckoff_phase": "Phase D LPS / Back-up BU",
+        "phase_summary": "当前处于放量突破后的回测阶段，是对3月5日跳空长阳后的筹码清洗。",
+        "composite_man_intent": "主力正在利用缩量阴跌洗掉3月初入场的短线浮筹，等待年报前夕的第二波势能。",
+        "watching_trigger": "股价回落至8.70-8.90元区间，成交量缩减至1.8亿股以下（较3月5日峰值萎缩60%以上）。",
+        "watching_action": "进入【高频预警区】，观察15分钟K线是否出现“止跌十字星”或“缩量窄幅平台”。",
+        "attack_trigger": "股价放量站稳9.15元（放量突破近日下行趋势压力线），且伴随游资龙虎榜异动。",
+        "attack_action": "执行【跨越小溪加仓术】，首笔建仓30%，若收盘站稳9.30元则追加至60%。",
+        "abort_trigger_space": "收盘价有效跌破8.55元（3月初起涨放量阴线底端）。",
+        "abort_trigger_time": "至3月24日股东大会前，股价仍无法重新跨越9.40元阻力区。",
+        "abort_action": "判定为“供应重现”，立即撤退，由【进攻态】转为【全面防御】。",
+        "entry_zone": "8.72-8.88, 9.15-9.25",
+        "stop_loss": "8.55",
+        "target_1": "10.20-10.50",
+        "target_2": null,
+        "support": "8.70",
+        "resistance": "9.40",
+        "vwap": null,
+        "ma20": null,
+        "position_limit_pct": null,
+        "volume_signal": "3月5日放量封板（547万手），随后7个交易日阴跌，但成交量逐日递减。今日成交仅203万手，显示“浮动供应”已接近枯竭。",
+        "money_flow_signal": null,
+        "key_price_events": [
+          "3月5日跳空长阳",
+          "3月初的异动带有明显的游资合力特征"
+        ],
+        "catalyst": "年报（3月31日）预期是主力持筹的底气。",
+        "battle_summary": "上海电气目前正处于‘跨越小溪’后的关键回测期，供应正在衰竭，战机初现。守住8.70支撑，静待缩量极致后的需求反弹。确认跌势终结后右侧介入，目标位在10.20-10.50元附近。",
+        "notes": null
+      }
+    }
+  },
+  "rich_analysis": {
+    "301526.SZ": {
+      "ts_code": "301526.SZ",
+      "stock_name": "国际复材",
+      "is_position": true,
+      "action": "BUY",
+      "confidence": "85%",
+      "wyckoff_phase": "Phase C Spring",
+      "phase_summary": "处于吸筹/洗盘末期，今日完成弹簧测试。",
+      "composite_man_intent": "主力通过制造恐慌榨干浮动供应，利用资金倒戈和年报利好准备拉升。",
+      "watching_trigger": "早盘若低开回踩 11.90 - 12.15 元区间，分时图量能极度萎缩（地量）。",
+      "watching_action": "执行【首仓潜伏】，此阶段仅做 LPS 支撑测试的仓位占位。",
+      "attack_trigger": "盘面稳于 12.14 元上方，伴随连续买单突击，强力撕裂 12.35 元缺口下沿。",
+      "attack_action": "JAC 确权！执行【跨越小溪加仓术】，重拳出击，顺势推舟。",
+      "abort_trigger_space": "放量跌破 11.55 元生命线，15 分钟内无法收回。",
+      "abort_trigger_time": "建仓后 3 个交易日内，股价仍僵死于 12.15 元下方未能脱离成本区。",
+      "abort_action": "立即执行【清仓撤退】，收回兵力。",
+      "entry_zone": "11.90-12.15",
+      "stop_loss": "11.55",
+      "target_1": "12.86",
+      "target_2": "14.50",
+      "support": "11.55",
+      "resistance": "12.35",
+      "vwap": null,
+      "ma20": "12.86",
+      "position_limit_pct": "20%",
+      "volume_signal": "在剧烈下杀探底中，成交量大幅萎缩至 124.0 万手。",
+      "money_flow_signal": "主力资金在深水区首次转正（净流入 3537.27 元）。",
+      "key_price_events": [
+        "最低探至 11.55 元",
+        "翻红收于 12.14 元"
+      ],
+      "catalyst": "年报扭亏为盈",
+      "battle_summary": "股票处于威科夫Phase C阶段，主力通过制造恐慌榨干浮动供应，利用资金倒戈和年报利好准备拉升。建议在11.90-12.15元区间试探性建仓，突破12.35元则加仓，止损设在11.55元。",
+      "notes": null
+    },
+    "601727.SH": {
+      "ts_code": "601727.SH",
+      "stock_name": "上海电气",
+      "is_position": true,
+      "action": "WATCH",
+      "confidence": "75%",
+      "wyckoff_phase": "Phase D LPS / Back-up BU",
+      "phase_summary": "当前处于放量突破后的回测阶段，是对3月5日跳空长阳后的筹码清洗。",
+      "composite_man_intent": "主力正在利用缩量阴跌洗掉3月初入场的短线浮筹，等待年报前夕的第二波势能。",
+      "watching_trigger": "股价回落至8.70-8.90元区间，成交量缩减至1.8亿股以下（较3月5日峰值萎缩60%以上）。",
+      "watching_action": "进入【高频预警区】，观察15分钟K线是否出现“止跌十字星”或“缩量窄幅平台”。",
+      "attack_trigger": "股价放量站稳9.15元（放量突破近日下行趋势压力线），且伴随游资龙虎榜异动。",
+      "attack_action": "执行【跨越小溪加仓术】，首笔建仓30%，若收盘站稳9.30元则追加至60%。",
+      "abort_trigger_space": "收盘价有效跌破8.55元（3月初起涨放量阴线底端）。",
+      "abort_trigger_time": "至3月24日股东大会前，股价仍无法重新跨越9.40元阻力区。",
+      "abort_action": "判定为“供应重现”，立即撤退，由【进攻态】转为【全面防御】。",
+      "entry_zone": "8.72-8.88, 9.15-9.25",
+      "stop_loss": "8.55",
+      "target_1": "10.20-10.50",
+      "target_2": null,
+      "support": "8.70",
+      "resistance": "9.40",
+      "vwap": null,
+      "ma20": null,
+      "position_limit_pct": null,
+      "volume_signal": "3月5日放量封板（547万手），随后7个交易日阴跌，但成交量逐日递减。今日成交仅203万手，显示“浮动供应”已接近枯竭。",
+      "money_flow_signal": null,
+      "key_price_events": [
+        "3月5日跳空长阳",
+        "3月初的异动带有明显的游资合力特征"
+      ],
+      "catalyst": "年报（3月31日）预期是主力持筹的底气。",
+      "battle_summary": "上海电气目前正处于‘跨越小溪’后的关键回测期，供应正在衰竭，战机初现。守住8.70支撑，静待缩量极致后的需求反弹。确认跌势终结后右侧介入，目标位在10.20-10.50元附近。",
+      "notes": null
+    }
+  },
+  "market_regime": {
+    "bucket": "高位分歧",
+    "confidence": 0.7,
+    "above_ma5_ratio": 32.68,
+    "down_count": 2267,
+    "highest_board": 3,
+    "summary": "指数微涨，个股下跌较多，股价在5日均线以上比例较低，连板高度下降，市场呈震荡格局。",
+    "risk_advice": "分散主题与个股，降低单主题权重与单票权重，不做一致追涨。",
+    "position_limit": 0.05,
+    "best_strategy": "区间均值回归",
+    "strategy_win_rates": {
+      "回调反弹": {
+        "t1_winrate": 53.51,
+        "t3_winrate": 54.25,
+        "t5_winrate": 57.08,
+        "t1_avg_return": 0.41
+      },
+      "低位吸筹": {
+        "t1_winrate": 49.78,
+        "t3_winrate": 55.6,
+        "t5_winrate": 59.85,
+        "t1_avg_return": 0.17
+      },
+      "趋势突破": {
+        "t1_winrate": 47.95,
+        "t3_winrate": 52.51,
+        "t5_winrate": 55.0,
+        "t1_avg_return": 0.19
+      },
+      "区间均值回归": {
+        "t1_winrate": 52.83,
+        "t3_winrate": 58.81,
+        "t5_winrate": 62.99,
+        "t1_avg_return": 0.22
+      },
+      "资金跟随": {
+        "t1_winrate": 50.44,
+        "t3_winrate": 53.52,
+        "t5_winrate": 54.51,
+        "t1_avg_return": 0.22
+      }
+    }
+  },
+  "sector_intel": {
+    "leading": [
+      {
+        "name": "PCB板",
+        "type": "概念",
+        "heat": 60,
+        "next_day_penalty": -1.5
+      }
+    ],
+    "watching": [
+      {
+        "name": "氢能源",
+        "type": "概念",
+        "heat": 70,
+        "next_day_penalty": 0
+      }
+    ],
+    "avoid": [
+      {
+        "name": "半导体",
+        "type": "概念",
+        "heat": 90,
+        "next_day_penalty": 0
+      }
+    ],
+    "decay": [
+      {
+        "name": "人工智能",
+        "type": "概念",
+        "heat": 85,
+        "trend_3d_change": -28.17
+      }
+    ],
+    "overnight_risk": {
+      "汽车-汽车整车-乘用车": -3.1,
+      "PCB板": -1.5
+    },
+    "hot_sectors": [
+      "PCB板"
+    ],
+    "weak_sectors": [
+      "人工智能"
+    ],
+    "sector_strength": {
+      "date": "",
+      "strong": [],
+      "weak": [],
+      "neutral": []
+    }
+  },
+  "highwin_stocks": [],
+  "intelligence": {
+    "ai_summary_for_prompt": "",
+    "market_state": "",
+    "hot_sectors": [
+      "PCB板"
+    ],
+    "weak_sectors": [
+      "人工智能"
+    ],
+    "risk_warnings": [],
+    "opportunities": [],
+    "key_events_tomorrow": [],
+    "theme_stocks": [],
+    "high_win_stocks": [],
+    "strategy_advice": "",
+    "report_count": 0
+  },
+  "fundamentals": {
+    "301526": {
+      "ts_code": "301526",
+      "bullish_factors": [],
+      "bearish_factors": [],
+      "fundamental_score": 50,
+      "risk_level": "MEDIUM"
+    },
+    "601727": {
+      "ts_code": "601727",
+      "bullish_factors": [],
+      "bearish_factors": [],
+      "fundamental_score": 50,
+      "risk_level": "MEDIUM"
+    },
+    "601727.SH": {
+      "ts_code": "601727.SH",
+      "bullish_factors": [],
+      "bearish_factors": [
+        "高PE(129.8)",
+        "近5日主力净流出17万"
+      ],
+      "fundamental_score": 34,
+      "risk_level": "HIGH",
+      "name": "上海电气",
+      "concept": [
+        "高端装备",
+        "风电",
+        "转融券标的",
+        "轨道交通",
+        "融资融券"
+      ]
+    },
+    "301526.SZ": {
+      "ts_code": "301526.SZ",
+      "bullish_factors": [],
+      "bearish_factors": [
+        "高PE(600.1)",
+        "近5日主力净流出2万"
+      ],
+      "fundamental_score": 34,
+      "risk_level": "HIGH",
+      "name": "国际复材"
+    },
+    "026020": {
+      "ts_code": "026020",
+      "bullish_factors": [],
+      "bearish_factors": [],
+      "fundamental_score": 50,
+      "risk_level": "MEDIUM"
+    },
+    "026031": {
+      "ts_code": "026031",
+      "bullish_factors": [],
+      "bearish_factors": [],
+      "fundamental_score": 50,
+      "risk_level": "MEDIUM"
+    }
+  },
+  "sniper_prompts": "300548: LDS: 50.5% | RVOL: 1.00x | VWAP: 159.25 | OBI: +0.010\n600105: LDS: 55.4% | RVOL: 1.00x | VWAP: 27.63 | OBI: +0.108\n002034: LDS: 44.1% | RVOL: 1.00x | VWAP: 18.68 | OBI: -0.118\n- ⚠️ 当前战斗指标弱势（战斗分≤40）: LDS < 50%\n601727: LDS: 39.5% | RVOL: 1.00x | VWAP: 9.09 | OBI: -0.209\n- ⚠️ 当前战斗指标弱势（战斗分≤40）: LDS < 50%\n002254: LDS: 50.5% | RVOL: 1.00x | VWAP: 12.62 | OBI: +0.010\n002815: LDS: 52.2% | RVOL: 1.00x | VWAP: 15.72 | OBI: +0.043\n301526: LDS: 51.1% | RVOL: 1.00x | VWAP: 12.23 | OBI: +0.022\n000823: LDS: 48.5% | RVOL: 1.00x | VWAP: 15.66 | OBI: -0.030\n002408: LDS: 42.3% | RVOL: 1.00x | VWAP: 6.40 | OBI: -0.153\n- ⚠️ 当前战斗指标弱势（战斗分≤40）: LDS < 50%\n300180: LDS: 56.7% | RVOL: 1.00x | VWAP: 7.22 | OBI: +0.133\n600731: LDS: 44.8% | RVOL: 1.00x | VWAP: 7.85 | OBI: -0.104\n300184: LDS: 65.2% | RVOL: 1.00x | VWAP: 10.67 | OBI: +0.304",
+  "moat_config": {
+    "301526": {
+      "moat_low": 11.55,
+      "moat_high": 12.35,
+      "source": "intel_auto",
+      "updated": "2026-03-16 22:50"
+    },
+    "601727": {
+      "moat_low": 8.7,
+      "moat_high": 9.4,
+      "source": "intel_auto",
+      "updated": "2026-03-16 22:50"
+    }
+  }
+}

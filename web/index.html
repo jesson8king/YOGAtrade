@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>YOGA V32 模块可视化中枢</title>
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <header>
+    <h1>YOGA V32 模块可视化中枢</h1>
+    <div class="sub" id="updated-at">更新时间: -</div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="overview">总览指挥台</button>
+    <button class="tab" data-tab="modules">模块健康</button>
+    <button class="tab" data-tab="schedule">调度时间轴</button>
+    <button class="tab" data-tab="premarket">盘前</button>
+    <button class="tab" data-tab="intraday">盘中</button>
+    <button class="tab" data-tab="postmarket">盘后</button>
+    <button class="tab" data-tab="layers">V32 分层漏斗</button>
+    <button class="tab" data-tab="model">回测与进化</button>
+    <button class="tab" data-tab="ops">运维/降级</button>
+  </nav>
+
+  <main>
+    <section id="overview" class="panel active"></section>
+    <section id="modules" class="panel"></section>
+    <section id="schedule" class="panel"></section>
+    <section id="premarket" class="panel"></section>
+    <section id="intraday" class="panel"></section>
+    <section id="postmarket" class="panel"></section>
+    <section id="layers" class="panel"></section>
+    <section id="model" class="panel"></section>
+    <section id="ops" class="panel"></section>
+  </main>
+
+  <script src="/assets/app.js"></script>
+</body>
+</html>

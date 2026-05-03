@@ -1,0 +1,32 @@
+# Runtime and local state
+config.local.json
+*.pid
+*.log
+*.err
+*.bak
+*.db
+
+# Caches
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+*.pyc
+*.pyo
+
+# Sensitive/runtime outputs
+logs/
+track/
+data/
+intel_feed/
+daily_cache/
+output/
+charts/
+
+# Large local models
+models/finbert_zh/
+models/qwen2.5-7b-mlx/
+
+# OS/editor
+.DS_Store
+.vscode/
+.idea/

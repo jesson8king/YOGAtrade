@@ -1,0 +1,85 @@
+# ═══════════════════════════════════════════════════════
+# YOGA V11 完整任务表 — 优化版 (2026-03-19)
+# 变更摘要：
+#   + jaeger_news_radar.py 加入调度（盘前/收盘/夜间三次）
+#   + jaeger_datasource_doctor.py 时间调整（避免冲突）
+#   + jaeger_monitor.py 改为 09:30 起，避免盘前空跑
+#   + 收盘 doctor 延后到 16:55，避开收盘分析流水线
+#   + 所有日志统一加日期后缀
+# ═══════════════════════════════════════════════════════
+
+# ── 凌晨维护 ────────────────────────────────────────────
+0 2 * * *      cd /root/jaeger_base && python3 jaeger_cleaner.py >> logs/maintenance.log 2>&1
+
+# ── 盘前（09:25 开盘前准备好所有数据）────────────────────
+25 8 * * 1-5  cd /root/jaeger_base && python3 jaeger_data_hub.py >> logs/data_hub_$(date +\%Y\%m\%d).log 2>&1
+# data_hub 跑完后 relay 才热身完毕，doctor 盘前检查在 08:35
+35 8 * * 1-5  cd /root/jaeger_base && python3 jaeger_datasource_doctor.py --push >> logs/doctor_$(date +\%Y\%m\%d).log 2>&1
+# 基础数据准备 (preparer/regime) 已移至 18:00 盘后执行，以获取完整的当天Tushare数据
+# 消息雷达：盘前抓取夜间/早间快讯，为共振调度器准备弹药
+55 8 * * 1-5  cd /root/jaeger_base && python3 jaeger_news_radar.py >> logs/news_radar_$(date +\%Y\%m\%d).log 2>&1
+
+# ── 竞价（09:15-09:25）──────────────────────────────────
+# [已废弃] 18 9 * * 1-5   cd /root/jaeger_base && python3 jaeger_limit_propagation.py b >> logs/limit_prop_$(date +\%Y\%m\%d).log 2>&1
+25 9 * * 1-5   cd /root/jaeger_base && python3 jaeger_v28_scanner.py >> logs/scanner_$(date +\%Y\%m\%d).log 2>&1
+26 9 * * 1-5   cd /root/jaeger_base && python3 yoga_brain_v3.py >> logs/brain_$(date +\%Y\%m\%d).log 2>&1
+
+# ── 盘中监控（09:30 起，每30分钟，含共振调度器）─────────
+# 注：jaeger_resonance.py 已内联于 jaeger_monitor.py，无需单独调度
+30 9 * * 1-5   cd /root/jaeger_base && python3 jaeger_confirm.py >> logs/confirm_$(date +\%Y\%m\%d).log 2>&1 &
+*/30 9-14 * * 1-5  cd /root/jaeger_base && python3 jaeger_monitor.py >> logs/monitor_$(date +\%Y\%m\%d).log 2>&1
+# 消息雷达：午间快讯补抓（午休期间的重要资讯）
+0 12 * * 1-5  cd /root/jaeger_base && python3 jaeger_news_radar.py >> logs/news_radar_$(date +\%Y\%m\%d).log 2>&1
+
+# ── 尾盘（14:45-15:00）──────────────────────────────────
+45 14 * * 1-5  cd /root/jaeger_base && python3 jaeger_hunter.py >> logs/hunter_$(date +\%Y\%m\%d).log 2>&1
+50 14 * * 1-5  cd /root/jaeger_base && python3 jaeger_monitor.py >> logs/monitor_close_$(date +\%Y\%m\%d).log 2>&1
+
+# ── 收盘数据就绪（18:00-18:20）对齐 Tushare 17:00 更新 ──
+0 18 * * 1-5  cd /root/jaeger_base && python3 jaeger_0_preparer.py >> logs/preparer_$(date +\%Y\%m\%d).log 2>&1
+10 18 * * 1-5  cd /root/jaeger_base && python3 jaeger_regime.py >> logs/regime_$(date +\%Y\%m\%d).log 2>&1
+
+# ── 收盘分析流水线（18:30-21:30）全量延后3小时以免数据真空 ──
+30 18 * * 1-5  cd /root/jaeger_base && python3 jaeger_backtest.py >> logs/backtest_$(date +\%Y\%m\%d).log 2>&1
+35 18 * * 1-5  cd /root/jaeger_base && python3 jaeger_trend_rider.py >> logs/trend_rider_$(date +\%Y\%m\%d).log 2>&1
+38 18 * * 1-5  cd /root/jaeger_base && python3 jaeger_dragon_return.py >> logs/dragon_return_$(date +\%Y\%m\%d).log 2>&1
+# [V11废弃] 42 18 * * 1-5  cd /root/jaeger_base && python3 jaeger_panic_dip.py >> logs/panic_dip_$(date +\%Y\%m\%d).log 2>&1
+
+0 19 * * 1-5  cd /root/jaeger_base && python3 jaeger_confluence.py >> logs/confluence_$(date +\%Y\%m\%d).log 2>&1
+5 19 * * 1-5  cd /root/jaeger_base && python3 jaeger_vp_engine.py >> logs/vp_$(date +\%Y\%m\%d).log 2>&1
+# [V11废弃] 10 19 * * 1-5  cd /root/jaeger_base && python3 jaeger_margin_washout.py >> logs/margin_washout_$(date +\%Y\%m\%d).log 2>&1
+15 19 * * 1-5  cd /root/jaeger_base && python3 jaeger_orchestrator.py >> logs/orchestrator_$(date +\%Y\%m\%d).log 2>&1
+30 19 * * 1-5  cd /root/jaeger_base && python3 jaeger_sqs.py >> logs/sqs_$(date +\%Y\%m\%d).log 2>&1
+# [V11废弃] 40 19 * * 1-5  cd /root/jaeger_base && python3 jaeger_hot_money.py >> logs/hot_money_$(date +\%Y\%m\%d).log 2>&1
+# 收盘消息雷达：生成 news_brief 日报
+45 19 * * 1-5  cd /root/jaeger_base && python3 jaeger_news_radar.py >> logs/news_radar_$(date +\%Y\%m\%d).log 2>&1
+# doctor 收盘巡检：流水线完成后检查
+55 19 * * 1-5  cd /root/jaeger_base && python3 jaeger_datasource_doctor.py --push >> logs/doctor_$(date +\%Y\%m\%d).log 2>&1
+
+# [已废弃] 0 20 * * 1-5  cd /root/jaeger_base && python3 jaeger_limit_propagation.py a >> logs/limit_prop_$(date +\%Y\%m\%d).log 2>&1
+15 20 * * 1-5  cd /root/jaeger_base && python3 jaeger_data_hub.py >> logs/data_hub_$(date +\%Y\%m\%d).log 2>&1
+30 20 * * 1-5  cd /root/jaeger_base && python3 jaeger_swan_watch.py >> logs/swan_$(date +\%Y\%m\%d).log 2>&1
+0 21 * * 1-5  cd /root/jaeger_base && python3 yoga_position_analyst.py >> logs/position_analyst_$(date +\%Y\%m\%d).log 2>&1
+10 21 * * 1-5  cd /root/jaeger_base && python3 jaeger_sector.py >> logs/sector_$(date +\%Y\%m\%d).log 2>&1
+20 21 * * 1-5  cd /root/jaeger_base && python3 jaeger_earnings_catalyst.py >> logs/earnings_$(date +\%Y\%m\%d).log 2>&1
+
+# ── 夜间复盘（21:00-22:00）──────────────────────────────
+5 21 * * 1-5   cd /root/jaeger_base && python3 jaeger_tuner.py >> logs/tuner_$(date +\%Y\%m\%d).log 2>&1
+50 21 * * 1-5  cd /root/jaeger_base && python3 stock_pipeline.py --push --top 10 >> logs/pipeline_$(date +\%Y\%m\%d).log 2>&1
+0 22 * * 1-5   cd /root/jaeger_base && python3 yoga_brain_v3.py --mode=evening >> logs/brain_evening_$(date +\%Y\%m\%d).log 2>&1
+
+# ── 周末深度分析 ─────────────────────────────────────────
+0 16 * * 6     cd /root/jaeger_base && python3 yoga_analyzer.py >> logs/analyzer_$(date +\%Y\%m\%d).log 2>&1
+
+# ═══════════════════════════════════════════════════════
+# END YOGA V11
+# ═══════════════════════════════════════════════════════
+
+# ── Feed 自动编译（夜间 brain 后，确保次日情报就绪）───
+30 22 * * 1-5  cd /root/jaeger_base && python3 yoga_feed.py compile >> logs/feed_compile_$(date +\%Y\%m\%d).log 2>&1
+
+# Watchlist AI精简（每晚21:30，在feed compile之前）
+45 22 * * 1-5  cd /root/jaeger_base && python3 watchlist_pruner.py >> logs/pruner_$(date +\%Y\%m\%d).log 2>&1
+
+# ── 盘前 intel 编译（确保当天 brief 就绪，在 Brain 之前执行）───
+20 8 * * 1-5  cd /root/jaeger_base && python3 yoga_feed.py compile >> logs/feed_compile_$(date +\%Y\%m\%d).log 2>&1

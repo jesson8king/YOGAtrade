@@ -1,0 +1,30 @@
+{
+  "scan_date": "20260316",
+  "scan_time": "06:49:05",
+  "count": 1,
+  "candidates": [
+    {
+      "ts_code": "301118.SZ",
+      "name": "恒光股份",
+      "industry": "化工原料",
+      "trend_score": 40,
+      "riding_days": 0,
+      "slope_10d": 2.08,
+      "slope_std": 0.1484,
+      "dist_pct": 2.14,
+      "vol_ratio": 1.06,
+      "entry_zone": [
+        27.33,
+        28.16
+      ],
+      "stop_loss": 25.4,
+      "target_1": 30.68,
+      "target_2": 32.89,
+      "target_3": 33.88,
+      "trailing_pct": 5,
+      "atr14": 1.47,
+      "ma20": 27.61,
+      "last_close": 28.2
+    }
+  ]
+}

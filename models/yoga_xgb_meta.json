@@ -1,0 +1,42 @@
+{
+  "trained_at": "2026-05-01 23:50:22",
+  "samples": 574,
+  "positive": 374,
+  "feature_names": [
+    "rsi14",
+    "volume_ratio",
+    "consecutive_limits",
+    "market_temperature",
+    "emotion_phase_idx",
+    "seal_probability",
+    "fake_breakout_confidence",
+    "pullback_grade",
+    "volume_price_severity",
+    "sector_lifecycle_weight",
+    "dragon_tiger_seat_score",
+    "narrative_layer",
+    "ai_bullish"
+  ],
+  "params": {
+    "objective": "binary:logistic",
+    "eval_metric": "auc",
+    "max_depth": 4,
+    "eta": 0.08,
+    "subsample": 0.85,
+    "colsample_bytree": 0.85,
+    "scale_pos_weight": 0.5612244897959183,
+    "verbosity": 0,
+    "tree_method": "hist"
+  },
+  "metrics": {
+    "train_size": 459,
+    "test_size": 115,
+    "auc_test": 0.4939,
+    "acc_test": 0.3565,
+    "winrate@P>0.6_test": 0.6154,
+    "hits@P>0.6_test": 13
+  },
+  "elapsed_seconds": 0.04,
+  "version": "V29-XGB-1.0",
+  "threshold_default": 0.6
+}

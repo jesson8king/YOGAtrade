@@ -1,0 +1,120 @@
+{
+  "test_cases": [
+    {
+      "name": "简单分析",
+      "prompt": "股票价格10元，涨1%，请分析",
+      "expected_time": 5,
+      "priority": "low"
+    },
+    {
+      "name": "完整交易分析",
+      "prompt": "股票：通光线缆(300265.SZ)\n现价：19.28元\n涨跌幅：+2.15%\n支撑位：18.92元\n压力位：19.65元\n量比：3.2\n请按格式分析：\n【诊断】\n【行动】\n【概率预测】",
+      "expected_time": 8,
+      "priority": "high"
+    },
+    {
+      "name": "危机处理",
+      "prompt": "紧急情况！持仓股快速跳水：\n股票：平安银行(000001.SZ)\n持仓成本：10.50元\n当前价格：9.80元\n止损位：10.29元\n已跌破止损线！\n请立即分析并给出操作建议。",
+      "expected_time": 6,
+      "priority": "high"
+    },
+    {
+      "name": "复杂场景",
+      "prompt": "市场环境：BULL_WEAK\n持仓股：三只股票\n1. 通光线缆：成本19.28，现价19.50，浮盈+1.14%\n2. 平安银行：成本10.50，现价10.30，浮盈-1.90%\n3. 贵州茅台：成本1600，现价1650，浮盈+3.13%\n\n大盘情绪：贪婪\n资金流向：科技股流入，金融股流出\n\n请分析整体持仓风险，给出调仓建议。",
+      "expected_time": 12,
+      "priority": "medium"
+    }
+  ],
+  "single_test": {
+    "test_type": "单请求测试",
+    "timestamp": "2026-04-18 12:32:22",
+    "total_requests": 4,
+    "successful_requests": 4,
+    "failed_requests": 0,
+    "success_rate": 100.0,
+    "avg_response_time_sec": 4.857654511928558,
+    "max_response_time_sec": 5.164675235748291,
+    "min_response_time_sec": 4.377180814743042,
+    "avg_quality_score": 61.25,
+    "format_compliance_rate": 0.0,
+    "expected_time_compliance_rate": 100.0,
+    "recommendation": "✅ 响应时间优秀"
+  },
+  "concurrent_test": {
+    "test_type": "并发测试",
+    "timestamp": "2026-04-18 12:32:37",
+    "total_requests": 5,
+    "successful_requests": 5,
+    "failed_requests": 0,
+    "success_rate": 100.0,
+    "avg_response_time_sec": 12.045285367965699,
+    "max_response_time_sec": 15.09453296661377,
+    "min_response_time_sec": 5.039122819900513,
+    "avg_quality_score": 56,
+    "format_compliance_rate": 0.0,
+    "expected_time_compliance_rate": 40.0,
+    "recommendation": "⚠️ 响应时间偏长，建议优化AI参数或升级硬件"
+  },
+  "endurance_test": {
+    "test_type": "耐力测试",
+    "timestamp": "2026-04-18 12:34:40",
+    "total_requests": 17,
+    "successful_requests": 17,
+    "failed_requests": 0,
+    "success_rate": 100.0,
+    "avg_response_time_sec": 5.139588762732113,
+    "max_response_time_sec": 5.5681312084198,
+    "min_response_time_sec": 4.861698150634766,
+    "avg_quality_score": 62.05882352941177,
+    "format_compliance_rate": 0.0,
+    "expected_time_compliance_rate": 88.23529411764706,
+    "recommendation": "⚠️ 响应时间中等，可考虑进一步优化"
+  },
+  "all_results": [
+    {
+      "test_type": "单请求测试",
+      "timestamp": "2026-04-18 12:32:22",
+      "total_requests": 4,
+      "successful_requests": 4,
+      "failed_requests": 0,
+      "success_rate": 100.0,
+      "avg_response_time_sec": 4.857654511928558,
+      "max_response_time_sec": 5.164675235748291,
+      "min_response_time_sec": 4.377180814743042,
+      "avg_quality_score": 61.25,
+      "format_compliance_rate": 0.0,
+      "expected_time_compliance_rate": 100.0,
+      "recommendation": "✅ 响应时间优秀"
+    },
+    {
+      "test_type": "并发测试",
+      "timestamp": "2026-04-18 12:32:37",
+      "total_requests": 5,
+      "successful_requests": 5,
+      "failed_requests": 0,
+      "success_rate": 100.0,
+      "avg_response_time_sec": 12.045285367965699,
+      "max_response_time_sec": 15.09453296661377,
+      "min_response_time_sec": 5.039122819900513,
+      "avg_quality_score": 56,
+      "format_compliance_rate": 0.0,
+      "expected_time_compliance_rate": 40.0,
+      "recommendation": "⚠️ 响应时间偏长，建议优化AI参数或升级硬件"
+    },
+    {
+      "test_type": "耐力测试",
+      "timestamp": "2026-04-18 12:34:40",
+      "total_requests": 17,
+      "successful_requests": 17,
+      "failed_requests": 0,
+      "success_rate": 100.0,
+      "avg_response_time_sec": 5.139588762732113,
+      "max_response_time_sec": 5.5681312084198,
+      "min_response_time_sec": 4.861698150634766,
+      "avg_quality_score": 62.05882352941177,
+      "format_compliance_rate": 0.0,
+      "expected_time_compliance_rate": 88.23529411764706,
+      "recommendation": "⚠️ 响应时间中等，可考虑进一步优化"
+    }
+  ]
+}

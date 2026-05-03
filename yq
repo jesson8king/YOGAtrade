@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+============================================================
+⚡ yq — YOGA 快速命令行（V30 W2）
+============================================================
+设计目标：
+  • 纯 stdlib（urllib + json），冷启动 < 200ms
+  • 直连 yoga_daemon (http://127.0.0.1:7878)
+  • 失败时回退到 yoga_query.py（保证可用性）
+  • 输出带 fact_id / source / captured_at — 反幻觉对账用
+
+读用法：
+  yq quote 002625 [301215 ...]   # 实时行情+资金流
+  yq snap 002625                 # 多源快照
+  yq kline 002625                # K线
+  yq regime                      # 大盘环境
+  yq news 002625                 # 个股新闻
+  yq limit                       # 涨停板
+  yq kpl                         # 开盘啦榜单
+  yq north                       # 北向资金
+  yq block                       # 板块流向
+  yq lhb                         # 龙虎榜
+  yq fund 002625                 # 资金流
+  yq atr 002625                  # ATR
+  yq margin 002625               # 融资融券
+  yq unlock                      # 解禁日历
+  yq positions                   # 持仓清单 (本地)
+  yq facts                       # 近期事实卡列表
+  yq verify fc_xxx               # 验证某条事实卡
+
+写用法：
+  yq set 002625 3000 19.4                  # 覆盖式设仓
+  yq set 002625 3000 19.4 stop=18.8 target=20.5
+  yq buy 002625 1000 19.2                  # 加仓 / 新建
+  yq sell 002625 500 19.5                  # 减仓 / 平仓
+  yq watch 002625 reason="量能放大"        # 加观察清单
+  yq clear 002625                          # 清仓
+  yq stop 002625 19.0                      # 改止损
+
+兜底（直接转给 yoga_query.py）：
+  yq vision 002625
+  yq top10
+  yq run-summary / run-review / run-scan / run-verify
+  yq predict-stats / predict-history
+  yq alerts / system-status
+============================================================
+"""
+import json
+import os
+import sys
+import time
+import urllib.request
+import urllib.error
+
+DAEMON = os.environ.get("YOGA_DAEMON_URL", "http://127.0.0.1:7878")
+DAEMON_TIMEOUT = float(os.environ.get("YOGA_DAEMON_TIMEOUT", "4.0"))
+LEGACY_PY = "/Users/guard-pig/Documents/YOGA_SYSTEM/.venv/bin/python3"
+LEGACY_QUERY = "/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base/yoga_query.py"
+SOURCE_TAG = os.environ.get("YOGA_CALLER", "telegram")  # 默认按操作员（OPERATOR）
+
+
+# ── 解析参数 ─────────────────────────────────────────────────
+
+
+def _parse_kv(args):
+    """从 args 抽出 key=value，返回 (positional, kwargs)"""
+    pos, kw = [], {}
+    for a in args:
+        if "=" in a and not a.startswith("="):
+            k, v = a.split("=", 1)
+            try:
+                kw[k] = float(v) if "." in v or v.lstrip("-").isdigit() else v
+            except ValueError:
+                kw[k] = v
+        else:
+            pos.append(a)
+    return pos, kw
+
+
+# ── 子命令路由 ───────────────────────────────────────────────
+
+
+def cmd_quote(args):
+    return "get_realtime_quote", {"codes": args or []}
+
+
+def cmd_snap(args):
+    return "get_stock_snapshot", {"codes": args or []}
+
+
+def cmd_kline(args):
+    """K 线 — 支持多级别。
+    用法：
+      yq kline 300265            → 默认 5 分钟（向后兼容）
+      yq kline 300265 30         → 30 分钟级别
+      yq kline 300265 101        → 日线级别（缠论日线背驰必跑）
+      yq kline 300265 30 120     → 30 分钟，最近 120 根（默认 60）
+    klt 取值：1/5/15/30/60/101（101=日线）
+    """
+    if not args:
+        return "get_kline", {"codes": []}
+    codes = [args[0]]
+    payload = {"codes": codes}
+    if len(args) >= 2:
+        try:
+            klt = int(args[1])
+            if klt not in (1, 5, 15, 30, 60, 101):
+                klt = 5
+            payload["klt"] = klt
+        except (ValueError, TypeError):
+            pass
+    if len(args) >= 3:
+        try:
+            payload["lmt"] = max(1, min(int(args[2]), 120))
+        except (ValueError, TypeError):
+            pass
+    return "get_kline", payload
+
+
+def cmd_regime(args):
+    return "get_market_overview", {}
+
+
+def cmd_news(args):
+    if args:
+        return "get_stock_news", {"codes": args}
+    return "get_stock_news", {}
+
+
+def cmd_limit(args):
+    return "get_limit_list", {}
+
+
+def cmd_limit_step(args):
+    return "get_limit_step", {}
+
+
+def cmd_kpl(args):
+    return "get_kpl_list", {}
+
+
+def cmd_kpl_concept(args):
+    return "get_kpl_concept", {}
+
+
+def cmd_north(args):
+    return "get_northbound", {}
+
+
+def cmd_block(args):
+    return "get_block_flow", {}
+
+
+def cmd_lhb(args):
+    return "get_dragon_tiger", {}
+
+
+def cmd_fund(args):
+    return "get_fund_flow", {"codes": args or []}
+
+
+def cmd_atr(args):
+    return "get_atr", {"codes": args or []}
+
+
+def cmd_margin(args):
+    return "get_margin_detail", {"codes": args or []}
+
+
+def cmd_unlock(args):
+    return "get_unlock_schedule", {}
+
+
+def cmd_positions(args):
+    return "get_my_positions", {}
+
+
+# ── 写工具 ─────────────────────────────────────────────────
+
+
+def cmd_set(args):
+    pos, kw = _parse_kv(args)
+    if len(pos) < 3:
+        return None, "用法: yq set <code> <shares> <cost> [stop=...] [target=...]"
+    payload = {"code": pos[0], "shares": int(float(pos[1])), "cost": float(pos[2])}
+    if "stop" in kw:
+        payload["stop_loss"] = kw["stop"]
+    if "stop_loss" in kw:
+        payload["stop_loss"] = kw["stop_loss"]
+    if "target" in kw:
+        payload["target"] = kw["target"]
+    if "name" in kw:
+        payload["name"] = kw["name"]
+    return "set_position", payload
+
+
+def cmd_buy(args):
+    pos, kw = _parse_kv(args)
+    if len(pos) < 3:
+        return None, "用法: yq buy <code> <shares> <price>"
+    return "record_buy", {
+        "code": pos[0],
+        "shares": int(float(pos[1])),
+        "price": float(pos[2]),
+        **({"name": kw["name"]} if "name" in kw else {}),
+    }
+
+
+def cmd_sell(args):
+    pos, kw = _parse_kv(args)
+    if len(pos) < 3:
+        return None, "用法: yq sell <code> <shares> <price>"
+    return "record_sell", {
+        "code": pos[0],
+        "shares": int(float(pos[1])),
+        "price": float(pos[2]),
+    }
+
+
+def cmd_watch(args):
+    pos, kw = _parse_kv(args)
+    if not pos:
+        return None, "用法: yq watch <code> reason=\"理由\" [add_price=...] [stop=...] [target=...]"
+    payload = {"code": pos[0], "reason": kw.get("reason", "手动加入")}
+    for k_in, k_out in [("add_price", "add_price"), ("stop", "stop_loss"),
+                          ("stop_loss", "stop_loss"), ("target", "target"), ("name", "name")]:
+        if k_in in kw:
+            payload[k_out] = kw[k_in]
+    return "move_to_watchlist", payload
+
+
+def cmd_clear(args):
+    if not args:
+        return None, "用法: yq clear <code>"
+    return "clear_position", {"code": args[0]}
+
+
+def cmd_stop(args):
+    if len(args) < 2:
+        return None, "用法: yq stop <code> <new_stop_price>"
+    return "update_stop", {"code": args[0], "stop_loss": float(args[1])}
+
+
+# ── 元命令 ─────────────────────────────────────────────────
+
+
+def cmd_facts(args):
+    """非 /skill 端点 — 走 /recent_facts"""
+    return "_recent_facts", {"limit": int(args[0]) if args else 20}
+
+
+def cmd_verify(args):
+    if not args:
+        return None, "用法: yq verify <fact_id>"
+    return "_verify", {"fact_id": args[0]}
+
+
+def cmd_health(args):
+    return "_health", {}
+
+
+ROUTES = {
+    "quote": cmd_quote,
+    "snap": cmd_snap,
+    "kline": cmd_kline,
+    "regime": cmd_regime,
+    "news": cmd_news,
+    "limit": cmd_limit,
+    "limit-step": cmd_limit_step,
+    "kpl": cmd_kpl,
+    "kpl-concept": cmd_kpl_concept,
+    "north": cmd_north,
+    "block": cmd_block,
+    "lhb": cmd_lhb,
+    "fund": cmd_fund,
+    "atr": cmd_atr,
+    "margin": cmd_margin,
+    "unlock": cmd_unlock,
+    "positions": cmd_positions,
+    "set": cmd_set,
+    "buy": cmd_buy,
+    "sell": cmd_sell,
+    "watch": cmd_watch,
+    "clear": cmd_clear,
+    "stop": cmd_stop,
+    "facts": cmd_facts,
+    "verify": cmd_verify,
+    "health": cmd_health,
+}
+
+
+# ── 调用 daemon ─────────────────────────────────────────────
+
+
+def _call_daemon(path, payload=None):
+    url = f"{DAEMON}{path}"
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={"Content-Type": "application/json", "X-YOGA-Source": SOURCE_TAG},
+        )
+    else:
+        req = urllib.request.Request(url, headers={"X-YOGA-Source": SOURCE_TAG})
+    with urllib.request.urlopen(req, timeout=DAEMON_TIMEOUT) as resp:
+        return json.load(resp)
+
+
+def _fmt_skill_result(resp):
+    if not resp.get("ok"):
+        return f"❌ {resp.get('tool', '?')}: {resp.get('error', '调用失败')}"
+    head = (
+        f"📊 {resp['tool']}  fact_id={resp.get('fact_id', '?')}\n"
+        f"   source={resp.get('source', '?')}  "
+        f"captured_at={resp.get('captured_at', '?')}  "
+        f"elapsed={resp.get('elapsed_ms', '?')}ms"
+        + ("  (cached)" if resp.get("cached") else "")
+    )
+    body = resp.get("data", "")
+    # data 是 JSON 字符串 — 已 indent，原样输出
+    return head + "\n───\n" + (body if isinstance(body, str) else json.dumps(body, ensure_ascii=False, indent=1))
+
+
+def _fallback_legacy(argv):
+    import subprocess
+    try:
+        r = subprocess.run(
+            [LEGACY_PY, LEGACY_QUERY] + argv,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        return r.stdout + ("\n[stderr]\n" + r.stderr if r.stderr.strip() else "")
+    except Exception as e:
+        return f"❌ legacy 回退也失败：{e}"
+
+
+def main():
+    argv = sys.argv[1:]
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0
+
+    sub = argv[0]
+    rest = argv[1:]
+    t0 = time.time()
+
+    if sub not in ROUTES:
+        # 直接走兜底（vision / top10 / run-* / predict-* / alerts / system-status）
+        out = _fallback_legacy(argv)
+        print(out)
+        return 0
+
+    tool_or_meta, payload_or_err = ROUTES[sub](rest)
+    if tool_or_meta is None:
+        print(payload_or_err)
+        return 2
+
+    try:
+        if tool_or_meta == "_recent_facts":
+            resp = _call_daemon(f"/recent_facts?limit={payload_or_err.get('limit', 20)}")
+            print(json.dumps(resp, ensure_ascii=False, indent=2))
+        elif tool_or_meta == "_verify":
+            resp = _call_daemon(f"/verify/{payload_or_err['fact_id']}")
+            print(json.dumps(resp, ensure_ascii=False, indent=2))
+        elif tool_or_meta == "_health":
+            resp = _call_daemon("/health")
+            print(json.dumps(resp, ensure_ascii=False, indent=2))
+        else:
+            resp = _call_daemon(f"/skill/{tool_or_meta}", payload_or_err)
+            print(_fmt_skill_result(resp))
+    except urllib.error.URLError as e:
+        sys.stderr.write(f"⚠️ daemon 不可达 ({e}) — 回退 yoga_query.py\n")
+        print(_fallback_legacy(argv))
+    except Exception as e:
+        sys.stderr.write(f"❌ yq 异常: {e}\n")
+        print(_fallback_legacy(argv))
+
+    elapsed = (time.time() - t0) * 1000
+    sys.stderr.write(f"[yq] total {elapsed:.1f}ms\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

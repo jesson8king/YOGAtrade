@@ -1,0 +1,70 @@
+{
+  "version": "1.0",
+  "selected_factors": [
+    "atr_pct",
+    "low_bounce",
+    "turnover_rate",
+    "pb",
+    "price_volume_corr",
+    "ma_convergence",
+    "high_from_peak",
+    "volume_ratio",
+    "ma5_above_ma20"
+  ],
+  "factor_details": {
+    "atr_pct": {
+      "name": "atr_pct",
+      "ic_mean_5d": -0.10354631018295687,
+      "ir_5d": -0.7006790771099953,
+      "direction": "negative"
+    },
+    "low_bounce": {
+      "name": "low_bounce",
+      "ic_mean_5d": -0.07846516043038491,
+      "ir_5d": -0.7137583993416321,
+      "direction": "negative"
+    },
+    "turnover_rate": {
+      "name": "turnover_rate",
+      "ic_mean_5d": -0.07713301481138338,
+      "ir_5d": -0.5950752621664669,
+      "direction": "negative"
+    },
+    "pb": {
+      "name": "pb",
+      "ic_mean_5d": -0.06839745945583263,
+      "ir_5d": -0.5090512775597126,
+      "direction": "negative"
+    },
+    "price_volume_corr": {
+      "name": "price_volume_corr",
+      "ic_mean_5d": -0.06413013976932563,
+      "ir_5d": -0.8730145449705509,
+      "direction": "negative"
+    },
+    "ma_convergence": {
+      "name": "ma_convergence",
+      "ic_mean_5d": -0.06346692538784421,
+      "ir_5d": -0.7195329741956856,
+      "direction": "negative"
+    },
+    "high_from_peak": {
+      "name": "high_from_peak",
+      "ic_mean_5d": 0.05968579310632018,
+      "ir_5d": 0.5348203128510028,
+      "direction": "positive"
+    },
+    "volume_ratio": {
+      "name": "volume_ratio",
+      "ic_mean_5d": -0.03249512745890991,
+      "ir_5d": -0.40772870294229474,
+      "direction": "negative"
+    },
+    "ma5_above_ma20": {
+      "name": "ma5_above_ma20",
+      "ic_mean_5d": -0.03150420605324858,
+      "ir_5d": -0.4599955312673374,
+      "direction": "negative"
+    }
+  }
+}

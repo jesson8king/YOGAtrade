@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+import subprocess
+import time
+import json
+
+class YogaGemmaClient:
+    def __init__(self, model_name="yoga-gemma"):
+        self.model_name = model_name
+    
+    def analyze_stock(self, stock_data):
+        """分析股票数据"""
+        prompt = f"""
+股票：{stock_data.get('name', 'N/A')}({stock_data.get('code', 'N/A')})
+现价：{stock_data.get('price', 0):.2f}元
+涨跌幅：{stock_data.get('change_pct', 0):+.2f}%
+支撑位：{stock_data.get('support', 0):.2f}元
+压力位：{stock_data.get('resistance', 0):.2f}元
+量比：{stock_data.get('volume_ratio', 1):.1f}
+"""
+        if 'position' in stock_data:
+            pos = stock_data['position']
+            prompt += f"""
+持仓信息：
+成本价：{pos.get('buy_price', 0):.2f}元
+止损位：{pos.get('stop_loss', 0):.2f}元
+目标位：{pos.get('target', 0):.2f}元
+"""
+        
+        prompt += "请按格式分析。"
+        
+        return self._query(prompt)
+    
+    def _query(self, prompt):
+        """调用Ollama模型"""
+        start_time = time.time()
+        try:
+            result = subprocess.run(
+                ["ollama", "run", self.model_name, prompt],
+                capture_output=True,
+                text=True,
+                timeout=15
+            )
+            elapsed = time.time() - start_time
+            
+            if result.returncode == 0:
+                response = result.stdout.strip()
+                return {
+                    "success": True,
+                    "response": response,
+                    "time_sec": round(elapsed, 2),
+                    "parsed": self._parse_response(response)
+                }
+            else:
+                return {
+                    "success": False,
+                    "error": result.stderr,
+                    "time_sec": round(elapsed, 2)
+                }
+        except subprocess.TimeoutExpired:
+            return {
+                "success": False,
+                "error": "超时(15秒)",
+                "time_sec": 15
+            }
+    
+    def _parse_response(self, text):
+        """解析模型输出"""
+        sections = {"诊断": "", "行动": "", "概率预测": ""}
+        current = None
+        
+        for line in text.split('\n'):
+            line = line.strip()
+            if not line:
+                continue
+            
+            if "【诊断】" in line:
+                current = "诊断"
+                line = line.replace("【诊断】", "").strip()
+            elif "【行动】" in line:
+                current = "行动"
+                line = line.replace("【行动】", "").strip()
+            elif "【概率预测】" in line:
+                current = "概率预测"
+                line = line.replace("【概率预测】", "").strip()
+            
+            if current and line:
+                sections[current] += line + "\n"
+        
+        return sections
+
+# 测试
+if __name__ == "__main__":
+    client = YogaGemmaClient()
+    
+    test_cases = [
+        {
+            "name": "平安银行",
+            "code": "000001.SZ",
+            "price": 10.50,
+            "change_pct": 0.5,
+            "support": 10.30,
+            "resistance": 10.80,
+            "volume_ratio": 1.5
+        },
+        {
+            "name": "通光线缆",
+            "code": "300265.SZ",
+            "price": 19.28,
+            "change_pct": 1.2,
+            "support": 18.92,
+            "resistance": 19.65,
+            "volume_ratio": 3.2,
+            "position": {
+                "buy_price": 19.05,
+                "stop_loss": 18.48,
+                "target": 20.00
+            }
+        }
+    ]
+    
+    print("🧪 YOGA-Gemma 集成测试")
+    print("=" * 60)
+    
+    for i, test in enumerate(test_cases):
+        print(f"\n📊 测试 {i+1}: {test['name']}({test['code']})")
+        print(f"   现价: {test['price']} 量比: {test['volume_ratio']}")
+        
+        result = client.analyze_stock(test)
+        
+        if result["success"]:
+            print(f"   ✅ 成功 ({result['time_sec']}秒)")
+            parsed = result["parsed"]
+            
+            print(f"   【诊断】{parsed['诊断'].strip()}")
+            print(f"   【行动】{parsed['行动'].strip()}")
+            
+            # 检查是否符合交易规则
+action = parsed['行动']
+            if "止损" in action and "跌破" in parsed['诊断']:
+                print("   🛡️  符合风控规则：触发止损建议")
+            elif "买入" in action and test['price'] < test['resistance'] * 0.97:
+                print("   📈 符合买入规则：价格低于压力位")
+            
+            # 显示部分概率预测
+            prob_lines = parsed['概率预测'].strip().split('\n')
+            for line in prob_lines[:2]:
+                if line.strip():
+                    print(f"   {line}")
+        else:
+            print(f"   ❌ 失败: {result.get('error', '未知错误')}")
+    
+    print("\n" + "=" * 60)
+    print("测试完成。建议平均响应时间应 < 5秒。")

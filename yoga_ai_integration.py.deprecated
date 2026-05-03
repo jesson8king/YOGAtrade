@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+YOGA AI 集成模块 - 用于jaeger_live_sentry.py
+集成系统感知功能，实时感知其他agent的修改
+"""
+
+import subprocess
+import json
+import time
+import os
+from typing import Dict, Any
+
+# 导入系统感知模块
+try:
+    from yoga_agent_awareness import check_system_before_call, get_system_awareness
+    SYSTEM_AWARENESS_ENABLED = True
+except ImportError:
+    SYSTEM_AWARENESS_ENABLED = False
+    print("[警告] 系统感知模块未找到，将无法感知其他agent的修改")
+
+class YogaAIIntegration:
+    """YOGA AI 集成类 - 替换原有的AI调用"""
+    
+    def __init__(self, model: str = "llama3.2:3b"):
+        self.model = model
+        self.base_url = "http://localhost:11434"
+    
+    def analyze_trading_signal(self, prompt: str, timeout: int = 12) -> str:
+        """
+        分析交易信号 - 替换原有的call_qwen/call_ai_chain_fast
+        
+        Args:
+            prompt: 交易分析prompt
+            timeout: 超时时间（秒）
+            
+        Returns:
+            AI分析结果字符串
+        """
+        start_time = time.time()
+        
+        # 构建强制格式的prompt
+        enhanced_prompt = f"""{prompt}
+
+【强制输出格式】
+请按以下三部分输出：
+
+【诊断】
+（技术面、资金面、情绪面分析）
+
+【行动】
+（明确操作：清仓/减仓/加仓/持有观望/挂单止盈）
+
+【概率预测】
+（成功率：高(>70%)/中(40-70%)/低(<40%)）
+
+现在开始分析："""
+        
+        cmd = [
+            "curl", "-s", "-X", "POST",
+            f"{self.base_url}/api/generate",
+            "-H", "Content-Type: application/json",
+            "-d", json.dumps({
+                "model": self.model,
+                "prompt": enhanced_prompt,
+                "stream": False,
+                "options": {
+                    "temperature": 0.2,
+                    "top_p": 0.9,
+                    "num_predict": 200,
+                    "repeat_penalty": 1.1
+                }
+            }),
+            "--max-time", str(timeout)
+        ]
+        
+        try:
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout + 3
+            )
+            elapsed = time.time() - start_time
+            
+            if result.returncode == 0:
+                try:
+                    data = json.loads(result.stdout)
+                    response = data.get("response", "")
+                    
+                    if response:
+                        # 提取核心建议（取【行动】部分）
+                        action = self._extract_action(response)
+                        if action:
+                            return action
+                        else:
+                            # 如果没有找到格式化的行动，返回前100个字符
+                            return response[:100] + "..."
+                    else:
+                        return "⚠️ AI响应为空，请人工判断"
+                        
+                except json.JSONDecodeError:
+                    return f"⚠️ AI解析失败 ({elapsed:.1f}秒)"
+            else:
+                return f"⚠️ AI调用失败 ({elapsed:.1f}秒)"
+                
+        except subprocess.TimeoutExpired:
+            return f"⚠️ AI响应超时 ({timeout}秒)"
+        except Exception as e:
+            return f"⚠️ AI异常: {str(e)[:50]}"
+    
+    def _extract_action(self, text: str) -> str:
+        """从响应中提取行动建议"""
+        lines = text.split('\n')
+        in_action_section = False
+        action_lines = []
+        
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            
+            if "【行动】" in line:
+                in_action_section = True
+                line = line.replace("【行动】", "").strip()
+            elif "【诊断】" in line or "【概率预测】" in line:
+                in_action_section = False
+            
+            if in_action_section and line:
+                action_lines.append(line)
+        
+        if action_lines:
+            return " ".join(action_lines[:3])  # 取前3行
+        else:
+            # 如果没有找到【行动】，尝试查找关键词
+            for line in lines:
+                line_lower = line.lower()
+                if any(word in line_lower for word in ["清仓", "减仓", "加仓", "持有", "观望", "止盈", "止损"]):
+                    return line.strip()
+            
+            return ""  # 返回空字符串，让上层处理
+
+# 全局实例
+_yoga_ai_instance = None
+
+def get_yoga_ai():
+    """获取YOGA AI实例（单例模式）"""
+    global _yoga_ai_instance
+    if _yoga_ai_instance is None:
+        _yoga_ai_instance = YogaAIIntegration(model="llama3.2:3b")
+    return _yoga_ai_instance
+
+def call_yoga_ai(prompt: str, timeout: int = 12) -> str:
+    """
+    调用YOGA AI - 替换原有的call_qwen
+    
+    Args:
+        prompt: 分析prompt
+        timeout: 超时时间
+        
+    Returns:
+        AI分析结果
+    """
+    # 步骤1: 检查系统状态（感知其他agent的修改）
+    if SYSTEM_AWARENESS_ENABLED:
+        try:
+            modifications = check_system_before_call()
+            
+            # 如果有重要修改，记录到日志
+            if modifications.get('model_changes') or modifications.get('config_changes'):
+                print(f"[SystemAwareness] 检测到系统修改，正在适应...")
+                
+                # 如果模型有变化，重新获取AI实例
+                if modifications.get('model_changes'):
+                    global _yoga_ai_instance
+                    _yoga_ai_instance = None  # 强制重新初始化
+                    print(f"[SystemAwareness] AI模型已更新，重新初始化")
+        except Exception as e:
+            print(f"[SystemAwareness] 感知检查失败: {str(e)}")
+    
+    # 步骤2: 调用AI分析
+    try:
+        ai = get_yoga_ai()
+        return ai.analyze_trading_signal(prompt, timeout)
+    except Exception as e:
+        return f"⚠️ YOGA AI调用异常: {str(e)[:50]}"

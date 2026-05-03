@@ -1,0 +1,25 @@
+{
+  "date": "20260318",
+  "compiled_at": "2026-04-19 15:04:06",
+  "instruction": "你是YOGA短线交易AI。基于以下A股市场数据，分析明日交易机会，给出BUY/WATCH/REJECT决策。目标T+1至T+2内获得3-5%收益。",
+  "input": "## 大盘环境\n评分: 77 | Strong(上证+0.04% | 深成+0.44% | 创业板+0.85% | rise68% | vol0.01x)",
+  "output": "市场判断: 今日大盘环境良好，适合操作。\n[BUY] 炬光科技: 处于吸筹阶段末尾，主力资金流入明显。\n[SKIP] 强一股份: 可能进入派发阶段，需谨慎对待。",
+  "label": {
+    "verified": true,
+    "buy_count": 1,
+    "hit_count": 1,
+    "hit_rate": 1.0,
+    "quality": "gold",
+    "hits": [
+      {
+        "name": "炬光科技",
+        "ts_code": "688167.SH",
+        "max_return": 9.96,
+        "hit": true
+      }
+    ],
+    "misses": []
+  },
+  "input_length": 77,
+  "output_length": 80
+}

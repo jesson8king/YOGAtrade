@@ -1,0 +1,18 @@
+{
+  "date": "20260316",
+  "compiled_at": "2026-04-19 15:04:06",
+  "instruction": "你是YOGA短线交易AI。基于以下A股市场数据，分析明日交易机会，给出BUY/WATCH/REJECT决策。目标T+1至T+2内获得3-5%收益。",
+  "input": "## 大盘环境\n评分: 48 | Neutral(上证-0.08% | 深成+0.07% | 创业板+0.41% | rise38% | vol0.01x)",
+  "output": "市场判断: 今日大盘环境评分较低，市场情绪偏弱。\n[SKIP] 大为股份: 尽管结构良好且资金流入正向，但当前市场环境下行风险较大。\n[SKIP] 高澜股份: 换手率活跃显示一定兴趣，但整体市场不佳增加了不确定性。",
+  "label": {
+    "verified": true,
+    "buy_count": 0,
+    "hit_count": 0,
+    "hit_rate": 0,
+    "quality": "neutral",
+    "hits": [],
+    "misses": []
+  },
+  "input_length": 78,
+  "output_length": 107
+}
