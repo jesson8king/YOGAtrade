@@ -16,6 +16,7 @@ import glob
 import json
 import os
 import re
+import socket
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -34,6 +35,7 @@ LOG_PATH = BASE_PATH / "logs"
 WEB_PATH = BASE_PATH / "web"
 HOST = "127.0.0.1"
 PORT = 8787
+PID_FILE = BASE_PATH / ".web_mvp.pid"
 
 app = FastAPI(title="YOGA V32 Web MVP", version="0.1.0")
 app.mount("/assets", StaticFiles(directory=str(WEB_PATH)), name="assets")
@@ -1164,4 +1166,33 @@ def api_tasks() -> list[dict[str, Any]]:
 
 
 if __name__ == "__main__":
+    def _pid_alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
+    def _port_in_use(host: str, port: int) -> bool:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            return s.connect_ex((host, port)) == 0
+
+    if PID_FILE.exists():
+        try:
+            old_pid = int(PID_FILE.read_text(encoding="utf-8").strip())
+            if old_pid != os.getpid() and _pid_alive(old_pid):
+                print(f"[web] already running pid={old_pid}; skip duplicate start", flush=True)
+                raise SystemExit(0)
+        except ValueError:
+            pass
+
+    if _port_in_use(HOST, PORT):
+        print(f"[web] {HOST}:{PORT} already in use; skip duplicate start", flush=True)
+        raise SystemExit(0)
+
+    PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
+    import atexit
+    atexit.register(lambda: PID_FILE.exists() and PID_FILE.unlink())
     uvicorn.run(app, host=HOST, port=PORT, log_level="info")

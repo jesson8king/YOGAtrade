@@ -392,8 +392,10 @@ class KaipanlaClient:
     def _write_cache(self, key: str, data: dict):
         try:
             path = self._cache_path(key)
-            with open(path, "w") as f:
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            with open(tmp, "w") as f:
                 json.dump(data, f, ensure_ascii=False)
+            os.replace(tmp, path)
         except Exception as e:
             logger.warning(f"[KPL] 写缓存失败: {e}")
 
@@ -646,7 +648,7 @@ class KaipanlaClient:
             "FilterTIB": "0",
             "FilterGem": "0",
             "Date": "",
-        }, cache_key="dragon_auction", cache_ttl=300)
+        }, cache_key=f"dragon_auction_{page}", cache_ttl=300)
 
     # ================================================================
     #                     辅助方法

@@ -28,6 +28,17 @@ def _today() -> str:
     return datetime.datetime.now().strftime("%Y%m%d")
 
 
+def _count_path(obj: Any, path: List[str]) -> int:
+    cur = obj
+    for key in path:
+        if not isinstance(cur, dict):
+            return 0
+        cur = cur.get(key)
+    if isinstance(cur, list):
+        return len(cur)
+    return 0
+
+
 def validate() -> Dict[str, Any]:
     checks = []
     errors = []
@@ -79,6 +90,43 @@ def validate() -> Dict[str, Any]:
             if not ok:
                 errors.append(f"{fname} missing keys: {','.join(miss)}")
             checks.append({"file": fname, "ok": ok, "missing_keys": miss})
+        except Exception as e:
+            errors.append(f"{fname} unreadable: {e}")
+            checks.append({"file": fname, "ok": False, "missing_keys": keys})
+
+    # Runtime replay contracts: catch broken cross-module handoffs, not just JSON shape.
+    runtime_files = [
+        (f"pick_{today}.json", ["date", "decision"], [["decision", "picks"]], "warn"),
+        (f"signals_{today}.json", ["date", "signals"], [["signals"]], "warn"),
+        (f"auction_judge_{today}.json", ["date", "brain_date", "results"], [["results"]], "warn"),
+        (f"confluence_{today}.json", ["date", "candidates", "rivers"], [["candidates"]], "warn"),
+        (f"brain_evening_{today}.json", ["date", "decision"], [["decision", "picks"]], "warn"),
+    ]
+    for fname, keys, non_empty_paths, severity in runtime_files:
+        p = os.path.join(TRACK_PATH, fname)
+        if not os.path.exists(p):
+            msg = f"{fname} not generated yet"
+            (errors if severity == "error" else warns).append(msg)
+            checks.append({"file": fname, "ok": severity != "error", "missing_keys": keys, "warn_only": severity != "error"})
+            continue
+        try:
+            obj = _load(p)
+            if not isinstance(obj, dict):
+                errors.append(f"{fname} not dict")
+                checks.append({"file": fname, "ok": False, "missing_keys": keys})
+                continue
+            miss = _has_keys(obj, keys)
+            if obj.get("date") not in (None, today):
+                miss.append("date_mismatch")
+            empty_paths = [".".join(path) for path in non_empty_paths if _count_path(obj, path) == 0]
+            if empty_paths:
+                warns.append(f"{fname} empty runtime lists: {','.join(empty_paths)}")
+            ok = len(miss) == 0
+            if not ok:
+                errors.append(f"{fname} missing/mismatch: {','.join(miss)}")
+            checks.append({"file": fname, "ok": ok, "missing_keys": miss, "empty_paths": empty_paths})
+            if fname.startswith("auction_judge_") and obj.get("brain_date") != today:
+                warns.append(f"{fname} brain_date={obj.get('brain_date')} != today={today}")
         except Exception as e:
             errors.append(f"{fname} unreadable: {e}")
             checks.append({"file": fname, "ok": False, "missing_keys": keys})

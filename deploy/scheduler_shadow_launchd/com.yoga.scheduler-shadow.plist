@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.yoga.scheduler-shadow</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base/deploy/scheduler_shadow_launchd/run_scheduler_shadow.sh</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>YOGA_BASE_PATH</key>
+        <string>/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base</string>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+        <key>PYTHONUNBUFFERED</key>
+        <string>1</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+        <key>Crashed</key>
+        <true/>
+    </dict>
+
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+
+    <key>StandardOutPath</key>
+    <string>/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base/logs/scheduler_shadow_launchd.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base/logs/scheduler_shadow_launchd.err.log</string>
+</dict>
+</plist>

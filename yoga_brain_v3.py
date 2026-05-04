@@ -359,8 +359,16 @@ def init_tushare():
 
 
 def is_trade_day(pro) -> bool:
-    """使用 Tushare trade_cal 查询今天是否为 A 股交易日（含法定假日/调休/周末）"""
+    """使用本地交易日判据优先，Tushare 只作兜底。"""
     today = datetime.now().strftime('%Y%m%d')
+    try:
+        from jaeger_core import is_trading_day
+        local_ok = is_trading_day(today)
+        cache_dir = os.path.join(BASE_PATH, 'daily_cache', today)
+        if os.path.isdir(cache_dir) or today <= datetime.now().strftime('%Y%m%d'):
+            return local_ok
+    except Exception as e:
+        print(f"⚠️ 本地交易日判断失败，降级查询Tushare: {e}")
     df = safe_fetch(pro.trade_cal, "交易日历",
                     exchange='SSE', start_date=today, end_date=today,
                     fields='cal_date,is_open')
@@ -373,6 +381,15 @@ def is_trade_day(pro) -> bool:
 def is_next_trade_day(pro) -> bool:
     """检查明天是否为交易日（晚场决策为次日开盘准备，需判断次日而非当日）"""
     tomorrow = (datetime.now() + timedelta(days=1)).strftime('%Y%m%d')
+    try:
+        from jaeger_core import is_trading_day
+        cache_dir = os.path.join(BASE_PATH, 'daily_cache', tomorrow)
+        if os.path.isdir(cache_dir):
+            is_open = is_trading_day(tomorrow)
+            print(f"📅 明日 {tomorrow} 本地判定: {'交易日' if is_open else '非交易日'}")
+            return is_open
+    except Exception as e:
+        print(f"⚠️ 本地次日交易日判断失败，降级查询Tushare: {e}")
     df = safe_fetch(pro.trade_cal, "交易日历",
                     exchange='SSE', start_date=tomorrow, end_date=tomorrow,
                     fields='cal_date,is_open')

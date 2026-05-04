@@ -885,8 +885,9 @@ def _auto_join_top10(item):
         top10[replace_idx] = new_item
         state["top10"] = top10
 
-        # 写回state
-        safe_json_save(os.path.join(TRACK_PATH, "yoga_state.json"), state)
+        # 写回统一状态中心，确保 ai_focus.json 等 legacy 文件同步刷新。
+        import yoga_state
+        yoga_state.save(state)
 
         log(f"[{MODULE}] ✅ {item['name']} 加入Top10，替换 {replaced_name}")
         push_wechat(

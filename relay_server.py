@@ -33,8 +33,21 @@ Jaeger 行情中转服务 v4 - 腾讯行情源 + 真实外盘/内盘资金流 + 
     字段：时间,开盘,收盘,最高,最低,成交量(手),成交额(元)
 """
 
-from flask import Flask, jsonify, request
+try:
+    from flask import Flask, jsonify, request
+except ModuleNotFoundError as e:
+    import sys as _sys
+    if e.name == 'flask':
+        print(
+            '❌ relay_server 依赖缺失: flask。'
+            '请在运行 relay_server.py 的 Python 环境安装 Flask，或优先使用 relay-tunnel。',
+            file=_sys.stderr,
+            flush=True,
+        )
+        raise SystemExit(78)
+    raise
 import subprocess
+import json
 import requests as _requests
 import time
 import re

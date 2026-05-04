@@ -20,9 +20,22 @@ BASE_PATH = os.environ.get('YOGA_BASE_PATH', '/Users/guard-pig/Documents/YOGA_SY
 sys.path.insert(0, BASE_PATH)
 
 import yoga_state
+from yoga_runtime import run_python_script
 
 def _log(msg):
     print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] 📡 [Intel] {msg}", flush=True)
+
+
+def _run(script, args="", timeout=300):
+    """Run child module with reliable missing-script, timeout and exit-code handling."""
+    result = run_python_script(script, args, timeout=timeout, cwd=BASE_PATH, python=sys.executable, log=_log)
+    if result.timed_out:
+        _log(f"❌ {script} 超时({timeout}s)，已终止进程组")
+    elif result.missing:
+        _log(f"❌ 缺少脚本: {result.missing}")
+    elif not result.ok:
+        _log(f"❌ {script} 失败 exit={result.returncode}")
+    return result.ok
 
 
 # ============================================================
@@ -120,7 +133,7 @@ def compile_morning():
     # 全球联动检测
     try:
         _log("全球联动信号检测...")
-        os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_global_linkage.py")
+        _run("jaeger_global_linkage.py", timeout=180)
     except Exception as e:
         _log(f"联动检测失败: {e}")
 
@@ -144,27 +157,27 @@ def compile_morning():
 def run_data_refresh():
     """08:25 数据刷新"""
     _log("数据刷新...")
-    try:
-        os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_data_hub.py")
+    ok = _run("jaeger_data_hub.py", timeout=300)
+    if ok:
         _log("数据刷新完成")
-    except Exception as e:
-        _log(f"数据刷新失败: {e}")
+    return ok
 
 
 def run_doctor(push=True):
     """08:35/19:55 系统巡检 + V12.6 自修复"""
     _log("系统巡检...")
     flag = "--push" if push else ""
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_datasource_doctor.py {flag}")
+    ok = _run("jaeger_datasource_doctor.py", flag, timeout=300)
     # V12.6: 巡检后自动修复
     _log("巡检后触发自修复...")
     run_self_heal()
+    return ok
 
 
 def run_news_radar():
     """08:55/12:00/19:45 消息雷达"""
     _log("消息雷达扫描...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_news_radar.py")
+    return _run("jaeger_news_radar.py", timeout=900)
 
 
 # ============================================================
@@ -174,14 +187,15 @@ def run_news_radar():
 def compile_evening():
     """盘后情报全流水线"""
     _log("盘后情报流水线启动...")
+    ok = True
 
     # 1. Preparer + Regime
     _log("1/6 数据准备...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_0_preparer.py")
+    _log("ℹ️ jaeger_0_preparer.py 已停用；盘后数据刷新由 17:00 data + DataHub 承担")
 
     _log("2/6 Regime 评分...")
     try:
-        os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_regime.py")
+        ok = _run("jaeger_regime.py", timeout=180) and ok
         # 读取 regime 并写入 state
         regime_data = yoga_state._safe_read(os.path.join(BASE_PATH, 'regime_today.json'), {})
         if regime_data:
@@ -207,14 +221,14 @@ def compile_evening():
 
     # 3. 聚合
     _log("4/6 聚合编排...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_confluence.py")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_orchestrator.py")
+    ok = _run("yoga_confluence.py", timeout=180) and ok
+    ok = _run("jaeger_orchestrator.py", timeout=180) and ok
 
     # 4. 板块/黑天鹅/财报
     _log("5/6 板块轮动+风险预警...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_sector.py")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_swan_watch.py")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_earnings_catalyst.py")
+    ok = _run("jaeger_sector_rotation.py", timeout=180) and ok
+    _log("ℹ️ jaeger_swan_watch.py 已停用；Brain 仅在 swan_watch_YYYYMMDD.json 存在时注入")
+    ok = _run("jaeger_earnings_catalyst.py", timeout=180) and ok
 
     # V21: 并行预取（叙事+情绪+KPL 三路并行，消灭上下文污染）
     try:
@@ -231,12 +245,12 @@ def compile_evening():
 
     # 5. 消息+巡检
     _log("6/6 消息雷达+收盘巡检...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_news_radar.py")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_datasource_doctor.py --push")
+    ok = _run("jaeger_news_radar.py", timeout=900) and ok
+    ok = _run("jaeger_datasource_doctor.py", "--push", timeout=300) and ok
 
     # 修复4: 盘后追加联动检测（日间新闻触发）
     _log("全球联动信号更新(盘后)...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_global_linkage.py")
+    ok = _run("jaeger_global_linkage.py", timeout=180) and ok
 
     # V21: 决策日志自动回测
     try:
@@ -247,6 +261,7 @@ def compile_evening():
         _log(f"⚠️ 决策日志回测: {e}")
 
     _log("✅ 盘后情报流水线完成 (叙事推演由19:10独立任务执行)")
+    return ok
 
 
 def sync_feed():
@@ -360,33 +375,31 @@ def compile_feed():
 def run_narrative():
     """V12.6 市场叙事推演（独立任务）"""
     _log("市场叙事推演(V2.0 AI全局逻辑)...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_narrative_engine.py")
+    return _run("jaeger_narrative_engine.py", timeout=600)
 
 
 def run_volatility():
     """P6.3 GARCH 波动率预测"""
     _log("📈 波动率预测(P6.3)...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_volatility.py")
+    return _run("jaeger_volatility.py", timeout=120)
 
 
 def run_daily_report():
     """P7 每日投研报告生成"""
     _log("📋 每日投研报告(P7)...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_daily_report.py")
+    return _run("jaeger_daily_report.py", timeout=180)
 
 
 def run_finbert_scorer():
     """P6.1 FinBERT 新闻情绪预筛选（进程隔离，用完释放内存）"""
     _log("🧠 FinBERT 情绪评分(P6.1)...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_finbert_scorer.py")
+    return _run("jaeger_finbert_scorer.py", timeout=120)
 
 
 def run_signal_tracker():
     """P5.1 信号生命周期追踪（叙事推演之后）"""
     _log("📡 信号追踪(P5.1)...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_signal_tracker.py")
-
-
+    ok = _run("jaeger_signal_tracker.py", timeout=300)
 
     # [V16.0] Hunter + Risk tracking
     try:
@@ -395,47 +408,47 @@ def run_signal_tracker():
         track_risk_alerts()
     except Exception as e:
         print(f"[V16.0] Hunter/Risk tracking in signal-track: {e}")
+        ok = False
+    return ok
 
 
 def run_position_backtest():
     """[V20.2] 持仓周期回测（持仓闭合后自动回测）"""
-    _log("📊 持仓周期回测(V7.0)...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_backtest.py")
+    _log("📊 持仓周期回测已合并到 BacktestHub...")
+    return _run("yoga_backtest_hub.py", timeout=180)
 
 
 def run_backtest_hub():
     """[V20.2] 回测聚合引擎 — 统一三源数据，生成策略权重"""
     _log("🎯 回测聚合(V20.2)...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} yoga_backtest_hub.py")
+    return _run("yoga_backtest_hub.py", timeout=120)
 
 
 def run_evolution():
     """V13.5 自进化引擎（信号追踪之后）"""
     _log("🧬 自进化分析(V13.5)...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} yoga_evolution.py --lookback 14")
+    return _run("yoga_evolution.py", "--lookback 14", timeout=180)
 
 
 
 def run_evening_report():
     """[V17.2] 晚间战报汇总推送"""
     _log("📋 晚间战报(V17.2)...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} yoga_evening_report.py")
+    return _run("yoga_evening_report.py", timeout=60)
 
 
 def run_pick_result():
     """V14.3++ 信号验证: 回填 pick.json 的 result"""
-    _log("📊 信号验证写回...")
-    ret = os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_pick_result.py")
-    ok = (ret == 0)
+    _log("📊 信号真值写回...")
+    ok = _run("yoga_truth_recorder.py", "record", timeout=120)
     if ok:
-        _log("✅ 信号验证完成")
+        _log("✅ 信号真值写回完成")
     return ok
 
 def run_narrative_mine():
     """V14.4 叙事选股: 从消息预判中挖掘候选股"""
     _log("🔮 叙事选股挖掘...")
-    ret = os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_narrative_miner.py")
-    ok = (ret == 0)
+    ok = _run("jaeger_narrative_miner.py", timeout=300)
     if ok:
         _log("✅ 叙事选股完成")
     return ok
@@ -551,8 +564,10 @@ def run_self_heal():
             age_hours = (time.time() - os.path.getmtime(fpath)) / 3600
             if age_hours > 28:  # 超过28小时（交易日间隔）
                 _log(f"  🔧 {fname} 已过期({age_hours:.0f}h)，触发重跑 {eng}.{method}")
-                os.system(f"cd {BASE_PATH} && {sys.executable} yoga_engine_intel.py {method}")
-                healed += 1
+                if _run("yoga_engine_intel.py", method, timeout=600):
+                    healed += 1
+                else:
+                    issues.append(f"{fname} 自修复重跑失败")
         else:
             _log(f"  ⚠️ {fname} 不存在")
             issues.append(f"{fname} 不存在")
@@ -581,12 +596,12 @@ def run_self_heal():
 def run_emotion_phase():
     """情绪阶段判断 — 写入 track/market_regime.json emotion_phase 字段"""
     _log("情绪阶段判断...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_emotion_phase.py")
+    return _run("jaeger_emotion_phase.py", timeout=120)
 
 def run_linkage():
     """全球联动信号检测"""
     _log("全球联动信号检测...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_global_linkage.py")
+    return _run("jaeger_global_linkage.py", timeout=180)
 
 
 
@@ -597,52 +612,54 @@ def run_linkage():
 def run_narrative_confirm():
     """V14.1: 09:25 竞价叙事确认"""
     _log("🔮 竞价叙事确认...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_narrative_tracker.py confirm")
+    return _run("jaeger_narrative_tracker.py", "confirm", timeout=30)
 
 def run_leader_scan():
     """V14.1: 盘中龙头扫描(15min)"""
     _log("👑 龙头扫描...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_narrative_tracker.py scan")
+    return _run("jaeger_narrative_tracker.py", "scan", timeout=90)
 
 def run_nextday_confirm():
     """V14.1: 09:26 次日确认"""
     _log("📋 次日确认...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_narrative_tracker.py nextday")
+    return _run("jaeger_narrative_tracker.py", "nextday", timeout=30)
 
 def run_holder_monitor():
     """V14.1: 增减持/回购监测"""
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_holder_monitor.py")
+    _log("ℹ️ holder-monitor 已停用；增减持/股东人数特征由 feature-enrich 和 Brain 基本面通道采集")
+    return True
 
 def run_concept_cache():
     """V14.1: 更新概念板块缓存"""
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_concept_cache.py")
+    return _run("jaeger_concept_cache.py", timeout=600)
 
 def run_intraday_radar():
     """V14.3++ 盘中快讯雷达（10:30/11:25/13:45）"""
     _log("📡 盘中快讯雷达...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_intraday_radar.py")
+    return _run("jaeger_intraday_radar.py", timeout=120)
 
 
 def run_post_market_news():
     """V14.3++ 盘后新闻快采（16:00）"""
     _log("📰 盘后新闻快采...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_intraday_radar.py --post-market")
+    return _run("jaeger_intraday_radar.py", "--post-market", timeout=120)
 
 
 def run_overnight_news():
     _log('隔夜新闻采集...')
-    os.system(f'cd {BASE_PATH} && {sys.executable} jaeger_overnight_news.py')
+    return _run("jaeger_overnight_news.py", timeout=360)
 
 
 
 def run_morning_ferment():
     """P8 晨间发酵推演（V13.1新增）"""
     _log("🌅 晨间发酵推演(P8)...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_morning_narrative.py")
+    return _run("jaeger_morning_narrative.py", timeout=300)
 
 
 def run_kpl_auction_warmup():
     """[V15.0] KPL竞价预热"""
+    ok = True
     try:
         from kaipanla_client import get_client
         kpl = get_client()
@@ -651,34 +668,27 @@ def run_kpl_auction_warmup():
             print(f"[KPL] Warmup health: {health}")
         else:
             print("[KPL] Client not available")
+            ok = False
     except Exception as e:
         print(f"[KPL] Warmup error: {e}")
+        ok = False
+    return ok
 
 def run_kpl_auction_snapshot():
     """[V15.0] KPL竞价快照"""
+    ok = True
     try:
         from kaipanla_collector import run_auction_snapshot
         run_auction_snapshot()
     except Exception as e:
         print(f"[KPL] Auction snapshot error: {e}")
+        ok = False
+    return ok
 
 def run_kpl_auction_judge():
     """[V17.0] 竞价裁决 → 推送今日作战清单"""
-    import subprocess
     _log("KPL竞价裁决...")
-    try:
-        result = subprocess.run(
-            ["python3", "kpl_auction_judge.py"],
-            cwd=BASE_PATH,
-            timeout=120
-        )
-        ok = (result.returncode == 0)
-    except subprocess.TimeoutExpired:
-        _log("⚠️ KPL竞价裁决超时 (120s)")
-        ok = False
-    except Exception as e:
-        _log(f"⚠️ KPL竞价裁决异常: {e}")
-        ok = False
+    ok = _run("kpl_auction_judge.py", timeout=120)
     if ok:
         _log("✅ 竞价裁决完成")
     return ok
@@ -687,6 +697,7 @@ def run_kpl_auction_judge():
 def run_kpl_collector_start():
     """[V15.0] KPL采集守护启动 — V17.2fix: 后台子进程+单实例防护"""
     import subprocess, os, signal
+    ok = True
     try:
         base_dir = os.path.dirname(os.path.abspath(__file__))
         pid_file = os.path.join(base_dir, ".kpl_collector.pid")
@@ -696,7 +707,7 @@ def run_kpl_collector_start():
                 old_pid = int(open(pid_file).read().strip())
                 os.kill(old_pid, 0)  # 检查进程是否存活
                 print(f"[KPL] Collector 已在运行 (PID={old_pid})，跳过启动")
-                return
+                return True
             except (ProcessLookupError, ValueError):
                 pass  # 进程已死或PID文件损坏，继续启动新实例
         # --- 后台启动 ---
@@ -714,47 +725,58 @@ def run_kpl_collector_start():
         print(f"[KPL] Collector 后台启动成功 PID={proc.pid}")
     except Exception as e:
         print(f"[KPL] Collector start error: {e}")
+        ok = False
+    return ok
 
 def run_kpl_collector_stop():
     """[V15.0] KPL采集汇总停止"""
+    ok = True
     try:
         from kaipanla_collector import stop_collector
         stop_collector()
     except Exception as e:
         print(f"[KPL] Collector stop error: {e}")
+        ok = False
+    return ok
 
 def run_hunter_cycle():
     """[V16.0] 盘中猎手L1+L2"""
+    ok = True
     try:
         from jaeger_intraday_hunter import run_cycle
         run_cycle()
     except Exception as e:
         print(f"[V16.0] Hunter cycle error: {e}")
+        ok = False
+    return ok
 
 def run_hunter_review():
     """[V16.0] 猎手日终复盘"""
+    ok = True
     try:
         from jaeger_intraday_hunter import run_daily_review
         run_daily_review()
     except Exception as e:
         print(f"[V16.0] Hunter review error: {e}")
+        ok = False
+    return ok
 
 def run_capital_convergence():
     """P12 资金合力检测（V13.1新增）"""
     _log("💰 资金合力检测(P12)...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_capital_convergence.py")
+    return _run("jaeger_capital_convergence.py", timeout=180)
 
 
 def run_kpl_archive():
     """[V18.1] KPL 历史数据归档 (每日15:15)"""
-    _log("📦 KPL数据归档(V18.1)...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} yoga_kpl_archive.py")
+    _log("📦 KPL历史归档已停用：当前 kaipanla_collector.stop_collector 为 no-op，占位成功")
+    return True
 
 
 def run_kline_render():
     """[V18.1] K线图自动渲染 (每日20:00)"""
     _log("📊 K线图渲染(V18.1)...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} yoga_kline_renderer.py --positions --top10")
+    return _run("yoga_kline_renderer.py", "--positions --top10", timeout=180)
 
 
 def run_state_snapshot():
@@ -906,13 +928,15 @@ def run_signal_enrich():
         from yoga_feature_enricher import run_enrichment
         run_enrichment()
         _log("✅ 信号富化完成")
+        return True
     except Exception as e:
         _log(f"⚠️ 信号富化失败: {e}")
+        return False
 
 def run_schema_guard():
     """P0 数据契约校验: 关键track文件schema检查"""
     _log("🛡️ 数据契约校验(P0)...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} yoga_track_schema_guard.py")
+    return _run("yoga_track_schema_guard.py", timeout=90)
 
 
 if __name__ == '__main__':
@@ -991,6 +1015,9 @@ if __name__ == '__main__':
         'schema-guard': run_schema_guard,
     }
     if len(sys.argv) > 1 and sys.argv[1] in cmds:
-        cmds[sys.argv[1]]()
+        ok = cmds[sys.argv[1]]()
+        if ok is False:
+            raise SystemExit(1)
     else:
         print("用法: python3 yoga_engine_intel.py [morning|evening|feed|news|doctor|data|narrative|emotion|linkage|cleanup|self-heal]")
+        raise SystemExit(2)

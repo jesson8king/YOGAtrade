@@ -12,12 +12,13 @@
 职责: 回答"监控哪些股票？" → 写入 yoga_state.top10
 ============================================================
 """
-import os, sys, datetime, subprocess
+import os, sys, datetime
 
 BASE_PATH = os.environ.get('YOGA_BASE_PATH', '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base')
 sys.path.insert(0, BASE_PATH)
 
 import yoga_state
+from yoga_runtime import run_python_script
 
 def _log(msg):
     print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] 🎯 [Select] {msg}", flush=True)
@@ -25,13 +26,14 @@ def _log(msg):
 
 def _run(script, args="", timeout=180):
     """运行子模块，捕获退出码"""
-    cmd = f"cd {BASE_PATH} && {sys.executable} {script} {args}"
-    try:
-        r = subprocess.run(cmd, shell=True, timeout=timeout, capture_output=False)
-        return r.returncode == 0
-    except subprocess.TimeoutExpired:
-        _log(f"⚠️ {script} 超时({timeout}s)")
-        return False
+    result = run_python_script(script, args, timeout=timeout, cwd=BASE_PATH, python=sys.executable, log=_log)
+    if result.timed_out:
+        _log(f"❌ {script} 超时({timeout}s)，已终止进程组")
+    elif result.missing:
+        _log(f"❌ 缺少脚本: {result.missing}")
+    elif not result.ok:
+        _log(f"❌ {script} 失败 exit={result.returncode}")
+    return result.ok
 
 
 # ============================================================
@@ -209,18 +211,25 @@ def prune_watchlist():
 def run_evening_full():
     """盘后全流程: pipeline → brain → pruner"""
     _log("=== 盘后选股全流程 ===")
-    run_pipeline(top_n=10, push=True)
-    brain_evening()
-    prune_watchlist()
+    if not run_pipeline(top_n=10, push=True):
+        return False
+    if not brain_evening():
+        return False
+    if not prune_watchlist():
+        return False
     _log("=== 盘后选股全流程完成 ===")
+    return True
 
 
 def run_morning_full():
     """盘前全流程: scanner → brain"""
     _log("=== 盘前决策全流程 ===")
-    scan_auction()
-    brain_morning()
+    if not scan_auction():
+        return False
+    if not brain_morning():
+        return False
     _log("=== 盘前决策全流程完成 ===")
+    return True
 
 
 # ============================================================
@@ -231,7 +240,7 @@ def run_morning_full():
 def run_logic_screen():
     """P9 逻辑线选股推荐（V13.1新增）"""
     _log("🎯 逻辑线选股推荐(P9)...")
-    os.system(f"cd {BASE_PATH} && {sys.executable} jaeger_logic_screener.py")
+    return _run("jaeger_logic_screener.py", timeout=120)
 
 if __name__ == '__main__':
     cmds = {
@@ -251,6 +260,9 @@ if __name__ == '__main__':
         'logic-screen': run_logic_screen,
     }
     if len(sys.argv) > 1 and sys.argv[1] in cmds:
-        cmds[sys.argv[1]]()
+        ok = cmds[sys.argv[1]]()
+        if ok is False:
+            raise SystemExit(1)
     else:
         print("用法: python3 yoga_engine_select.py [pipeline|scan|brain|brain-eve|prune|evening|morning]")
+        raise SystemExit(2)

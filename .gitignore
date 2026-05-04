@@ -1,32 +1,65 @@
-# Runtime and local state
-config.local.json
-*.pid
-*.log
-*.err
-*.bak
-*.db
-
-# Caches
+# Python environments and caches
+.venv/
+venv/
 __pycache__/
 .pytest_cache/
-.mypy_cache/
 *.pyc
 *.pyo
+*.egg-info/
 
-# Sensitive/runtime outputs
-logs/
-track/
-data/
-intel_feed/
-daily_cache/
-output/
-charts/
-
-# Large local models
-models/finbert_zh/
-models/qwen2.5-7b-mlx/
-
-# OS/editor
+# OS and editor noise
 .DS_Store
-.vscode/
 .idea/
+.vscode/
+*.swp
+
+# Logs and local process state
+*.log
+*.err
+*.out
+*.tmp
+*.pid
+logs/
+
+# Local config and databases
+config.local.json
+data/*.db
+
+# Runtime output and caches
+output/
+daily_cache/
+track/
+intel/
+intel_feed/
+training_data/daily/
+training_data/ml_samples/
+training_data/train.jsonl
+training_data/valid.jsonl
+training_data/stats.json
+
+# Root-level runtime snapshots and caches
+basic_cache.csv
+basic_cache.csv.backup
+basic_cache_backup.csv
+concept_cache.json
+regime_today.json
+moat_config.json
+hunter_candidates_*.json
+hunter_plan_*.json
+trend_rider_*.json
+target_today.txt
+
+# Backup and generated local artifacts
+*.bak
+*.bak.*
+*.backup
+*.save
+models/*candidate*.json
+
+# Archives
+_archive_v30/
+
+# Large binary data artifacts
+*.parquet
+*.h5
+*.feather

@@ -20,12 +20,66 @@
   python3 yoga_scheduler.py status       # 查看系统状态
 ============================================================
 """
-import os, sys, time, datetime, json, signal
+import csv
+import os, sys, time, datetime, json, signal, shlex
 
 BASE_PATH = os.environ.get('YOGA_BASE_PATH', '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base')
 sys.path.insert(0, BASE_PATH)
 
 import yoga_state
+from yoga_runtime import run_python_script
+from yoga_scheduler_specs import build_task_specs, make_task_id
+from yoga_scheduler_store import SchedulerStore
+
+
+# 本地交易日历过期时的安全覆盖。后续刷新 factor_backtest/data/trade_cal.csv 后可自然取代。
+TRADING_DAY_OVERRIDES = {
+    "20260101": False,
+    "20260102": False,
+    "20260103": False,
+    "20260104": False,
+    "20260214": False,
+    "20260215": False,
+    "20260216": False,
+    "20260217": False,
+    "20260218": False,
+    "20260219": False,
+    "20260220": False,
+    "20260221": False,
+    "20260222": False,
+    "20260223": False,
+    "20260224": True,
+    "20260228": False,
+    "20260404": False,
+    "20260405": False,
+    "20260406": False,
+    "20260407": True,
+    "20260501": False,
+    "20260502": False,
+    "20260503": False,
+    "20260504": False,
+    "20260505": False,
+    "20260506": True,
+    "20260509": False,
+    "20260619": False,
+    "20260620": False,
+    "20260621": False,
+    "20260622": True,
+    "20260920": False,
+    "20260925": False,
+    "20260926": False,
+    "20260927": False,
+    "20260928": True,
+    "20261001": False,
+    "20261002": False,
+    "20261003": False,
+    "20261004": False,
+    "20261005": False,
+    "20261006": False,
+    "20261007": False,
+    "20261008": True,
+    "20261010": False,
+}
 
 # ============================================================
 #  时刻表：每行 = (时间, 任务名, 引擎, 方法)
@@ -200,10 +254,70 @@ def _log(msg, level="INFO"):
     print(f"[{ts}] [{level}] ⏰ {msg}", flush=True)
 
 
-def _is_trading_day() -> bool:
-    """判断是否交易日（简易版：周一到周五）"""
-    wd = datetime.datetime.now().weekday()
-    return wd < 5  # 0=Mon, 4=Fri
+def _date_str(value=None) -> str:
+    if value is None:
+        value = datetime.datetime.now()
+    if isinstance(value, datetime.datetime):
+        return value.strftime("%Y%m%d")
+    if isinstance(value, datetime.date):
+        return value.strftime("%Y%m%d")
+    return str(value).replace("-", "")
+
+
+def _daily_cache_has_market_data(day: str) -> bool:
+    cache_dir = os.path.join(BASE_PATH, "daily_cache", day)
+    required = ["daily.csv", "daily_basic.csv"]
+    for name in required:
+        path = os.path.join(cache_dir, name)
+        if not os.path.exists(path) or os.path.getsize(path) <= 32:
+            return False
+    return True
+
+
+def _trade_calendar_status(day: str):
+    """Return True/False from local trade calendar, or None when calendar is unavailable/stale."""
+    if day in TRADING_DAY_OVERRIDES:
+        return TRADING_DAY_OVERRIDES[day]
+    cal_path = os.path.join(BASE_PATH, "factor_backtest", "data", "trade_cal.csv")
+    if not os.path.exists(cal_path):
+        return None
+    try:
+        latest = ""
+        found = None
+        with open(cal_path, "r", encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                cal_date = str(row.get("cal_date", "")).replace("-", "")
+                if not cal_date:
+                    continue
+                latest = max(latest, cal_date)
+                if cal_date == day:
+                    found = str(row.get("is_open", "")).strip() == "1"
+        if found is not None:
+            return found
+        # 避免用过期日历误判未来日期；例如当前本地日历只到 20260324。
+        if latest and day > latest:
+            return None
+    except Exception as e:
+        _log(f"⚠️ 读取交易日历失败，降级使用本地行情缓存: {e}", "WARN")
+    return None
+
+
+def _is_trading_day(value=None) -> bool:
+    """按本地真实运行数据判断 A 股交易日；优先行情缓存，其次交易日历，最后周内降级。"""
+    day = _date_str(value)
+    if _daily_cache_has_market_data(day):
+        return True
+    cal_status = _trade_calendar_status(day)
+    if cal_status is not None:
+        return cal_status
+    try:
+        dt = datetime.datetime.strptime(day, "%Y%m%d")
+    except ValueError:
+        dt = datetime.datetime.now()
+    is_weekday = dt.weekday() < 5
+    if is_weekday:
+        _log(f"⚠️ {day} 无本地交易日历/行情缓存，按工作日降级判断为交易日", "WARN")
+    return is_weekday
 
 
 # 任务超时配置（秒）
@@ -287,11 +401,106 @@ TASK_DEPS = {
     "distill-correct": "brain-eve",  # V23: 纠偏依赖晚场决策完成
 }
 
+TASK_DEP_ARTIFACTS = {
+    "pipeline": ["track/pipeline_report_{date}.json", "track/ai_focus.json"],
+    "brain-eve": ["track/brain_evening_{date}.json"],
+    "evening": ["regime_today.json", "track/sector_filter.json"],
+}
+
+NEEDS_MARKET_DATA = {
+    'strategy-s1', 'strategy-s2', 'strategy-s6',
+    'data', 'emotion', 'volatility', 'evening',
+    'finbert', 'pick-result', 'performance',
+    'paper-trading', 'signal-track', 'evolution',
+    'kline-render', 'evening-report', 'prediction-verify',
+    'training-compile', 'capital-convergence',
+    'logic-screen', 'narrative',
+    'pattern-scan', 'shadow-trade', 'confluence',
+    'auction-veto', 'signal-enrich',
+}
+
+TASK_SPECS = build_task_specs(
+    SCHEDULE,
+    TASK_TIMEOUT,
+    DEFAULT_TIMEOUT,
+    TASK_DEPS,
+    TASK_DEP_ARTIFACTS,
+    NEEDS_MARKET_DATA,
+)
+
+
+def _now_str() -> str:
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _schedule_task_key(today: str, sched_time: str, task_name: str, engine: str, method: str) -> str:
+    task_id = make_task_id(sched_time, engine, method, task_name)
+    return f"{today}_{task_id}"
+
+
+def _task_key_contains_method(task_key: str, method: str) -> bool:
+    return task_key.endswith(f"_{method}") or f"_{method}_" in task_key
+
+
+def _artifact_fresh(path_template: str, today: str) -> bool:
+    path = os.path.join(BASE_PATH, path_template.format(date=today))
+    if not os.path.exists(path) or os.path.getsize(path) == 0:
+        return False
+    try:
+        mtime = datetime.datetime.fromtimestamp(os.path.getmtime(path))
+        return mtime.strftime("%Y%m%d") == today
+    except Exception:
+        return False
+
+
+def _record_artifact_check(store: SchedulerStore, today: str, task_key: str, path_template: str) -> bool:
+    rel = path_template.format(date=today)
+    path = os.path.join(BASE_PATH, rel)
+    exists_flag = os.path.exists(path)
+    size_bytes = os.path.getsize(path) if exists_flag else 0
+    fresh_flag = _artifact_fresh(path_template, today)
+    store.record_artifact(
+        date=today,
+        task_key=task_key,
+        path=rel,
+        exists_flag=exists_flag,
+        fresh_flag=fresh_flag,
+        size_bytes=size_bytes,
+        checked_at=_now_str(),
+    )
+    return fresh_flag
+
+
+def _dependency_satisfied(method: str, executed_today: set, today: str, store: SchedulerStore = None, task_key: str = "") -> bool:
+    dep_method = TASK_DEPS.get(method)
+    if not dep_method:
+        return True
+    dep_done = any(_task_key_contains_method(k, dep_method) for k in executed_today)
+    if store is not None:
+        dep_done = dep_done or dep_method in store.successful_methods(today)
+    artifacts = TASK_DEP_ARTIFACTS.get(dep_method, [])
+    if store is not None and task_key:
+        artifacts_ok = all(_record_artifact_check(store, today, task_key, p) for p in artifacts) if artifacts else True
+    else:
+        artifacts_ok = all(_artifact_fresh(p, today) for p in artifacts) if artifacts else True
+    return dep_done and artifacts_ok
+
+
+def _wait_for_dependency(method: str, executed_today: set, today: str, timeout_seconds: int = 180,
+                         store: SchedulerStore = None, task_key: str = "") -> bool:
+    dep_method = TASK_DEPS.get(method)
+    if not dep_method:
+        return True
+    deadline = time.time() + timeout_seconds
+    while time.time() <= deadline:
+        if _dependency_satisfied(method, executed_today, today, store=store, task_key=task_key):
+            return True
+        time.sleep(10)
+    return False
+
 
 def _run_task(engine_name: str, method: str) -> bool:
     """执行引擎任务（带超时保护）"""
-    import subprocess
-
     engine_map = {
         "intel":  "yoga_engine_intel.py",
         "select": "yoga_engine_select.py",
@@ -299,45 +508,62 @@ def _run_task(engine_name: str, method: str) -> bool:
     }
     # V24: direct 引擎 — 直接执行脚本
     if engine_name == "direct":
-        script = method
-        cmd = f"cd {BASE_PATH} && python3 {script}"
+        parts = shlex.split(method)
+        if not parts:
+            _log("direct 任务为空", "ERROR")
+            return False
+        script = parts[0]
+        args = parts[1:]
         timeout = TASK_TIMEOUT.get(method, DEFAULT_TIMEOUT)
-        _log(f"▶ 直接执行: {cmd} (超时={timeout}s)")
-        try:
-            result = subprocess.run(cmd, shell=True, timeout=timeout, capture_output=False)
-            return result.returncode == 0
-        except subprocess.TimeoutExpired:
-            _log(f"⏰ 直接脚本超时({timeout}s): {script}", "ERROR")
-            return False
-        except Exception as e:
-            _log(f"❌ 直接脚本异常: {script}: {e}", "ERROR")
-            return False
+        arg_text = " ".join(args)
+        _log(f"▶ 直接执行: python3 {script} {arg_text} (超时={timeout}s)")
+        result = run_python_script(script, args, timeout=timeout, cwd=BASE_PATH, python="python3", log=lambda m: _log(m, "ERROR"))
+        if result.timed_out:
+            _log(f"⏰ 直接脚本超时({timeout}s)且已终止进程组: {script}", "ERROR")
+        elif result.missing:
+            _log(f"❌ 直接脚本不存在: {result.missing}", "ERROR")
+        elif not result.ok:
+            _log(f"❌ 直接脚本失败 (exit={result.returncode}): {script}", "ERROR")
+        return result.ok
 
     script = engine_map.get(engine_name)
     if not script:
         _log(f"未知引擎: {engine_name}", "ERROR")
         return False
 
-    cmd = f"cd {BASE_PATH} && {sys.executable} {script} {method}"
     timeout = TASK_TIMEOUT.get(method, DEFAULT_TIMEOUT)
-    _log(f"▶ 执行: {cmd} (超时={timeout}s)")
+    _log(f"▶ 执行: {sys.executable} {script} {method} (超时={timeout}s)")
+    result = run_python_script(script, [method], timeout=timeout, cwd=BASE_PATH, python=sys.executable, log=lambda m: _log(m, "ERROR"))
+    if result.timed_out:
+        _log(f"⏰ 任务超时({timeout}s)且已终止进程组: {engine_name}.{method}", "ERROR")
+    elif result.missing:
+        _log(f"❌ 引擎脚本不存在: {result.missing}", "ERROR")
+    elif not result.ok:
+        _log(f"❌ 任务失败 (exit={result.returncode}): {engine_name}.{method}", "ERROR")
+    return result.ok
 
-    try:
-        result = subprocess.run(
-            cmd, shell=True,
-            timeout=timeout,
-            capture_output=False,
-        )
-        ok = result.returncode == 0
-        if not ok:
-            _log(f"❌ 任务失败 (exit={result.returncode}): {engine_name}.{method}", "ERROR")
-        return ok
-    except subprocess.TimeoutExpired:
-        _log(f"⏰ 任务超时({timeout}s)被kill: {engine_name}.{method}", "ERROR")
-        return False
-    except Exception as e:
-        _log(f"❌ 任务异常: {engine_name}.{method}: {e}", "ERROR")
-        return False
+
+def _run_task_with_ledger(engine_name: str, method: str, task_name: str = "manual-run",
+                          sched_time: str = "manual") -> bool:
+    today = datetime.datetime.now().strftime("%Y%m%d")
+    task_id = make_task_id(sched_time, engine_name, method, task_name)
+    task_key = _schedule_task_key(today, sched_time, task_name, engine_name, method)
+    store = SchedulerStore()
+    store.record_scheduled(
+        date=today,
+        task_key=task_key,
+        task_id=task_id,
+        task_name=task_name,
+        engine=engine_name,
+        method=method,
+        schedule_time=sched_time,
+        scheduled_at=_now_str(),
+        metadata={"manual": True, "timeout": TASK_TIMEOUT.get(method, DEFAULT_TIMEOUT)},
+    )
+    store.mark_started(date=today, task_key=task_key, started_at=_now_str())
+    ok = _run_task(engine_name, method)
+    store.mark_finished(date=today, task_key=task_key, ok=ok, finished_at=_now_str(), exit_code=0 if ok else 1)
+    return ok
 
 
 # ============================================================
@@ -377,6 +603,7 @@ def run_scheduler():
     yoga_state.print_status()
 
     executed_today = set()
+    store = SchedulerStore()
 
     while True:
         now = datetime.datetime.now()
@@ -392,8 +619,11 @@ def run_scheduler():
         is_trading = _is_trading_day()
 
         for sched_time, task_name, engine, method in SCHEDULE:
-            task_key = f"{today_str}_{sched_time}_{task_name}"
-            if task_key in executed_today:
+            task_id = make_task_id(sched_time, engine, method, task_name)
+            task_key = _schedule_task_key(today_str, sched_time, task_name, engine, method)
+            spec = TASK_SPECS.get(task_id)
+            if task_key in executed_today or store.is_terminal(today_str, task_key):
+                executed_today.add(task_key)
                 continue
 
             # 2026-04-01 fix: 每次重新获取当前时间，防止长耗时任务阻塞后错过后续任务
@@ -412,47 +642,56 @@ def run_scheduler():
                     return False
 
             if _time_match(sched_time, current_time):
-                # V20.3-FIX: 非交易日跳过逻辑（扩大范围）
-                # 需要当日行情数据的任务method列表
-                _NEEDS_MARKET_DATA = {
-                    'strategy-s1', 'strategy-s2', 'strategy-s6',
-                    'data', 'emotion', 'volatility', 'evening',
-                    'finbert', 'pick-result', 'performance',
-                    'paper-trading', 'signal-track', 'evolution',
-                    'kline-render', 'evening-report', 'prediction-verify',
-                    'training-compile', 'capital-convergence',
-                    'logic-screen', 'narrative',
-                    'pattern-scan', 'shadow-trade', 'confluence',  # V22: 三河汇流
-                    'auction-veto', 'signal-enrich',               # V23: 量化进化
-                }
+                store.record_scheduled(
+                    date=today_str,
+                    task_key=task_key,
+                    task_id=task_id,
+                    task_name=task_name,
+                    engine=engine,
+                    method=method,
+                    schedule_time=sched_time,
+                    scheduled_at=_now_str(),
+                    metadata={
+                        "timeout": spec.timeout if spec else TASK_TIMEOUT.get(method, DEFAULT_TIMEOUT),
+                        "resource_group": spec.resource_group if spec else "default",
+                        "deps": spec.deps if spec else [],
+                    },
+                )
                 if not is_trading:
                     # 1) 盘中任务(09:15-15:15): 全部跳过, 含 KPL 竞价预热
                     if sched_time >= "09:15" and sched_time <= "15:15":
                         _log(f"⏭ 非交易日跳过(盘中): {task_name}")
                         executed_today.add(task_key)
+                        store.mark_skipped(date=today_str, task_key=task_key, reason="non_trading_intraday", finished_at=_now_str())
                         continue
                     # 2) 盘后任务(15:16-20:30): 需行情数据的跳过
-                    if sched_time >= "15:16" and sched_time <= "20:30" and method in _NEEDS_MARKET_DATA:
+                    if sched_time >= "15:16" and sched_time <= "20:30" and method in NEEDS_MARKET_DATA:
                         _log(f"⏭ 非交易日跳过(盘后无数据): {task_name}")
                         executed_today.add(task_key)
+                        store.mark_skipped(date=today_str, task_key=task_key, reason="non_trading_no_market_data", finished_at=_now_str())
                         continue
                     # 3) 盘前选股(08:13-08:16): 需行情数据的跳过
-                    if sched_time >= "08:13" and sched_time <= "08:16" and method in _NEEDS_MARKET_DATA:
+                    if sched_time >= "08:13" and sched_time <= "08:16" and method in NEEDS_MARKET_DATA:
                         _log(f"⏭ 非交易日跳过(盘前无数据): {task_name}")
                         executed_today.add(task_key)
+                        store.mark_skipped(date=today_str, task_key=task_key, reason="non_trading_premarket", finished_at=_now_str())
                         continue
 
                 # V14.3++ P2: 前置依赖检查
                 dep_method = TASK_DEPS.get(method)
                 if dep_method:
-                    dep_done = any(dep_method in k for k in executed_today)
-                    if not dep_done:
-                        _log(f"\u23f3 \u7b49\u5f85\u524d\u7f6e\u4efb\u52a1: {task_name} \u4f9d\u8d56 {dep_method}")
-                        import time as _tw
-                        _tw.sleep(120)
+                    if not _dependency_satisfied(method, executed_today, today_str, store=store, task_key=task_key):
+                        _log(f"⏳ 等待前置任务/产物: {task_name} 依赖 {dep_method}")
+                        if not _wait_for_dependency(method, executed_today, today_str, store=store, task_key=task_key):
+                            _log(f"❌ 前置依赖未满足，跳过任务: {task_name} 依赖 {dep_method}", "ERROR")
+                            executed_today.add(task_key)
+                            store.mark_blocked(date=today_str, task_key=task_key, reason=f"dependency_not_satisfied:{dep_method}", finished_at=_now_str())
+                            continue
 
                 _log(f"🔔 触发: [{sched_time}] {task_name}")
+                store.mark_started(date=today_str, task_key=task_key, started_at=_now_str())
                 ok = _run_task(engine, method)
+                store.mark_finished(date=today_str, task_key=task_key, ok=ok, finished_at=_now_str(), exit_code=0 if ok else 1)
                 executed_today.add(task_key)
 
                 if not ok:
@@ -507,21 +746,51 @@ def list_schedule():
     print(f"{'='*60}\n")
 
 
+def print_ledger(limit: int = 20):
+    today = datetime.datetime.now().strftime("%Y%m%d")
+    rows = SchedulerStore().recent_runs(today, limit=limit)
+    print(f"\n{'='*80}")
+    print(f"⏰ YOGA Scheduler Ledger {today} 最近 {len(rows)} 条")
+    print(f"{'='*80}")
+    for row in rows:
+        started = row.get("started_at") or row.get("scheduled_at") or ""
+        print(
+            f"{started:<19} {row.get('status',''):<8} "
+            f"{row.get('engine','')}.{row.get('method','')} "
+            f"attempt={row.get('attempt')} exit={row.get('exit_code')}"
+        )
+        if row.get("error"):
+            print(f"  reason: {row['error']}")
+    print(f"{'='*80}\n")
+
+
 if __name__ == '__main__':
     if len(sys.argv) > 1:
         cmd = sys.argv[1]
         if cmd == 'list':
             list_schedule()
+        elif cmd == 'ledger':
+            limit = int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2].isdigit() else 20
+            print_ledger(limit=limit)
         elif cmd == 'status':
             yoga_state.print_status()
         elif cmd == 'run' and len(sys.argv) > 2:
             # 手动执行: python3 yoga_scheduler.py run select.pipeline
             parts = sys.argv[2].split('.')
-            if len(parts) == 2:
-                _run_task(parts[0], parts[1])
+            if parts[0] == 'direct' and len(parts) >= 2:
+                direct_method = '.'.join(parts[1:])
+                if len(sys.argv) > 3:
+                    direct_method = ' '.join([direct_method] + sys.argv[3:])
+                ok = _run_task_with_ledger('direct', direct_method)
+                raise SystemExit(0 if ok else 1)
+            elif len(parts) == 2:
+                ok = _run_task_with_ledger(parts[0], parts[1])
+                raise SystemExit(0 if ok else 1)
             else:
                 print("格式: python3 yoga_scheduler.py run <engine>.<method>")
                 print("示例: python3 yoga_scheduler.py run select.pipeline")
+                print("示例: python3 yoga_scheduler.py run direct.kpl_intraday_tracker.py verify")
+                raise SystemExit(2)
         elif cmd == '--daemon':
             # 后台守护模式
             _log("以守护模式启动...")
@@ -531,6 +800,7 @@ if __name__ == '__main__':
             print("  python3 yoga_scheduler.py              # 前台运行")
             print("  python3 yoga_scheduler.py --daemon      # 后台运行")
             print("  python3 yoga_scheduler.py list           # 时刻表")
+            print("  python3 yoga_scheduler.py ledger [n]     # 查看任务账本")
             print("  python3 yoga_scheduler.py status         # 系统状态")
             print("  python3 yoga_scheduler.py run <e>.<m>    # 手动执行")
     else:

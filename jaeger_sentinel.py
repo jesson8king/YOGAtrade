@@ -889,12 +889,12 @@ def _sync_yoga_state_positions(positions: list):
     """V17.4: 将 positions.json 的持仓同步到 yoga_state.json
     使 live_sentry 自动联动（≤60s内生效）
     """
-    state_file = os.path.join(CFG.BASE_PATH, 'track', 'yoga_state.json')
     try:
-        state = safe_read_json(state_file, default={})
+        import yoga_state
+        state = yoga_state.load()
         state['positions'] = positions
         state['updated_at'] = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        safe_write_json(state_file, state)
+        yoga_state.save(state)
         log(f"🔗 yoga_state.json 持仓已同步: {len(positions)}只")
     except Exception as e:
         log(f"⚠️ yoga_state 同步失败: {e}", 'WARN')

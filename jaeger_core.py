@@ -78,6 +78,55 @@ BASE_PATH   = _detect_base_path()
 TRACK_PATH  = os.path.join(BASE_PATH, 'track')
 OUTPUT_PATH = os.path.join(BASE_PATH, 'output')
 LOG_DIR     = os.path.join(BASE_PATH, 'logs')
+
+# 本地 trade_cal 过期时的安全覆盖；刷新正式日历后仍以显式日期为准。
+TRADING_DAY_OVERRIDES = {
+    '20260101': False,
+    '20260102': False,
+    '20260103': False,
+    '20260104': False,
+    '20260214': False,
+    '20260215': False,
+    '20260216': False,
+    '20260217': False,
+    '20260218': False,
+    '20260219': False,
+    '20260220': False,
+    '20260221': False,
+    '20260222': False,
+    '20260223': False,
+    '20260224': True,
+    '20260228': False,
+    '20260404': False,
+    '20260405': False,
+    '20260406': False,
+    '20260407': True,
+    '20260501': False,
+    '20260502': False,
+    '20260503': False,
+    '20260504': False,
+    '20260505': False,
+    '20260506': True,
+    '20260509': False,
+    '20260619': False,
+    '20260620': False,
+    '20260621': False,
+    '20260622': True,
+    '20260920': False,
+    '20260925': False,
+    '20260926': False,
+    '20260927': False,
+    '20260928': True,
+    '20261001': False,
+    '20261002': False,
+    '20261003': False,
+    '20261004': False,
+    '20261005': False,
+    '20261006': False,
+    '20261007': False,
+    '20261008': True,
+    '20261010': False,
+}
 INTEL_PATH  = os.path.join(BASE_PATH, 'intel')
 
 for _d in [TRACK_PATH, OUTPUT_PATH, LOG_DIR, INTEL_PATH]:
@@ -1775,9 +1824,64 @@ def strip_code(code: str) -> str:
 def code_with_suffix(code: str) -> str:
     return normalize_code(code)
 
-def is_trading_day(d=None) -> bool:
+def _date_str(d=None) -> str:
     d = d or datetime.date.today()
-    return d.weekday() < 5
+    if isinstance(d, datetime.datetime):
+        return d.strftime('%Y%m%d')
+    if isinstance(d, datetime.date):
+        return d.strftime('%Y%m%d')
+    return str(d).replace('-', '')
+
+
+def _daily_cache_has_market_data(day: str) -> bool:
+    cache_dir = os.path.join(BASE_PATH, 'daily_cache', day)
+    for name in ('daily.csv', 'daily_basic.csv'):
+        path = os.path.join(cache_dir, name)
+        if not os.path.exists(path) or os.path.getsize(path) <= 32:
+            return False
+    return True
+
+
+def _trade_calendar_status(day: str):
+    if day in TRADING_DAY_OVERRIDES:
+        return TRADING_DAY_OVERRIDES[day]
+    cal_path = os.path.join(BASE_PATH, 'factor_backtest', 'data', 'trade_cal.csv')
+    if not os.path.exists(cal_path):
+        return None
+    try:
+        import csv
+        latest = ''
+        found = None
+        with open(cal_path, 'r', encoding='utf-8') as f:
+            for row in csv.DictReader(f):
+                cal_date = str(row.get('cal_date', '')).replace('-', '')
+                if not cal_date:
+                    continue
+                latest = max(latest, cal_date)
+                if cal_date == day:
+                    found = str(row.get('is_open', '')).strip() == '1'
+        if found is not None:
+            return found
+        if latest and day > latest:
+            return None
+    except Exception:
+        return None
+    return None
+
+
+def is_trading_day(d=None) -> bool:
+    """Local-first A-share trading day check; avoids treating holidays as weekdays."""
+    day = _date_str(d)
+    if _daily_cache_has_market_data(day):
+        return True
+    cal_status = _trade_calendar_status(day)
+    if cal_status is not None:
+        return cal_status
+    try:
+        dt = datetime.datetime.strptime(day, '%Y%m%d').date()
+    except ValueError:
+        dt = datetime.date.today()
+    return dt.weekday() < 5
 
 def now_beijing():
     return datetime.datetime.now()
