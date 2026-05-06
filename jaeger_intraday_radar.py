@@ -59,6 +59,102 @@ except ImportError:
 
 MODULE = 'IntradayRadar'
 
+
+def _ensure_dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _normalize_news_item(item):
+    if not isinstance(item, dict):
+        return None
+    title = str(item.get('title') or '').strip()
+    if not title:
+        return None
+    return {
+        'title': title[:200],
+        'content': str(item.get('content') or '').strip(),
+        'source': str(item.get('source') or '').strip(),
+        'url': str(item.get('url') or '').strip(),
+        'time': str(item.get('time') or '').strip(),
+        'media': str(item.get('media') or '').strip(),
+    }
+
+
+def _load_alert_store(today, default_scan_time):
+    alert_file = os.path.join(TRACK_PATH, f'intraday_alert_{today}.json')
+    existing = _ensure_dict(safe_json_load(alert_file, {'date': today, 'alerts': [], 'scans': []}))
+    existing['date'] = today
+    if not isinstance(existing.get('alerts'), list):
+        existing['alerts'] = []
+    if not isinstance(existing.get('scans'), list):
+        existing['scans'] = []
+    existing.setdefault('last_scan_time', default_scan_time)
+    return alert_file, existing
+
+
+def _persist_scan(today, scan_time, status, reason, metrics, alerts):
+    alert_file, existing = _load_alert_store(today, scan_time)
+    existing['last_scan_time'] = scan_time
+    existing['last_status'] = status
+    existing['last_reason'] = reason
+    existing['scans'].append({
+        'time': scan_time,
+        'status': status,
+        'reason': reason,
+        'raw_count': metrics.get('raw_count', 0),
+        'recent_count': metrics.get('recent_count', 0),
+        'delta_count': metrics.get('delta_count', 0),
+        'resonance_count': metrics.get('resonance_count', 0),
+        'alert_count': metrics.get('alert_count', 0),
+    })
+
+    existing_keywords = {
+        str(a.get('keyword'))
+        for a in existing.get('alerts', [])
+        if isinstance(a, dict) and a.get('keyword')
+    }
+    new_alerts = []
+    for alert in alerts:
+        keyword = str(alert.get('keyword') or '').strip()
+        if not keyword or keyword in existing_keywords:
+            continue
+        existing['alerts'].append(alert)
+        existing_keywords.add(keyword)
+        new_alerts.append(alert)
+
+    safe_json_save(alert_file, existing)
+    return alert_file, new_alerts
+
+
+def _load_title_prefixes(path, key):
+    payload = _ensure_dict(safe_json_load(path, {}))
+    items = payload.get(key, [])
+    if not isinstance(items, list):
+        return set()
+    prefixes = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get('title') or '').strip()
+        if title:
+            prefixes.add(title[:20])
+    return prefixes
+
+
+def _load_predicted_sectors(path):
+    payload = _ensure_dict(safe_json_load(path, {}))
+    predictions = payload.get('predictions', [])
+    if not isinstance(predictions, list):
+        return set()
+    sectors = set()
+    for item in predictions:
+        if not isinstance(item, dict):
+            continue
+        for sector in item.get('sectors', []):
+            if sector:
+                sectors.add(str(sector))
+    return sectors
+
 # ── 板块映射（共振关键词 → A 股板块） ──
 # 复用 jaeger_news_predictor 的映射表
 _KEYWORD_SECTOR_MAP = {
@@ -121,6 +217,13 @@ def run_intraday_radar(date_str=None, test_mode=False):
     today = date_str or get_today_str()
     now = datetime.datetime.now()
     scan_time = now.strftime('%H:%M')
+    metrics = {
+        'raw_count': 0,
+        'recent_count': 0,
+        'delta_count': 0,
+        'resonance_count': 0,
+        'alert_count': 0,
+    }
     log(f"📡 盘中快讯雷达启动 | {scan_time}", module=MODULE)
 
     # === Step 1: 多源增量采集 ===
@@ -128,24 +231,47 @@ def run_intraday_radar(date_str=None, test_mode=False):
         from jaeger_news_multi_source import fetch_all_sources, filter_recent, enrich_news
     except ImportError as e:
         log_error(f"多源模块导入失败: {e}", module=MODULE)
+        _persist_scan(today, scan_time, 'failed', 'import_error', metrics, [])
         return {}
 
-    # 采集最新新闻（限量，减少延迟）
-    raw_news = fetch_all_sources(eastmoney_limit=20, sina_limit=20, wallstreet_limit=30)
-    # 只保留最近 2 小时的
-    recent_news = filter_recent(raw_news, hours=2)
-    log(f"  📰 采集: {len(raw_news)}条 → 2h内: {len(recent_news)}条", module=MODULE)
+    try:
+        raw_news = fetch_all_sources(eastmoney_limit=20, sina_limit=20, wallstreet_limit=30)
+    except Exception as e:
+        log_error(f"多源新闻抓取失败: {e}", module=MODULE)
+        _persist_scan(today, scan_time, 'failed', 'fetch_error', metrics, [])
+        return {}
 
-    if len(recent_news) < 3:
+    normalized_raw = []
+    for item in raw_news or []:
+        news_item = _normalize_news_item(item)
+        if news_item is not None:
+            normalized_raw.append(news_item)
+    metrics['raw_count'] = len(normalized_raw)
+
+    try:
+        recent_news = filter_recent(normalized_raw, hours=2)
+    except Exception as e:
+        log_error(f"近2小时过滤失败: {e}", module=MODULE)
+        _persist_scan(today, scan_time, 'failed', 'recent_filter_error', metrics, [])
+        return {}
+
+    normalized_recent = []
+    for item in recent_news or []:
+        news_item = _normalize_news_item(item)
+        if news_item is not None:
+            normalized_recent.append(news_item)
+    recent_news = normalized_recent
+    metrics['recent_count'] = len(recent_news)
+    log(f"  📰 采集: {metrics['raw_count']}条 → 2h内: {metrics['recent_count']}条", module=MODULE)
+
+    if metrics['recent_count'] < 3:
         log(f"  ⚠️ 近2小时新闻不足3条，跳过", module=MODULE)
+        _persist_scan(today, scan_time, 'skipped', 'recent_news_insufficient', metrics, [])
         return {}
 
     # === Step 2: 与早间隔夜新闻做增量对比 ===
     overnight_file = os.path.join(TRACK_PATH, f'overnight_news_{today}.json')
-    overnight = safe_json_load(overnight_file, {})
-    overnight_titles = set()
-    for n in overnight.get('news', []):
-        overnight_titles.add(n.get('title', '')[:20])
+    overnight_titles = _load_title_prefixes(overnight_file, 'news')
 
     # 增量新闻 = 不在隔夜新闻中的
     delta_news = []
@@ -156,9 +282,12 @@ def run_intraday_radar(date_str=None, test_mode=False):
         should_forward = lambda x: x
 
     for n in recent_news:
-        if n.get('title', '')[:20] not in overnight_titles:
+        title = str(n.get('title') or '').strip()
+        if not title:
+            continue
+        if title[:20] not in overnight_titles:
             sig = {
-                "headline": n.get('title', ''),
+                "headline": title,
                 "content": n.get('content', ''),
                 "symbol": "intraday_radar",
                 "category": "intraday_radar",
@@ -166,22 +295,28 @@ def run_intraday_radar(date_str=None, test_mode=False):
             if should_forward(sig) is not None:
                 delta_news.append(n)
 
+    metrics['delta_count'] = len(delta_news)
     log(f"  🆕 增量新闻: {len(delta_news)}条（排除隔夜已有的）", module=MODULE)
 
-    if len(delta_news) < 2:
+    if metrics['delta_count'] < 2:
         log(f"  ℹ️ 增量不足2条，无新兴主题", module=MODULE)
+        _persist_scan(today, scan_time, 'skipped', 'delta_news_insufficient', metrics, [])
         return {}
 
     # === Step 3: 对增量做共振检测 + 类别标注 ===
-    enriched_delta, resonance_signals = enrich_news(delta_news)
+    try:
+        enriched_delta, resonance_signals = enrich_news(delta_news)
+    except Exception as e:
+        log_error(f"共振检测失败: {e}", module=MODULE)
+        _persist_scan(today, scan_time, 'failed', 'resonance_error', metrics, [])
+        return {}
+    if not isinstance(resonance_signals, list):
+        resonance_signals = []
+    metrics['resonance_count'] = len(resonance_signals)
 
     # === Step 4: 与当日预判对比，发现新兴主题 ===
     pred_file = os.path.join(TRACK_PATH, f'news_prediction_{today}.json')
-    pred = safe_json_load(pred_file, {})
-    predicted_sectors = set()
-    for p in pred.get('predictions', []):
-        for s in p.get('sectors', []):
-            predicted_sectors.add(s)
+    predicted_sectors = _load_predicted_sectors(pred_file)
 
     # 高价值共振信号（跨 ≥2 源 且 ≥3 次命中）
     alerts = []
@@ -213,28 +348,10 @@ def run_intraday_radar(date_str=None, test_mode=False):
 
     # 按共振分排序
     alerts.sort(key=lambda x: x['resonance_score'], reverse=True)
+    metrics['alert_count'] = len(alerts)
 
     # === Step 5: 保存 + 推送 ===
-    alert_file = os.path.join(TRACK_PATH, f'intraday_alert_{today}.json')
-    existing = safe_json_load(alert_file, {'date': today, 'alerts': [], 'scans': []})
-
-    # 追加本次扫描
-    existing['scans'].append({
-        'time': scan_time,
-        'delta_count': len(delta_news),
-        'resonance_count': len(resonance_signals),
-        'alert_count': len(alerts),
-    })
-
-    # 合并 alerts（按 keyword 去重，保留最新的）
-    existing_keywords = {a['keyword'] for a in existing.get('alerts', [])}
-    new_alerts = []
-    for a in alerts:
-        if a['keyword'] not in existing_keywords:
-            existing['alerts'].append(a)
-            new_alerts.append(a)
-
-    safe_json_save(alert_file, existing)
+    alert_file, new_alerts = _persist_scan(today, scan_time, 'ok', 'completed', metrics, alerts)
 
     # 推送新发现的主题
     if new_alerts and not test_mode:

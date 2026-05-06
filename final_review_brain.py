@@ -23,6 +23,9 @@
 import os, sys, json, traceback, re
 from datetime import datetime
 import requests
+import yoga_state
+from yoga_action_boundary import apply_action_boundary
+from yoga_kill_switch import sanitize_decision_actions
 
 BASE_PATH = os.environ.get('YOGA_BASE_PATH',
     '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base')
@@ -554,6 +557,9 @@ def generate_final_review_decision():
         _save_json(review_file, failure)
         _save_json(legacy_opus_file, failure)
         return False
+
+    decision = sanitize_decision_actions('opus-brain', decision, log=_log)
+    decision = apply_action_boundary('opus-brain', decision, yoga_state.load())
 
     # 4. 写入 Opus 决策文件
     opus_data = {

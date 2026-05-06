@@ -19,6 +19,7 @@ sys.path.insert(0, BASE_PATH)
 
 import yoga_state
 from yoga_runtime import run_python_script
+from yoga_kill_switch import block_or_pass
 
 def _log(msg):
     print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] 🎯 [Select] {msg}", flush=True)
@@ -92,6 +93,8 @@ def run_s7_catalyst():
 
 def brain_morning():
     """早场 AI 决策: 读取 scanner 结果 + yoga_state Top 10 → 生成买入建议"""
+    if block_or_pass('brain', log=_log):
+        return True
     _log("早场 AI 决策...")
     ok = _run("yoga_brain_v3.py", timeout=600)
     if ok:
@@ -101,6 +104,8 @@ def brain_morning():
 
 def brain_evening():
     """V21.1: 晚场 AI 决策 — 终审文件优先 + 主 Brain 降级"""
+    if block_or_pass('brain-eve', log=_log):
+        return True
     import json
     _log("晚场 AI 决策 (V21.1 终审文件优先)...")
     today = datetime.datetime.now().strftime('%Y%m%d')
@@ -145,6 +150,8 @@ def brain_evening():
 
 def opus_brain_generate():
     """V22.1: 晚场终审生成器，在 brain-eve 之前产出终审文件。"""
+    if block_or_pass('opus-brain', log=_log):
+        return True
     _log("🧠 晚场终审启动 (V22.1)...")
     try:
         from final_review_brain import generate_final_review_decision
@@ -261,7 +268,7 @@ if __name__ == '__main__':
     }
     if len(sys.argv) > 1 and sys.argv[1] in cmds:
         ok = cmds[sys.argv[1]]()
-        if ok is False:
+        if ok is not True:
             raise SystemExit(1)
     else:
         print("用法: python3 yoga_engine_select.py [pipeline|scan|brain|brain-eve|prune|evening|morning]")

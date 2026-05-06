@@ -800,10 +800,24 @@ def tushare_proxy():
 try:
     import akshare as _ak
     _AK_OK = True
-except ImportError:
+    _AK_IMPORT_ERROR = ""
+except ImportError as e:
+    _ak = None
     _AK_OK = False
+    _AK_IMPORT_ERROR = str(e)
 
 _AK_NEWS_TTL = 60  # 新闻缓存60秒
+
+
+def _ak_unavailable_payload():
+    detail = "akshare not available"
+    if _AK_IMPORT_ERROR:
+        detail = f"{detail}: {_AK_IMPORT_ERROR}"
+    return {"ok": False, "error": detail}
+
+
+def _ak_unavailable_response(status_code=503):
+    return jsonify(_ak_unavailable_payload()), status_code
 
 
 @app.route("/api/akshare/news", methods=["GET", "POST"])
@@ -816,7 +830,7 @@ def akshare_news():
     if not check_auth():
         return jsonify({"error": "unauthorized"}), 401
     if not _AK_OK:
-        return jsonify({"error": "akshare not available"}), 500
+        return _ak_unavailable_response()
 
     params  = request.json or request.args.to_dict()
     limit   = int(params.get("limit", 15))
@@ -923,6 +937,8 @@ _AK_LONG_TTL   = 86400 # 24小时，低频数据
 @app.route("/api/akshare/northbound", methods=["GET"])
 def ak_northbound():
     days = int(request.args.get("days", 10))
+    if not _AK_OK:
+        return _ak_unavailable_response()
     def _do():
         df = _ak.stock_hsgt_hist_em(symbol="北向资金")
         df = df.dropna(subset=["当日成交净买额"])
@@ -948,6 +964,8 @@ def ak_northbound():
 @app.route("/api/akshare/dragon_tiger", methods=["GET"])
 def ak_dragon_tiger():
     trade_date = request.args.get("date", "")
+    if not _AK_OK:
+        return _ak_unavailable_response()
     def _do():
         df = _ak.stock_lhb_detail_em(start_date=trade_date, end_date=trade_date) if trade_date else _ak.stock_lhb_detail_em()
         df = df.head(200)
@@ -973,6 +991,20 @@ def ak_block_flow():
     # sector: concept(默认) / industry
     sector = request.args.get("sector", "concept")
     top_n  = int(request.args.get("top", 0))   # 0=全部
+    if not _AK_OK:
+        fallback = _blockflow_disk_load(sector, max_age_hours=4.0)
+        if fallback:
+            if top_n > 0:
+                fallback = fallback[:top_n]
+            payload = {
+                "ok": True,
+                "count": len(fallback),
+                "data": fallback,
+                "fallback": True,
+                "fallback_reason": _ak_unavailable_payload()["error"],
+            }
+            return jsonify(payload)
+        return _ak_unavailable_response()
     def _do():
         if sector == "industry":
             df = _ak.stock_fund_flow_industry(symbol="即时")
@@ -1082,6 +1114,8 @@ def ak_margin_detail():
     body    = request.get_json(force=True, silent=True) or {}
     symbols = body.get("symbols", [])
     req_date = body.get("date", "")
+    if not _AK_OK:
+        return _ak_unavailable_response()
     if not symbols:
         return jsonify({"ok": False, "error": "symbols required"}), 400
     symbols = [str(c).split(".")[0].zfill(6) for c in symbols]
@@ -1160,6 +1194,8 @@ def ak_holder_count():
     连续两期股东人数上升 → 筹码分散 → 危险信号。
     """
     symbol = request.args.get("symbol", "")
+    if not _AK_OK:
+        return _ak_unavailable_response()
     if not symbol:
         return jsonify({"ok": False, "error": "symbol required"}), 400
     symbol = str(symbol).split(".")[0].zfill(6)
@@ -1190,6 +1226,8 @@ def ak_holder_count():
 @app.route("/api/akshare/unlock_schedule", methods=["GET"])
 def ak_unlock_schedule():
     days_ahead = int(request.args.get("days", 30))
+    if not _AK_OK:
+        return _ak_unavailable_response()
     def _do():
         df = _ak.stock_restricted_release_summary_em()
         records = df.to_dict(orient="records")

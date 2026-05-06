@@ -391,6 +391,10 @@ TASK_TIMEOUT = {
       # 隔夜新闻采集 2min  # P12 资金合力 3min     # P9 逻辑线选股 2min # 研报生成 3min
 }
 DEFAULT_TIMEOUT = 300   # 默认 5min
+RETRY_DELAY_SECONDS = 300
+CATCH_UP_WINDOW_MINUTES = 30
+LOOP_SLEEP_SECONDS = 15
+MAX_ATTEMPTS = 2
 
 # V14.3++ P2: 任务依赖关系（前置任务必须在当天已完成才触发后续任务）
 TASK_DEPS = {
@@ -497,6 +501,78 @@ def _wait_for_dependency(method: str, executed_today: set, today: str, timeout_s
             return True
         time.sleep(10)
     return False
+
+
+def _retry_at_str(now: datetime.datetime, delay_seconds: int) -> str:
+    return (now + datetime.timedelta(seconds=delay_seconds)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _push_retry_failure_alert(task_name: str, engine: str, method: str) -> None:
+    try:
+        from jaeger_core import push_wechat
+
+        failed_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        push_wechat(
+            "🚨 YOGA | 任务重试仍失败",
+            f"{task_name} ({engine}.{method})\n失败时间: {failed_at}\n请人工检查",
+        )
+    except Exception:
+        pass
+
+
+def _execute_task_run(
+    store: SchedulerStore,
+    *,
+    date: str,
+    task_key: str,
+    task_name: str,
+    engine: str,
+    method: str,
+) -> bool:
+    attempt = store.mark_started(date=date, task_key=task_key, started_at=_now_str())
+    ok = _run_task(engine, method)
+    finished_at = _now_str()
+    if ok:
+        store.mark_finished(date=date, task_key=task_key, ok=True, finished_at=finished_at, exit_code=0)
+        return True
+
+    if attempt < MAX_ATTEMPTS:
+        retry_after_at = _retry_at_str(datetime.datetime.now(), RETRY_DELAY_SECONDS)
+        store.mark_retry_pending(
+            date=date,
+            task_key=task_key,
+            finished_at=finished_at,
+            retry_after_at=retry_after_at,
+            exit_code=1,
+            error=f"attempt_{attempt}_failed",
+        )
+        _log(f"🔄 任务失败，已登记重试: {task_name} -> {retry_after_at}")
+        return False
+
+    store.mark_finished(date=date, task_key=task_key, ok=False, finished_at=finished_at, exit_code=1)
+    _log(f"❌ 重试仍失败: {task_name}", "ERROR")
+    _push_retry_failure_alert(task_name, engine, method)
+    return False
+
+
+def _run_due_retries(store: SchedulerStore, today_str: str, executed_today: set[str]) -> None:
+    for row in store.due_retries(today_str, _now_str()):
+        task_key = str(row["task_key"])
+        task_name = str(row["task_name"])
+        engine = str(row["engine"])
+        method = str(row["method"])
+        _log(f"🔁 到期重试: [{row.get('schedule_time', '?')}] {task_name}")
+        ok = _execute_task_run(
+            store,
+            date=today_str,
+            task_key=task_key,
+            task_name=task_name,
+            engine=engine,
+            method=method,
+        )
+        if ok:
+            _log(f"✅ 重试成功: {task_name}")
+        executed_today.add(task_key)
 
 
 def _run_task(engine_name: str, method: str) -> bool:
@@ -615,6 +691,8 @@ def run_scheduler():
             _log(f"📅 新的一天: {today_str}")
             executed_today.clear()
 
+        _run_due_retries(store, today_str, executed_today)
+
         # 非交易日跳过盘中任务
         is_trading = _is_trading_day()
 
@@ -622,8 +700,11 @@ def run_scheduler():
             task_id = make_task_id(sched_time, engine, method, task_name)
             task_key = _schedule_task_key(today_str, sched_time, task_name, engine, method)
             spec = TASK_SPECS.get(task_id)
+            status = store.get_status(today_str, task_key)
             if task_key in executed_today or store.is_terminal(today_str, task_key):
                 executed_today.add(task_key)
+                continue
+            if status in {"RUNNING", "RETRY_PENDING"}:
                 continue
 
             # 2026-04-01 fix: 每次重新获取当前时间，防止长耗时任务阻塞后错过后续任务
@@ -637,7 +718,9 @@ def run_scheduler():
                     sh, sm = int(sched[:2]), int(sched[3:])
                     ch, cm = int(cur[:2]), int(cur[3:])
                     diff = (ch * 60 + cm) - (sh * 60 + sm)
-                    return 0 < diff <= 3  # 错过3分钟内仍可追赶
+                    # 2026-05-05 调整: 3min → 30min, 防止长任务阻塞导致后续任务漏跑
+                    # (如04-30 evolution/hermes-daily 因前置 signal-enrich 600s 超时而漏跑)
+                    return 0 < diff <= CATCH_UP_WINDOW_MINUTES
                 except:
                     return False
 
@@ -689,43 +772,17 @@ def run_scheduler():
                             continue
 
                 _log(f"🔔 触发: [{sched_time}] {task_name}")
-                store.mark_started(date=today_str, task_key=task_key, started_at=_now_str())
-                ok = _run_task(engine, method)
-                store.mark_finished(date=today_str, task_key=task_key, ok=ok, finished_at=_now_str(), exit_code=0 if ok else 1)
+                ok = _execute_task_run(
+                    store,
+                    date=today_str,
+                    task_key=task_key,
+                    task_name=task_name,
+                    engine=engine,
+                    method=method,
+                )
                 executed_today.add(task_key)
 
-                if not ok:
-                    # V12.6: 失败自动重试（5分钟后重试1次）
-                    retry_key = f"{task_key}_retry"
-                    if retry_key not in executed_today:
-                        _log(f"🔄 任务失败，5分钟后自动重试: {task_name}")
-                        import threading
-                        def _delayed_retry(eng=engine, meth=method, tname=task_name, rk=retry_key):
-                            import time as _t
-                            _t.sleep(300)  # 等5分钟
-                            _log(f"🔄 重试中: {tname}")
-                            ok2 = _run_task(eng, meth)
-                            executed_today.add(rk)
-                            if not ok2:
-                                _log(f"❌ 重试仍失败: {tname}", "ERROR")
-                                try:
-                                    from jaeger_core import push_wechat
-                                    failed_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                                    push_wechat(
-                                        "🚨 YOGA | 任务重试仍失败",
-                                        f"{tname} ({eng}.{meth})\n失败时间: {failed_at}\n请人工检查",
-                                    )
-                                except Exception:
-                                    pass
-                            else:
-                                _log(f"✅ 重试成功: {tname}")
-                        t = threading.Thread(target=_delayed_retry, daemon=True)
-                        t.start()
-                    else:
-                        # [V23.1精简] 首次失败不推送，重试逻辑会自动处理
-                        _log(f"⚠️ 任务已重试过仍失败: {task_name} ({engine}.{method})", "ERROR")
-
-        time.sleep(30)  # 30秒检查一次
+        time.sleep(LOOP_SLEEP_SECONDS)
 
 
 # ============================================================
