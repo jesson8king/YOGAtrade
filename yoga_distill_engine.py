@@ -373,7 +373,7 @@ def run_verify(date_str=None):
 
     if not os.path.exists(corr_file):
         _log(f"无纠偏文件: {d}")
-        return False
+        return True
 
     corr = _load_json(corr_file)
     correction = corr.get('correction', {})
@@ -381,7 +381,7 @@ def run_verify(date_str=None):
 
     if not divergences:
         _log(f"无分歧数据: {d}")
-        return False
+        return True
 
     # 加载 pick result (包含T+3真实收益)
     pick = _load_json(f'{TRACK_PATH}/pick_{d}.json')

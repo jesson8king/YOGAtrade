@@ -284,6 +284,7 @@ def run_paper_trading():
             log(f"    {emoji} {name}: {s['total']}信号 | 胜率{s.get('win_rate',0)}% | 均盈{s.get('avg_pnl',0):+.2f}% | {s.get('status_reason','')}", module=MODULE)
     
     log(f"  ✅ 孵化器更新完成 | 活跃{len(state['active_positions'])}仓 | {len(stats)}策略源", module=MODULE)
+    return True
 
 
 if __name__ == '__main__':

@@ -54,7 +54,7 @@ def run_performance_tracking():
     trading_dates = _get_trading_dates(10)
     if len(trading_dates) < 3:
         log("  ⚠️ 交易日不足，跳过", module=MODULE)
-        return
+        return True
     
     today = trading_dates[0]
     stats_file = os.path.join(BASE_PATH, "track", "performance_stats.json")
@@ -243,6 +243,7 @@ def run_performance_tracking():
     # 推送周报(每周五)
     if datetime.datetime.now().weekday() == 4 and new_tracked > 0:
         _push_weekly_report(stats)
+    return True
 
 def _push_weekly_report(stats):
     """每周五推送绩效周报"""

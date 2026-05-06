@@ -20,12 +20,12 @@ import json, os, time
 from datetime import datetime, timedelta
 from collections import defaultdict
 
+from jaeger_core import get_config
+
 BASE = os.path.dirname(os.path.abspath(__file__))
 TRACK = os.path.join(BASE, 'track')
 
-with open(os.path.join(BASE, 'config.json')) as f:
-    cfg = json.load(f)
-ts.set_token(cfg['tushare_token'])
+ts.set_token(get_config('tushare_token', ''))
 pro = ts.pro_api()
 
 

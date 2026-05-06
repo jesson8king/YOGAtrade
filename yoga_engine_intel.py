@@ -681,6 +681,56 @@ def run_post_market_news():
     return _run("jaeger_intraday_radar.py", "--post-market", timeout=120)
 
 
+def run_performance_tracking():
+    """V17.3 信号绩效自动回写。"""
+    try:
+        ok = __import__('yoga_performance').run_performance_tracking()
+    except Exception as e:
+        _log(f"绩效回写异常: {e}")
+        return False
+    return ok is not False
+
+
+def run_paper_trading():
+    """V17.3 信号孵化器更新。"""
+    try:
+        ok = __import__('yoga_paper_trading').run_paper_trading()
+    except Exception as e:
+        _log(f"模拟盘更新异常: {e}")
+        return False
+    return ok is not False
+
+
+def run_pattern_scan():
+    """V22 全A股模式扫描。"""
+    try:
+        result = __import__('yoga_pattern_scanner').scan()
+    except Exception as e:
+        _log(f"模式扫描异常: {e}")
+        return False
+    return result is not None
+
+
+def run_shadow_trade():
+    """V22 龙虎榜跟单。"""
+    try:
+        result = __import__('yoga_shadow_trade').scan_shadow_signals()
+    except Exception as e:
+        _log(f"龙虎榜跟单异常: {e}")
+        return False
+    return result is not False
+
+
+def run_distill_verify():
+    """V23 T+3 真值验证。"""
+    try:
+        ok = __import__('yoga_distill_engine').run_verify()
+    except Exception as e:
+        _log(f"真值验证异常: {e}")
+        return False
+    return ok is not False
+
+
 def run_overnight_news():
     _log('隔夜新闻采集...')
     return _run("jaeger_overnight_news.py", timeout=360)
@@ -1031,9 +1081,9 @@ if __name__ == '__main__':
         'kpl-archive': run_kpl_archive,             # V18.1
         'kline-render': run_kline_render,            # V18.1
         'rsync-vps': run_rsync_vps,                  # V18.1
-        'performance': lambda: __import__('yoga_performance').run_performance_tracking(),  # V17.3-P0
+        'performance': run_performance_tracking,  # V17.3-P0
         'overnight-predict': lambda: __import__('yoga_overnight_predictor').run_overnight_prediction(),  # V17.3-P2
-        'paper-trading': lambda: __import__('yoga_paper_trading').run_paper_trading(),  # V17.3-P2
+        'paper-trading': run_paper_trading,  # V17.3-P2
         'hermes-daily': lambda: __import__('yoga_hermes').run_daily_hermes(),  # V19.0: Hermes认知维护
         # V20.0: Copilot 主动推送 + 预测验证
         'copilot-summary': run_copilot_summary,
@@ -1050,13 +1100,13 @@ if __name__ == '__main__':
         'profile-validate': lambda: __import__('yoga_profile_manager').run_validation(),
         'hud': lambda: print(__import__('yoga_hud').YogaHUD().render()),
         # V22: 三河汇流
-        'pattern-scan': lambda: __import__('yoga_pattern_scanner').scan(),  # V22: 全A股模式扫描
+        'pattern-scan': run_pattern_scan,  # V22: 全A股模式扫描
         'confluence': lambda: __import__('yoga_confluence').run_confluence(),  # V22: 三河汇流
-        'shadow-trade': lambda: __import__('yoga_shadow_trade').scan_shadow_signals(),  # V22: 龙虎榜跟单
+        'shadow-trade': run_shadow_trade,  # V22: 龙虎榜跟单
         # V23: 高阶蒸馏
         'distill-correct': lambda: __import__('yoga_distill_engine').run_correction(),
         'distill-cross': lambda: __import__('yoga_distill_engine').run_cross_validation(),
-        'distill-verify': lambda: __import__('yoga_distill_engine').run_verify(),
+        'distill-verify': run_distill_verify,
         'distill-analyze': lambda: __import__('yoga_distill_engine').run_analyze(),
         # V23: 量化进化
         'auction-veto': run_auction_veto,
