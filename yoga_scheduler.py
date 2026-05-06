@@ -80,6 +80,7 @@ TRADING_DAY_OVERRIDES = {
     "20261008": True,
     "20261010": False,
 }
+MISSING_TRADING_DAY_WARNED = set()
 
 # ============================================================
 #  时刻表：每行 = (时间, 任务名, 引擎, 方法)
@@ -315,8 +316,9 @@ def _is_trading_day(value=None) -> bool:
     except ValueError:
         dt = datetime.datetime.now()
     is_weekday = dt.weekday() < 5
-    if is_weekday:
+    if is_weekday and day not in MISSING_TRADING_DAY_WARNED:
         _log(f"⚠️ {day} 无本地交易日历/行情缓存，按工作日降级判断为交易日", "WARN")
+        MISSING_TRADING_DAY_WARNED.add(day)
     return is_weekday
 
 

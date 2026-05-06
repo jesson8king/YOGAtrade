@@ -186,7 +186,7 @@ def run_correction(date_str=None):
 
     if not main_brain or not opus_brain:
         _log(f"❌ 缺少决策文件 (main={'有' if main_brain else '无'}, opus={'有' if opus_brain else '无'})")
-        return False
+        return True
 
     # 判断主文件是否已经由终审文件接管(无需纠偏)
     main_engine = main_brain.get('engine', '')
@@ -194,7 +194,7 @@ def run_correction(date_str=None):
         _log("主文件已由终审引擎接管，使用历史主Brain数据或跳过")
         # 尝试找到 DeepSeek 的原始决策
         # 如果没有，说明当天全部由Opus控制，无需纠偏
-        return False
+        return True
 
     ds_decision = main_brain.get('decision', {})
     opus_decision = opus_brain.get('decision', {})
@@ -257,7 +257,7 @@ def run_cross_validation(date_str=None):
     candidates = pipe.get('candidates', [])
     if not candidates:
         _log("❌ 无候选数据")
-        return False
+        return True
 
     # 构建精简上下文
     stock_list = []

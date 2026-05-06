@@ -731,6 +731,56 @@ def run_distill_verify():
     return ok is not False
 
 
+def run_overnight_predict():
+    """V17.3 P2 隔夜领先指标预判。"""
+    try:
+        result = __import__('yoga_overnight_predictor').run_overnight_prediction()
+    except Exception as e:
+        _log(f"隔夜预判异常: {e}")
+        return False
+    return result is not False
+
+
+def run_training_compile():
+    """V20 训练数据飞轮编译。"""
+    try:
+        __import__('yoga_training_compiler').compile_today()
+    except Exception as e:
+        _log(f"训练数据编译异常: {e}")
+        return False
+    return True
+
+
+def run_confluence():
+    """V22 三河汇流。"""
+    try:
+        result = __import__('yoga_confluence').run_confluence()
+    except Exception as e:
+        _log(f"三河汇流异常: {e}")
+        return False
+    return result is not False
+
+
+def run_distill_correct():
+    """V23 蒸馏纠偏。"""
+    try:
+        ok = __import__('yoga_distill_engine').run_correction()
+    except Exception as e:
+        _log(f"蒸馏纠偏异常: {e}")
+        return False
+    return ok is not False
+
+
+def run_distill_cross():
+    """V23 交叉验证。"""
+    try:
+        ok = __import__('yoga_distill_engine').run_cross_validation()
+    except Exception as e:
+        _log(f"交叉验证异常: {e}")
+        return False
+    return ok is not False
+
+
 def run_overnight_news():
     _log('隔夜新闻采集...')
     return _run("jaeger_overnight_news.py", timeout=360)
@@ -1082,7 +1132,7 @@ if __name__ == '__main__':
         'kline-render': run_kline_render,            # V18.1
         'rsync-vps': run_rsync_vps,                  # V18.1
         'performance': run_performance_tracking,  # V17.3-P0
-        'overnight-predict': lambda: __import__('yoga_overnight_predictor').run_overnight_prediction(),  # V17.3-P2
+        'overnight-predict': run_overnight_predict,  # V17.3-P2
         'paper-trading': run_paper_trading,  # V17.3-P2
         'hermes-daily': lambda: __import__('yoga_hermes').run_daily_hermes(),  # V19.0: Hermes认知维护
         # V20.0: Copilot 主动推送 + 预测验证
@@ -1090,7 +1140,7 @@ if __name__ == '__main__':
         'copilot-evening': run_copilot_evening,
         'prediction-verify': run_prediction_verify,
         'state-snapshot': run_state_snapshot,          # V20.1: 每日状态快照
-        'training-compile': lambda: __import__('yoga_training_compiler').compile_today(),  # V20: 训练数据飞轮
+        'training-compile': run_training_compile,  # V20: 训练数据飞轮
         'position-backtest': run_position_backtest,     # V20.2: 持仓周期回测
         'backtest-hub': run_backtest_hub,               # V20.2: 回测聚合引擎
         # V21: Hermes 生态
@@ -1101,11 +1151,11 @@ if __name__ == '__main__':
         'hud': lambda: print(__import__('yoga_hud').YogaHUD().render()),
         # V22: 三河汇流
         'pattern-scan': run_pattern_scan,  # V22: 全A股模式扫描
-        'confluence': lambda: __import__('yoga_confluence').run_confluence(),  # V22: 三河汇流
+        'confluence': run_confluence,  # V22: 三河汇流
         'shadow-trade': run_shadow_trade,  # V22: 龙虎榜跟单
         # V23: 高阶蒸馏
-        'distill-correct': lambda: __import__('yoga_distill_engine').run_correction(),
-        'distill-cross': lambda: __import__('yoga_distill_engine').run_cross_validation(),
+        'distill-correct': run_distill_correct,
+        'distill-cross': run_distill_cross,
         'distill-verify': run_distill_verify,
         'distill-analyze': lambda: __import__('yoga_distill_engine').run_analyze(),
         # V23: 量化进化
