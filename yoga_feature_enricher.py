@@ -28,7 +28,7 @@ MODULE = 'FeatureEnricher'
 
 # ── Tushare 初始化 ──────────────────────────────
 try:
-    from jaeger_core import get_tushare_pro, log
+    from jaeger_core import get_tushare_pro, get_config, log
     pro = get_tushare_pro()
 except ImportError:
     import tushare as ts
@@ -40,6 +40,19 @@ except ImportError:
 
 # ── API调用封装(带重试和限流) ────────────────────
 _api_call_count = 0
+
+
+def _save_enriched_frame(out_path: str, existing_df: pd.DataFrame | None, enriched_rows: list[dict]) -> pd.DataFrame:
+    """Merge incremental enrichment results and persist them immediately."""
+    new_df = pd.DataFrame(enriched_rows)
+    if existing_df is not None and not existing_df.empty:
+        merged = pd.concat([existing_df, new_df], ignore_index=True)
+    else:
+        merged = new_df
+    if not merged.empty:
+        merged = merged.drop_duplicates(subset=['ts_code', 'date'], keep='last')
+    merged.to_csv(out_path, index=False, encoding='utf-8-sig')
+    return merged
 
 def safe_ts(func_name, params, desc='', max_retry=2):
     """安全调用Tushare接口, 带重试和限流"""
@@ -451,33 +464,55 @@ def run_enrichment(test_mode=False):
         return None
     
     signals_to_process = new_signals if not test_mode else unique_signals[:5] if test_mode else new_signals
-    log(f"🔄 本次富化: {len(signals_to_process)} 条{'(增量)' if new_signals else ''}")
+    total_pending = len(signals_to_process)
+    batch_flush_size = int(get_config('feature_enrich_flush_size', 10) or 10)
+    time_budget_sec = int(get_config('feature_enrich_time_budget_sec', 480) or 480)
+    started_at = time.time()
+    log(f"🔄 本次富化: {total_pending} 条{'(增量)' if new_signals else ''}")
+    if not test_mode:
+        log(f"⏱️ 本轮预算: {time_budget_sec}s | 分段落盘: 每{batch_flush_size}条", module=MODULE)
     
     # 逐条富化
     enriched = []
+    completed = 0
+    existing_df = pd.read_csv(out_path) if os.path.exists(out_path) and not test_mode else None
     for idx, sig in enumerate(signals_to_process):
         if (idx + 1) % 20 == 0:
             log(f"  进度: {idx+1}/{len(signals_to_process)} ({sig['ts_code']} {sig['name']})")
         
         result = enrich_signal(sig)
         enriched.append(result)
+        completed += 1
+
+        if not test_mode and (len(enriched) >= batch_flush_size):
+            existing_df = _save_enriched_frame(out_path, existing_df, enriched)
+            log(f"💾 分段保存: 已累计 {len(existing_df)} 条 | 本轮完成 {completed}/{total_pending}", module=MODULE)
+            enriched = []
+
+        if not test_mode and (time.time() - started_at) >= time_budget_sec:
+            log(f"⏸️ 达到时间预算，先保存进度并留待下轮继续", module=MODULE)
+            break
     
     # [V23.1] 增量追加: 合并已有数据
-    if existing_keys and not test_mode:
+    if not test_mode:
+        if enriched:
+            existing_df = _save_enriched_frame(out_path, existing_df, enriched)
+            log(f"💾 分段保存: 已累计 {len(existing_df)} 条 | 本轮完成 {completed}/{total_pending}", module=MODULE)
+        df = existing_df if existing_df is not None else pd.DataFrame()
+    elif existing_keys:
         try:
             old_df = pd.read_csv(out_path)
             new_df = pd.DataFrame(enriched)
             df = pd.concat([old_df, new_df], ignore_index=True)
-            # 再次去重(以ts_code+date为键)
             df = df.drop_duplicates(subset=['ts_code', 'date'], keep='last')
-            log(f"📊 合并: 旧{len(old_df)} + 新{len(enriched)} = 总{len(df)}")
         except Exception:
             df = pd.DataFrame(enriched)
     else:
         df = pd.DataFrame(enriched)
     
     # 保存为CSV
-    df.to_csv(out_path, index=False, encoding='utf-8-sig')
+    if test_mode:
+        df.to_csv(out_path, index=False, encoding='utf-8-sig')
     
     # 统计非空率
     feature_cols = [
@@ -486,8 +521,12 @@ def run_enrichment(test_mode=False):
         'block_trade_discount', 'margin_chg_5d', 'holder_count_chg',
         'radar_score', 'radar_bs_ratio', 'radar_flow_score',  # [V26] 共振雷达
     ]
+    remaining = max(0, total_pending - completed)
     log(f"\n{'='*60}")
-    log(f"✅ 富化完成: {len(enriched)} 条信号 → {out_path}")
+    if remaining > 0 and not test_mode:
+        log(f"✅ 本轮富化完成: {completed} 条，剩余 {remaining} 条待下轮续跑 → {out_path}")
+    else:
+        log(f"✅ 富化完成: {completed} 条信号 → {out_path}")
     log(f"  特征维度: {len(df.columns)}")
     log(f"\n  特征非空率:")
     for col in feature_cols:
