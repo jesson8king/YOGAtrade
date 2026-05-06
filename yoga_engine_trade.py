@@ -106,6 +106,8 @@ def run_hunter_tick():
         run_risk_check()
     except Exception as e:
         print(f"[V16.0] live risk failed: {e}")
+        return False
+    return True
 
 
 # -- V23.2: 看门狗独立命令 --
@@ -163,7 +165,7 @@ if __name__ == '__main__':
     }
     if len(sys.argv) > 1 and sys.argv[1] in cmds:
         ok = cmds[sys.argv[1]]()
-        if ok is False:
+        if ok is not True:
             raise SystemExit(1)
     else:
         print("用法: python3 yoga_engine_trade.py [monitor|health|resonance|watchdog|confirm|morning|tick]")

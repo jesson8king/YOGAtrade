@@ -26,6 +26,12 @@ def _log(msg):
     print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] 📡 [Intel] {msg}", flush=True)
 
 
+def _log_stage(stage_name, start_ts, status, extra=""):
+    elapsed = time.time() - start_ts
+    detail = f" | {extra}" if extra else ""
+    _log(f"[Morning] {stage_name} {status} | {elapsed:.2f}s{detail}")
+
+
 def _run(script, args="", timeout=300):
     """Run child module with reliable missing-script, timeout and exit-code handling."""
     result = run_python_script(script, args, timeout=timeout, cwd=BASE_PATH, python=sys.executable, log=_log)
@@ -44,10 +50,12 @@ def _run(script, args="", timeout=300):
 
 def compile_morning():
     """盘前情报编译: Feed编译 + KPL数据 + 全球联动 [V26: +12个KPL数据源]"""
+    total_start = time.time()
     _log("盘前情报编译...")
 
     # [V26] KPL 12个数据源一次性采集
     kpl_intel = {}
+    kpl_collection_start = time.time()
     try:
         from kaipanla_client import get_client
         kpl = get_client()
@@ -70,8 +78,10 @@ def compile_morning():
             except Exception:
                 pass
         _log(f"[V26] KPL采集完成: {len(kpl_intel)}个数据源")
+        _log_stage("KPL采集", kpl_collection_start, "OK", f"sources={len(kpl_intel)}")
     except Exception as e:
         _log(f"[V26] KPL采集失败(降级): {e}")
+        _log_stage("KPL采集", kpl_collection_start, "DEGRADED", f"error={type(e).__name__}")
 
     # [V27] 注入前一日盘后复盘快照(供Kimi编译"昨→今"对比)
     try:
@@ -94,6 +104,8 @@ def compile_morning():
 
     # [V26] 用Kimi 200K一次编译KPL情报brief (不分片!)
     if kpl_intel:
+        kpl_brief_start = time.time()
+        brief_route = "kimi"
         try:
             import json
             # Kimi 200K 窗口，给足120K token的原始数据
@@ -123,26 +135,39 @@ def compile_morning():
                 _log("[V26] Kimi编译失败，降级至通用路由...")
                 from yoga_ai_router import YogaAIRouter
                 router = YogaAIRouter()
+                brief_route = "router_fallback"
                 kpl_brief = router.call("intel", kpl_prompt, timeout=25)
             if kpl_brief:
                 yoga_state.update_intel({'kpl_morning_brief': kpl_brief})
                 _log(f"[V26] KPL晨报编译完成({len(kpl_brief)}字)")
+                _log_stage("KPL晨报编译", kpl_brief_start, "OK", f"route={brief_route}")
+            else:
+                _log_stage("KPL晨报编译", kpl_brief_start, "DEGRADED", f"route={brief_route} empty_result=1")
         except Exception as e:
             _log(f"[V26] KPL编译失败(降级): {e}")
+            _log_stage("KPL晨报编译", kpl_brief_start, "DEGRADED", f"error={type(e).__name__}")
+    else:
+        _log("[Morning] 跳过KPL晨报编译：无KPL原始数据")
 
     # 全球联动检测
+    linkage_start = time.time()
     try:
         _log("全球联动信号检测...")
-        _run("jaeger_global_linkage.py", timeout=180)
+        linkage_ok = _run("jaeger_global_linkage.py", timeout=180)
+        _log_stage("全球联动检测", linkage_start, "OK" if linkage_ok else "DEGRADED")
     except Exception as e:
         _log(f"联动检测失败: {e}")
+        _log_stage("全球联动检测", linkage_start, "DEGRADED", f"error={type(e).__name__}")
 
     # Feed 编译
+    compile_brief_start = time.time()
     try:
         from yoga_intel import compile_brief
         brief = compile_brief()
         _log(f"Brief 编译完成: {brief.get('compiled_at', '?')}")
+        _log_stage("compile_brief", compile_brief_start, "OK")
         intel_data = brief.get('intelligence', {})
+        state_update_start = time.time()
         yoga_state.update_intel({
             'hot_sectors': intel_data.get('hot_sectors', []),
             'weak_sectors': intel_data.get('weak_sectors', []),
@@ -150,8 +175,14 @@ def compile_morning():
             'opportunities': intel_data.get('opportunities', []),
             'ai_summary': intel_data.get('ai_summary', ''),
         })
+        _log_stage("state写入", state_update_start, "OK")
     except Exception as e:
         _log(f"Brief 编译失败: {e}")
+        _log_stage("compile_brief", compile_brief_start, "FAIL", f"error={type(e).__name__}")
+        _log_stage("Morning总耗时", total_start, "FAIL")
+        return False
+    _log_stage("Morning总耗时", total_start, "OK")
+    return True
 
 
 def run_data_refresh():
@@ -277,7 +308,7 @@ def sync_feed():
     # 1. 检查源目录
     if not os.path.exists(FEED_SRC):
         _log(f"⚠️ 投喂目录不存在: {FEED_SRC}")
-        return
+        return False
 
     # 1.5 先执行投喂文件规范化重命名；失败只记日志，不阻断主流程
     try:
@@ -307,7 +338,7 @@ def sync_feed():
 
     if not src_files:
         _log("⚠️ 投喂目录为空，无文件可同步")
-        return
+        return False
 
     # V21.1: 降级提示 — 文件不足但仍继续编译
     if len(src_files) < EXPECTED_MIN_FILES:
@@ -342,10 +373,11 @@ def sync_feed():
 
     # 4. 触发 Feed 编译 (V21.1: 异常不崩溃)
     try:
-        compile_feed()
+        return compile_feed()
     except Exception as e:
         _log(f"⚠️ Feed 编译异常(降级处理): {e}")
         _log("  → 编译失败不影响后续任务，将使用T-1 brief fallback")
+        return False
 
 
 def compile_feed():
@@ -362,8 +394,10 @@ def compile_feed():
             'ai_summary': intel_data.get('ai_summary', ''),
         })
         _log(f"✅ Feed 编译完成")
+        return True
     except Exception as e:
         _log(f"Feed 编译失败: {e}")
+        return False
 
 
 # ============================================================
@@ -493,6 +527,7 @@ def run_cleanup():
             cleaned += 1
 
     _log(f"🧹 清理完成: 清理了 {cleaned} 个文件/日志")
+    return True
 
 
 def run_self_heal():
@@ -592,6 +627,7 @@ def run_self_heal():
             pass
 
     _log(f"🔧 自修复完成: 修复 {healed} 项, 遗留 {len(issues)} 项")
+    return not issues
 
 def run_emotion_phase():
     """情绪阶段判断 — 写入 track/market_regime.json emotion_phase 字段"""
@@ -796,6 +832,7 @@ def run_state_snapshot():
             shutil.copy2(src, dst)
             _log(f"  📸 快照: {dst_name}")
     _log("✅ 每日状态快照完成")
+    return True
 
 
 def run_rsync_vps():
@@ -812,12 +849,16 @@ def run_rsync_vps():
         )
         if result.returncode == 0:
             _log("✅ rsync 同步完成")
+            return True
         else:
             _log(f"⚠️ rsync 失败: {result.stderr[:200]}")
+            return False
     except subprocess.TimeoutExpired:
         _log("⚠️ rsync 超时(120s)")
+        return False
     except Exception as e:
         _log(f"⚠️ rsync 异常: {e}")
+        return False
 
 
 # ============================================================
@@ -831,8 +872,10 @@ def run_copilot_summary():
         from yoga_copilot_push import run_intraday_summary
         run_intraday_summary()
         _log("✅ Copilot 盯盘摘要完成")
+        return True
     except Exception as e:
         _log(f"⚠️ Copilot 盯盘摘要失败: {e}")
+        return False
 
 
 def run_copilot_evening():
@@ -842,8 +885,10 @@ def run_copilot_evening():
         from yoga_copilot_push import run_evening_review
         run_evening_review()
         _log("✅ Copilot 收盘复盘完成")
+        return True
     except Exception as e:
         _log(f"⚠️ Copilot 收盘复盘失败: {e}")
+        return False
 
 
 def run_prediction_verify():
@@ -853,8 +898,10 @@ def run_prediction_verify():
         from yoga_prediction_tracker import verify_predictions
         result = verify_predictions()
         _log(f"✅ 预测验证完成: {result}")
+        return True
     except Exception as e:
         _log(f"⚠️ 预测验证失败: {e}")
+        return False
 
 
 def _run_v21_status():
@@ -907,6 +954,7 @@ def _run_v21_status():
         print("⚡ 并行抓取: ❌ 未安装")
 
     print("=" * 50)
+    return True
 
 # ── V23: 量化进化模块 ────────────────────────────────
 
@@ -917,8 +965,10 @@ def run_auction_veto():
         from yoga_auction_veto import run_auction_veto as _veto
         _veto()
         _log("✅ 竞价否决完成")
+        return True
     except Exception as e:
         _log(f"⚠️ 竞价否决失败: {e}")
+        return False
 
 
 def run_signal_enrich():
@@ -1016,7 +1066,7 @@ if __name__ == '__main__':
     }
     if len(sys.argv) > 1 and sys.argv[1] in cmds:
         ok = cmds[sys.argv[1]]()
-        if ok is False:
+        if ok is not True:
             raise SystemExit(1)
     else:
         print("用法: python3 yoga_engine_intel.py [morning|evening|feed|news|doctor|data|narrative|emotion|linkage|cleanup|self-heal]")

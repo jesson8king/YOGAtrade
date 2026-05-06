@@ -103,6 +103,7 @@ class SchedulerStore:
                     self._ensure_column(conn, "task_runs", "worker_id", "TEXT")
                     self._ensure_column(conn, "task_runs", "claimed_at", "TEXT")
                     self._ensure_column(conn, "task_runs", "lease_expires_at", "TEXT")
+                    self._ensure_column(conn, "task_runs", "retry_after_at", "TEXT")
             finally:
                 fcntl.flock(lock_file, fcntl.LOCK_UN)
 
@@ -139,7 +140,7 @@ class SchedulerStore:
                 """
                 UPDATE task_runs
                 SET status='RUNNING', attempt=?, started_at=?, finished_at=NULL, exit_code=NULL, error=NULL,
-                    worker_id=NULL, claimed_at=NULL, lease_expires_at=NULL
+                    worker_id=NULL, claimed_at=NULL, lease_expires_at=NULL, retry_after_at=NULL
                 WHERE date=? AND task_key=?
                 """,
                 (attempt, started_at, date, task_key),
@@ -155,10 +156,31 @@ class SchedulerStore:
                 """
                 UPDATE task_runs
                 SET status=?, finished_at=?, exit_code=?, error=?,
-                    worker_id=NULL, lease_expires_at=NULL
+                    worker_id=NULL, lease_expires_at=NULL, retry_after_at=NULL
                 WHERE date=? AND task_key=?
                 """,
                 (status, finished_at, exit_code, error, date, task_key),
+            )
+
+    def mark_retry_pending(
+        self,
+        *,
+        date: str,
+        task_key: str,
+        finished_at: str,
+        retry_after_at: str,
+        exit_code: Optional[int] = None,
+        error: str = "",
+    ) -> None:
+        with self._session() as conn:
+            conn.execute(
+                """
+                UPDATE task_runs
+                SET status='RETRY_PENDING', finished_at=?, exit_code=?, error=?, retry_after_at=?,
+                    worker_id=NULL, lease_expires_at=NULL
+                WHERE date=? AND task_key=?
+                """,
+                (finished_at, exit_code, error, retry_after_at, date, task_key),
             )
 
     def mark_skipped(self, *, date: str, task_key: str, reason: str, finished_at: str) -> None:
@@ -166,7 +188,7 @@ class SchedulerStore:
             conn.execute(
                 """
                 UPDATE task_runs
-                SET status='SKIPPED', finished_at=?, error=?, worker_id=NULL, lease_expires_at=NULL
+                SET status='SKIPPED', finished_at=?, error=?, worker_id=NULL, lease_expires_at=NULL, retry_after_at=NULL
                 WHERE date=? AND task_key=?
                 """,
                 (finished_at, reason, date, task_key),
@@ -177,11 +199,21 @@ class SchedulerStore:
             conn.execute(
                 """
                 UPDATE task_runs
-                SET status='BLOCKED', finished_at=?, error=?, worker_id=NULL, lease_expires_at=NULL
+                SET status='BLOCKED', finished_at=?, error=?, worker_id=NULL, lease_expires_at=NULL, retry_after_at=NULL
                 WHERE date=? AND task_key=?
                 """,
                 (finished_at, reason, date, task_key),
             )
+
+    def get_status(self, date: str, task_key: str) -> Optional[str]:
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT status FROM task_runs WHERE date=? AND task_key=?",
+                (date, task_key),
+            ).fetchone()
+        if not row:
+            return None
+        return str(row["status"])
 
     @staticmethod
     def _lease_active(lease_expires_at: Optional[str]) -> bool:
@@ -258,7 +290,20 @@ class SchedulerStore:
                 "SELECT status FROM task_runs WHERE date=? AND task_key=?",
                 (date, task_key),
             ).fetchone()
-        return bool(row and row["status"] in {"SUCCESS", "SKIPPED"})
+        return bool(row and row["status"] in {"SUCCESS", "FAILED", "SKIPPED", "BLOCKED"})
+
+    def due_retries(self, date: str, now_str: str) -> list[dict[str, Any]]:
+        with self._session() as conn:
+            rows = conn.execute(
+                """
+                SELECT *
+                FROM task_runs
+                WHERE date=? AND status='RETRY_PENDING' AND retry_after_at IS NOT NULL AND retry_after_at<=?
+                ORDER BY retry_after_at ASC, schedule_time ASC
+                """,
+                (date, now_str),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def successful_methods(self, date: str) -> set[str]:
         with self._session() as conn:

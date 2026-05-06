@@ -21,12 +21,14 @@ import os
 import json
 import datetime
 import fcntl
+from contextlib import contextmanager
 from typing import Optional, Dict, List, Any
 
 BASE_PATH  = os.environ.get('YOGA_BASE_PATH', '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base')
 TRACK_PATH = os.path.join(BASE_PATH, 'track')
 INTEL_PATH = os.path.join(BASE_PATH, 'intel')
 STATE_FILE = os.path.join(TRACK_PATH, 'yoga_state.json')
+STATE_LOCK_FILE = os.path.join(TRACK_PATH, '.yoga_state.lock')
 
 os.makedirs(TRACK_PATH, exist_ok=True)
 
@@ -45,6 +47,19 @@ def _atomic_write(filepath: str, data: dict):
     with open(tmp, 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     os.replace(tmp, filepath)
+
+
+@contextmanager
+def _state_lock(shared: bool):
+    """统一状态锁。读用共享锁，读改写更新用排他锁。"""
+    os.makedirs(TRACK_PATH, exist_ok=True)
+    with open(STATE_LOCK_FILE, 'a', encoding='utf-8') as lock_file:
+        lock_mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        fcntl.flock(lock_file.fileno(), lock_mode)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 def _safe_read(filepath: str, default=None):
@@ -100,7 +115,7 @@ def _empty_state() -> dict:
 #  读接口
 # ============================================================
 
-def load() -> dict:
+def _load_unlocked() -> dict:
     """加载完整状态。支持 T-1 日 top10 跨日保留（Pipeline T日23:10写，Brain T+1日09:26读）"""
     state = _safe_read(STATE_FILE, None)
     if state and state.get('date') == _today():
@@ -134,6 +149,11 @@ def load() -> dict:
         recovered['_top10_from_prev_day'] = state.get('date', '')
         print(f"[yoga_state] 跨日保留 top10: {len(state['top10'])} 只 (from {state.get('date','')})")
     return recovered
+
+
+def load() -> dict:
+    with _state_lock(shared=True):
+        return _load_unlocked()
 
 
 def get_regime() -> dict:
@@ -173,7 +193,7 @@ def get_all_watch_codes() -> list:
 #  写接口
 # ============================================================
 
-def save(state: dict):
+def _save_unlocked(state: dict):
     """保存完整状态（原子写入）"""
     state['updated_at'] = _now()
     state['date'] = _today()
@@ -182,40 +202,53 @@ def save(state: dict):
     _sync_legacy(state)
 
 
+def save(state: dict):
+    with _state_lock(shared=False):
+        _save_unlocked(state)
+
+
+def _update_state(mutator):
+    """把 read-modify-write 整段包进同一把锁里，避免并发覆盖。"""
+    with _state_lock(shared=False):
+        state = _load_unlocked()
+        mutator(state)
+        _save_unlocked(state)
+
+
 def update_regime(regime: dict):
     """更新市场环境"""
-    state = load()
-    state['regime'].update(regime)
-    save(state)
+    def _mutate(state: dict):
+        state['regime'].update(regime)
+    _update_state(_mutate)
 
 
 def update_intel(intel: dict):
     """更新情报"""
-    state = load()
-    state['intel'].update(intel)
-    save(state)
+    def _mutate(state: dict):
+        state['intel'].update(intel)
+    _update_state(_mutate)
 
 
 def update_top10(top10: list):
     """更新 Top 10 候选"""
-    state = load()
-    state['top10'] = top10
-    save(state)
+    def _mutate(state: dict):
+        state['top10'] = top10
+    _update_state(_mutate)
 
 
 def update_positions(positions: list):
     """更新持仓"""
-    state = load()
-    state['positions'] = positions
-    save(state)
+    def _mutate(state: dict):
+        state['positions'] = positions
+    _update_state(_mutate)
 
 
 def update_top10_and_positions(top10: list, positions: list):
     """同时更新 Top 10 和持仓（pipeline 场景）"""
-    state = load()
-    state['top10'] = top10
-    state['positions'] = positions
-    save(state)
+    def _mutate(state: dict):
+        state['top10'] = top10
+        state['positions'] = positions
+    _update_state(_mutate)
 
 
 # ============================================================
@@ -308,18 +341,18 @@ def _recover_from_legacy() -> dict:
         pass
 
     # 恢复 top10 + positions (从 ai_focus.json)
+    # 2026-05-05 fix: datetime.now() 应为 datetime.datetime.now()，原写法在 except 内静默失败
     try:
         focus = _safe_read(os.path.join(TRACK_PATH, 'ai_focus.json'), {})
-        from datetime import timedelta as _td
-        _yesterday = (datetime.now() - _td(days=2)).strftime('%Y%m%d')
+        _yesterday = (datetime.datetime.now() - datetime.timedelta(days=2)).strftime('%Y%m%d')
         # V12.2修复: 允许T-1/T-2日数据恢复（Pipeline T日23:10写，intel T+1日08:20读）
         if focus and focus.get('date', '') >= _yesterday:
             if focus.get('top10'):
                 state['top10'] = focus['top10']
             if focus.get('positions'):
                 state['positions'] = focus['positions']
-    except Exception:
-        pass
+    except Exception as _e:
+        print(f"[yoga_state] WARN legacy ai_focus 恢复失败: {_e}")
 
     # 兜底: 从最新 pipeline_report 恢复 top10
     if not state['top10']:

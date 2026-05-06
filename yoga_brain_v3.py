@@ -3332,6 +3332,11 @@ def run_evening(force=False):
                 f"{idx}. {pick.get('name', '?')} {pick.get('action', 'WATCH')} "
                 f"conf={pick.get('confidence', '?')}"
             )
+        try:
+            from yoga_action_boundary import apply_action_boundary
+            decision_json = apply_action_boundary('brain-eve', decision_json, yoga_state.load())
+        except Exception as _boundary_e:
+            print(f"⚠️ [ActionBoundary] 晚场本地降级边界检查失败: {_boundary_e}")
         _persist_evening_decision(
             today_str,
             local_candidates,
@@ -3549,6 +3554,11 @@ def run_evening(force=False):
             if not decision_json or not isinstance(decision_json, dict):
                 print("⚠️ [晚场] AI 返回未能解析为有效 JSON 决策（可能是模型降级导致）")
                 print(f"   原始返回前200字: {str(result)[:200]}")
+            try:
+                from yoga_action_boundary import apply_action_boundary
+                decision_json = apply_action_boundary('brain-eve', decision_json, yoga_state.load())
+            except Exception as _boundary_e:
+                print(f"⚠️ [ActionBoundary] 晚场边界检查失败: {_boundary_e}")
 
             _persist_evening_decision(
                 today_str,
@@ -3574,6 +3584,11 @@ def run_evening(force=False):
             decision_json = _rule_based_fallback_decision(stock_data_list, env_info)
             decision_json.setdefault('summary', {})['offline_mode'] = True
             decision_json['summary']['source'] = 'ai-empty-rule-fallback'
+            try:
+                from yoga_action_boundary import apply_action_boundary
+                decision_json = apply_action_boundary('brain-eve', decision_json, yoga_state.load())
+            except Exception as _boundary_e:
+                print(f"⚠️ [ActionBoundary] 晚场离线边界检查失败: {_boundary_e}")
             summary_lines = [
                 "晚场AI离线降级",
                 f"候选数: {len(top_picks)}",
@@ -3811,6 +3826,11 @@ def run(force=False):
             'best_pick': None,
             'total_position': 0
         }
+    try:
+        from yoga_action_boundary import apply_action_boundary
+        decision = apply_action_boundary('brain', decision, yoga_state.load())
+    except Exception as _boundary_e:
+        print(f"⚠️ [ActionBoundary] 早场边界检查失败: {_boundary_e}")
     save_track_record(decision, env_info)
     # [V19.0 Hermes] 决策日志记录
     try:

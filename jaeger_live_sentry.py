@@ -1160,11 +1160,22 @@ def run_ai_reasoning(ts_code: str, target: dict, trigger: str,
             if vision_result and vision_result.get('vision_text'):
                 vt = vision_result['vision_text']
                 conf = vision_result.get('confidence', 0)
-                confirmed = '✅确认' if vision_result.get('confirm') else '❌否决'
-                vision_title = f"🔭【Vision {confirmed}】{target['name']} 置信{conf*100:.0f}%"
+                status = vision_result.get('status', 'skipped')
+                if status == 'confirmed':
+                    confirmed = '✅确认'
+                    status_line = f'{confirmed} · 置信度 {conf*100:.0f}%'
+                    vision_title = f"🔭【Vision {confirmed}】{target['name']} 置信{conf*100:.0f}%"
+                elif status == 'rejected':
+                    confirmed = '❌否决'
+                    status_line = f'{confirmed} · 置信度 {conf*100:.0f}%'
+                    vision_title = f"🔭【Vision {confirmed}】{target['name']} 置信{conf*100:.0f}%"
+                else:
+                    confirmed = '⏭️跳过'
+                    status_line = f'{confirmed} · 本次未执行正式确认'
+                    vision_title = f"🔭【Vision {confirmed}】{target['name']}"
                 vision_body = f"""**🔭 Vision 对抗性确认 — {target['name']}({ts_code})**
 
-{confirmed} · 置信度 {conf*100:.0f}%
+{status_line}
 
 📊 **触发事件**: {trigger[:80]}
 🧠 **AI判断**: 「{ai_judgment[:60]}」
@@ -1172,7 +1183,7 @@ def run_ai_reasoning(ts_code: str, target: dict, trigger: str,
 🔭 **Vision 分析**:
 「{vt[:300]}」"""
                 jaeger_core.push_wechat(vision_title, vision_body, module='Vision')
-                logger.info(f"🔭 {ts_code} Vision 异步推送: {confirmed} ({conf*100:.0f}%)")
+                logger.info(f"🔭 {ts_code} Vision 异步推送: {status} ({conf*100:.0f}%)")
         except Exception as _vis_err:
             logger.warning(f"Vision 异步确认失败(不影响主流程): {_vis_err}")
 

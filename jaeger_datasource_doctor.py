@@ -64,6 +64,7 @@ except ImportError:
                       data={'title': title, 'desp': body}, timeout=10)
 
 REPORT_PATH = os.path.join(LOG_DIR, f'datasource_report_{get_today_str()}.json')
+JSON_ONLY = False
 
 # ──────────────────────────────────────────────
 # 颜色输出（终端）
@@ -73,10 +74,14 @@ def _c(text, color):
              'cyan': '\033[96m', 'bold': '\033[1m', 'reset': '\033[0m'}
     return f"{codes.get(color,'')}{text}{codes['reset']}"
 
-def ok(msg):  print(f"  {_c('✅ OK', 'green')}  {msg}")
-def fail(msg):print(f"  {_c('❌ FAIL', 'red')}  {msg}")
-def warn(msg):print(f"  {_c('⚠️  WARN', 'yellow')} {msg}")
-def info(msg):print(f"  {_c('ℹ️  INFO', 'cyan')} {msg}")
+def _emit(msg):
+    if not JSON_ONLY:
+        print(msg)
+
+def ok(msg):  _emit(f"  {_c('✅ OK', 'green')}  {msg}")
+def fail(msg):_emit(f"  {_c('❌ FAIL', 'red')}  {msg}")
+def warn(msg):_emit(f"  {_c('⚠️  WARN', 'yellow')} {msg}")
+def info(msg):_emit(f"  {_c('ℹ️  INFO', 'cyan')} {msg}")
 
 # ──────────────────────────────────────────────
 # 通用 HTTP 工具
@@ -91,6 +96,62 @@ def _post(url, payload=None, timeout=8, headers=None):
 
 def relay(path):
     return RELAY_URL.rstrip('/') + path
+
+
+def _relay_process_snapshot():
+    """Inspect relay availability without mutating process state."""
+    try:
+        result = subprocess.run(
+            ['pgrep', '-f', 'relay_server.py'],
+            capture_output=True, text=True, timeout=5
+        )
+        server_pids = [pid for pid in result.stdout.strip().split() if pid]
+
+        tunnel = subprocess.run(
+            ['pgrep', '-f', r'/usr/bin/ssh -N .* -L 5088:127.0.0.1:5088'],
+            capture_output=True, text=True, timeout=5
+        )
+        tunnel_pids = [pid for pid in tunnel.stdout.strip().split() if pid]
+    except Exception as exc:
+        return {
+            'relay_server_running': False,
+            'relay_tunnel_running': False,
+            'relay_server_pids': [],
+            'relay_tunnel_pids': [],
+            'inspect_error': str(exc),
+        }
+
+    return {
+        'relay_server_running': bool(server_pids),
+        'relay_tunnel_running': bool(tunnel_pids),
+        'relay_server_pids': server_pids,
+        'relay_tunnel_pids': tunnel_pids,
+    }
+
+
+def _describe_connection_failure(target_kind, name):
+    if target_kind == 'relay':
+        snapshot = _relay_process_snapshot()
+        if snapshot.get('inspect_error'):
+            return f"relay 连通性检查失败（无法确认进程状态）: {snapshot['inspect_error']}"
+        if snapshot['relay_server_running'] or snapshot['relay_tunnel_running']:
+            return f"relay URL 不可达或监听异常: {RELAY_URL}"
+        return f"relay 本地未启动: relay_url={RELAY_URL}"
+    if target_kind == 'external':
+        return f"外网请求失败（连接建立失败）: {name}"
+    if target_kind == 'ai':
+        return f"AI 接口连接失败（网络/代理异常）: {name}"
+    return f"连接失败: {name}"
+
+
+def _describe_timeout_failure(target_kind, name, elapsed_ms):
+    if target_kind == 'relay':
+        return f"relay 请求超时（>{elapsed_ms}ms）: {name}"
+    if target_kind == 'external':
+        return f"外网请求超时（>{elapsed_ms}ms）: {name}"
+    if target_kind == 'ai':
+        return f"AI 接口请求超时（>{elapsed_ms}ms）: {name}"
+    return f"请求超时（>{elapsed_ms}ms）: {name}"
 
 # ══════════════════════════════════════════════
 # 检查项定义
@@ -111,7 +172,7 @@ class CheckResult:
 
 Results: list[CheckResult] = []
 
-def check(name, fn) -> CheckResult:
+def check(name, fn, target_kind='generic') -> CheckResult:
     """执行单项检查，捕获所有异常"""
     t0 = time.time()
     try:
@@ -119,9 +180,12 @@ def check(name, fn) -> CheckResult:
         ms = int((time.time() - t0) * 1000)
         r = CheckResult(name, status, detail, ms)
     except requests.exceptions.ConnectionError:
-        r = CheckResult(name, 'FAIL', '连接被拒绝（服务未运行？）')
+        r = CheckResult(name, 'FAIL', _describe_connection_failure(target_kind, name))
     except requests.exceptions.Timeout:
-        r = CheckResult(name, 'FAIL', f'超时（>{int((time.time()-t0)*1000)}ms）')
+        elapsed_ms = int((time.time() - t0) * 1000)
+        r = CheckResult(name, 'FAIL', _describe_timeout_failure(target_kind, name, elapsed_ms))
+    except requests.exceptions.RequestException as e:
+        r = CheckResult(name, 'FAIL', f'HTTP请求异常: {type(e).__name__}: {e}')
     except Exception as e:
         r = CheckResult(name, 'FAIL', f'{type(e).__name__}: {e}')
     Results.append(r)
@@ -133,7 +197,7 @@ def check(name, fn) -> CheckResult:
 # ══════════════════════════════════════════════
 
 def _section(title):
-    print(f"\n{_c('▶ ' + title, 'bold')}")
+    _emit(f"\n{_c('▶ ' + title, 'bold')}")
 
 def check_relay_all():
     _section("relay_server 端点检查")
@@ -145,7 +209,7 @@ def check_relay_all():
             d = r.json()
             return 'OK', f"status={d.get('status')} time={d.get('time','')[:19]}"
         return 'FAIL', f'HTTP {r.status_code}'
-    cr = check('relay /health', _health)
+    cr = check('relay /health', _health, target_kind='relay')
     _print_result(cr)
 
     # relay 挂了后面全跳过
@@ -171,7 +235,7 @@ def check_relay_all():
             cnt = len(d.get('data', []))
             return ('OK' if cnt > 0 else 'WARN'), f"返回 {cnt}/{len(codes)} 条"
         return 'FAIL', f'HTTP {r.status_code}'
-    _print_result(check('relay /api/snapshot/batch', _snapshot))
+    _print_result(check('relay /api/snapshot/batch', _snapshot, target_kind='relay'))
 
     # 3. 板块资金流向
     def _block_flow():
@@ -182,7 +246,7 @@ def check_relay_all():
             top = [str(x.get('行业') or x.get('plate_name', '?')) for x in rows[:3]]
             return 'OK', f"共{len(rows)}条 TOP3={top}"
         return 'FAIL', f'HTTP {r.status_code}'
-    _print_result(check('relay /api/akshare/block_flow', _block_flow))
+    _print_result(check('relay /api/akshare/block_flow', _block_flow, target_kind='relay'))
 
     # 4. 北向资金
     def _northbound():
@@ -192,7 +256,7 @@ def check_relay_all():
             rows = d.get('data', [])
             return 'OK', f"返回 {len(rows)} 条"
         return 'FAIL', f'HTTP {r.status_code}'
-    _print_result(check('relay /api/akshare/northbound', _northbound))
+    _print_result(check('relay /api/akshare/northbound', _northbound, target_kind='relay'))
 
     # 5. 龙虎榜
     def _dragon_tiger():
@@ -201,7 +265,7 @@ def check_relay_all():
             d = r.json()
             return 'OK', f"ok={d.get('ok')} count={d.get('count', len(d.get('data', [])))}"
         return 'FAIL', f'HTTP {r.status_code}'
-    _print_result(check('relay /api/akshare/dragon_tiger', _dragon_tiger))
+    _print_result(check('relay /api/akshare/dragon_tiger', _dragon_tiger, target_kind='relay'))
 
     # 6. 解禁日历
     def _unlock():
@@ -210,7 +274,7 @@ def check_relay_all():
             d = r.json()
             return 'OK', f"ok={d.get('ok')}"
         return 'FAIL', f'HTTP {r.status_code}'
-    _print_result(check('relay /api/akshare/unlock_schedule', _unlock))
+    _print_result(check('relay /api/akshare/unlock_schedule', _unlock, target_kind='relay'))
 
     # 7. 资金流向批量
     def _fundflow():
@@ -218,7 +282,7 @@ def check_relay_all():
         if r.status_code in (200, 204):
             return 'OK', f'HTTP {r.status_code}'
         return 'WARN', f'HTTP {r.status_code}（部分接口可能受市场时间影响）'
-    _print_result(check('relay /api/fundflow/batch', _fundflow))
+    _print_result(check('relay /api/fundflow/batch', _fundflow, target_kind='relay'))
 
     return True
 
@@ -238,7 +302,7 @@ def check_external():
             price_part = r.text.split('~')[3] if '~' in r.text else '?'
             return 'OK', f'上证指数={price_part}'
         return 'FAIL', f'HTTP {r.status_code} / 响应异常'
-    _print_result(check('腾讯行情 qt.gtimg.cn', _tencent))
+    _print_result(check('腾讯行情 qt.gtimg.cn', _tencent, target_kind='external'))
 
     # 财联社快讯（简单 HEAD 检测）
     def _cls():
@@ -247,7 +311,7 @@ def check_external():
             headers={'User-Agent': 'Mozilla/5.0'}, timeout=8
         )
         return ('OK' if r.status_code == 200 else 'WARN'), f'HTTP {r.status_code}'
-    _print_result(check('财联社 cls.cn 可达性', _cls))
+    _print_result(check('财联社 cls.cn 可达性', _cls, target_kind='external'))
 
     # AKShare 可用性（通过 relay 间接验证，已在上方测试）
     info("AKShare 可用性已通过 relay 端点间接验证")
@@ -279,7 +343,7 @@ def check_ai_keys():
         elif r.status_code == 429:
             return 'WARN', '触发限速（429），Key 本身有效'
         return 'WARN', f'HTTP {r.status_code}: {r.text[:60]}'
-    _print_result(check('Qwen (qwen-max)', _qwen))
+    _print_result(check('Qwen (qwen-max)', _qwen, target_kind='ai'))
 
     # DeepSeek
     def _deepseek():
@@ -300,7 +364,7 @@ def check_ai_keys():
         elif r.status_code == 429:
             return 'WARN', '触发限速（429），Key 有效'
         return 'WARN', f'HTTP {r.status_code}: {r.text[:60]}'
-    _print_result(check('DeepSeek (deepseek-chat)', _deepseek))
+    _print_result(check('DeepSeek (deepseek-chat)', _deepseek, target_kind='ai'))
 
     # SCT 推送 Key
     def _sct():
@@ -380,25 +444,14 @@ def check_process():
 
     def _relay_process():
         try:
-            # 方案A: 本地 relay_server.py
-            result = subprocess.run(
-                ['pgrep', '-f', 'relay_server.py'],
-                capture_output=True, text=True, timeout=5
-            )
-            server_pids = result.stdout.strip().split()
-            if server_pids:
-                return 'OK', f'relay_server.py PID={", ".join(server_pids)}'
-
-            # 方案B: SSH 隧道转发 5088（本机 relay_url 仍可用）
-            tunnel = subprocess.run(
-                ['pgrep', '-f', r'/usr/bin/ssh -N .* -L 5088:127.0.0.1:5088'],
-                capture_output=True, text=True, timeout=5
-            )
-            tunnel_pids = tunnel.stdout.strip().split()
-            if tunnel_pids:
-                return 'OK', f'relay-tunnel PID={", ".join(tunnel_pids)}'
-
-            return 'FAIL', 'relay_server.py / relay-tunnel 均未找到'
+            snapshot = _relay_process_snapshot()
+            if snapshot.get('inspect_error'):
+                return 'WARN', f"进程检查失败: {snapshot['inspect_error']}"
+            if snapshot['relay_server_running']:
+                return 'OK', f"relay_server.py PID={', '.join(snapshot['relay_server_pids'])}"
+            if snapshot['relay_tunnel_running']:
+                return 'OK', f"relay-tunnel PID={', '.join(snapshot['relay_tunnel_pids'])}"
+            return 'FAIL', f'relay 本地未启动（relay_url={RELAY_URL}）'
         except Exception as e:
             return 'WARN', f'进程检查失败: {e}'
     _print_result(check('relay 通道进程', _relay_process))
@@ -418,7 +471,7 @@ def check_process():
 # ══════════════════════════════════════════════
 
 def try_fix_relay():
-    print(f"\n{_c('🔧 尝试自动修复 relay_server...', 'yellow')}")
+    _emit(f"\n{_c('🔧 尝试自动修复 relay_server...', 'yellow')}")
     # 优先拉起 relay-tunnel（与当前 launchd 架构一致）；失败再回退本地 relay_server
     uid = os.getuid()
     try:
@@ -470,26 +523,26 @@ def print_summary():
     fail_n= sum(1 for r in Results if r.status == 'FAIL')
     warn_n= sum(1 for r in Results if r.status == 'WARN')
 
-    print(f"\n{'='*56}")
-    print(f"{_c('📋 诊断汇总', 'bold')}  共{total}项  "
+    _emit(f"\n{'='*56}")
+    _emit(f"{_c('📋 诊断汇总', 'bold')}  共{total}项  "
           f"{_c(f'✅{ok_n}', 'green')} "
           f"{_c(f'❌{fail_n}', 'red')} "
           f"{_c(f'⚠️{warn_n}', 'yellow')}")
-    print(f"{'='*56}")
+    _emit(f"{'='*56}")
 
     if fail_n:
-        print(f"\n{_c('需要立即处理的 FAIL 项：', 'red')}")
+        _emit(f"\n{_c('需要立即处理的 FAIL 项：', 'red')}")
         for r in Results:
             if r.status == 'FAIL':
-                print(f"  ❌ {r.name}: {r.detail}")
+                _emit(f"  ❌ {r.name}: {r.detail}")
 
     if warn_n:
-        print(f"\n{_c('需要关注的 WARN 项：', 'yellow')}")
+        _emit(f"\n{_c('需要关注的 WARN 项：', 'yellow')}")
         for r in Results:
             if r.status == 'WARN':
-                print(f"  ⚠️  {r.name}: {r.detail}")
+                _emit(f"  ⚠️  {r.name}: {r.detail}")
 
-    print()
+    _emit("")
     return fail_n, warn_n
 
 
@@ -533,7 +586,7 @@ def push_summary(report: dict):
         lines.append("✅ 所有数据源健康，无异常")
 
     push_wechat(title, '\n'.join(lines))
-    print(f"\n📤 摘要已推送企微")
+    _emit(f"\n📤 摘要已推送企微")
 
 
 # ══════════════════════════════════════════════
@@ -541,16 +594,18 @@ def push_summary(report: dict):
 # ══════════════════════════════════════════════
 
 def main():
+    global JSON_ONLY
     parser = argparse.ArgumentParser(description='YOGA 数据源健康医生')
     parser.add_argument('--push',  action='store_true', help='检查后推送摘要到企微')
     parser.add_argument('--fix',   action='store_true', help='检查到 relay 挂掉时自动重启')
     parser.add_argument('--json',  action='store_true', help='只输出 JSON 结果（不打印彩色）')
     parser.add_argument('--quick', action='store_true', help='快速模式：跳过 AI Key 验证（较慢）')
     args = parser.parse_args()
+    JSON_ONLY = bool(args.json)
 
-    print(f"\n{_c('🏥 YOGA 数据源健康医生 v1.0', 'bold')}")
-    print(f"时间：{datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-    print(f"BASE_PATH: {BASE_PATH}")
+    _emit(f"\n{_c('🏥 YOGA 数据源健康医生 v1.0', 'bold')}")
+    _emit(f"时间：{datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    _emit(f"BASE_PATH: {BASE_PATH}")
 
     # 五大检查模块
     check_process()
@@ -559,7 +614,7 @@ def main():
     if not relay_ok and args.fix:
         restarted = try_fix_relay()
         if restarted:
-            print("\n重启成功，重新检查 relay 端点...")
+            _emit("\n重启成功，重新检查 relay 端点...")
             # 清除旧的 relay 相关结果，重新检查
             global Results
             Results = [r for r in Results if 'relay' not in r.name.lower() and '端点' not in r.name]
@@ -575,7 +630,7 @@ def main():
     fail_n, warn_n = print_summary()
 
     report = save_report()
-    print(f"📄 详细报告已保存: {REPORT_PATH}")
+    _emit(f"📄 详细报告已保存: {REPORT_PATH}")
 
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))

@@ -133,7 +133,42 @@ class TestRuntimeScheduler(unittest.TestCase):
                 reason="dependency_not_satisfied:pipeline",
                 finished_at="2026-04-30 23:33:00",
             )
-            self.assertFalse(store.is_terminal("20260430", "20260430_blocked_test"))
+            self.assertTrue(store.is_terminal("20260430", "20260430_blocked_test"))
+
+    def test_scheduler_store_due_retry_flow(self):
+        from yoga_scheduler_store import SchedulerStore
+
+        with tempfile.TemporaryDirectory(prefix="yoga_retry_test_") as tmp:
+            store = SchedulerStore(Path(tmp) / "scheduler.db")
+            task_key = "20260430_retry_test"
+            store.record_scheduled(
+                date="20260430",
+                task_key=task_key,
+                task_id="retry_test",
+                task_name="retry",
+                engine="intel",
+                method="feed-sync",
+                schedule_time="22:30",
+                scheduled_at="2026-04-30 22:30:00",
+            )
+            attempt = store.mark_started(
+                date="20260430",
+                task_key=task_key,
+                started_at="2026-04-30 22:30:01",
+            )
+            self.assertEqual(attempt, 1)
+            store.mark_retry_pending(
+                date="20260430",
+                task_key=task_key,
+                finished_at="2026-04-30 22:30:02",
+                retry_after_at="2026-04-30 22:35:02",
+                exit_code=1,
+                error="attempt_1_failed",
+            )
+
+            self.assertEqual(store.get_status("20260430", task_key), "RETRY_PENDING")
+            self.assertEqual(len(store.due_retries("20260430", "2026-04-30 22:34:59")), 0)
+            self.assertEqual(len(store.due_retries("20260430", "2026-04-30 22:35:02")), 1)
 
     def test_task_specs_are_generated_from_current_schedule(self):
         import yoga_scheduler

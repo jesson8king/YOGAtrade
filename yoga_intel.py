@@ -149,6 +149,42 @@ def parse_json_from_ai(text: str) -> dict:
     return {}
 
 
+TACTIC_ACTIONS = {'HOLD', 'ADD', 'REDUCE', 'EXIT', 'BUY', 'WATCH', 'SKIP', 'REDUCE/EXIT'}
+TACTIC_PARSE_DEFAULTS = {
+    'ts_code': None,
+    'stock_name': None,
+    'is_position': False,
+    'action': None,
+    'confidence': None,
+    'wyckoff_phase': None,
+    'phase_summary': None,
+    'composite_man_intent': None,
+    'watching_trigger': None,
+    'watching_action': None,
+    'attack_trigger': None,
+    'attack_action': None,
+    'abort_trigger_space': None,
+    'abort_trigger_time': None,
+    'abort_action': None,
+    'entry_zone': None,
+    'stop_loss': None,
+    'target_1': None,
+    'target_2': None,
+    'support': None,
+    'resistance': None,
+    'vwap': None,
+    'ma20': None,
+    'position_limit_pct': None,
+    'atr_14': None,
+    'volume_signal': None,
+    'money_flow_signal': None,
+    'key_price_events': [],
+    'catalyst': None,
+    'battle_summary': None,
+    'notes': None,
+}
+
+
 def _normalize_ts_code(raw_code: str) -> str:
     """将股票代码标准化为 6 位数字 + 交易所后缀。"""
     raw = str(raw_code or '').strip().upper()
@@ -164,6 +200,105 @@ def _normalize_ts_code(raw_code: str) -> str:
     if code6.startswith(('8', '4', '9')):
         return code6 + '.BJ'
     return code6 + ('.SH' if code6.startswith(('5', '6')) else '.SZ')
+
+
+def _extract_stock_name_hint(content: str) -> str:
+    """从战术文件标题中提取股票名称提示。"""
+    title_match = re.search(r'【个股夜间作战报告】\s*([^\(\n]+)\s*\(\s*\d{6}', content[:240])
+    if title_match:
+        return title_match.group(1).strip()
+    inline_match = re.search(r'[：:]\s*(.{2,6})\s*\(?\s*\d{6}', content[:240])
+    if inline_match:
+        return inline_match.group(1).strip()
+    return ''
+
+
+def _build_tactic_focus_context(content: str) -> str:
+    """只保留战术解析真正需要的章节，避免把整份长文全文塞给模型。"""
+    first_line = next((line.strip() for line in content.splitlines() if line.strip()), '')
+    pieces = [first_line] if first_line else []
+    for section_no in ('2', '3', '4', '5', '6', '7', '8', '9'):
+        pattern = rf'(^##\s*{section_no}\.\s*[^\n]*\n[\s\S]*?)(?=^##\s*\d+\.|\Z)'
+        match = re.search(pattern, content, re.MULTILINE)
+        if match:
+            pieces.append(match.group(1).strip())
+    focused = '\n\n'.join(piece for piece in pieces if piece).strip()
+    focused = re.sub(r'\n{3,}', '\n\n', focused)
+    return focused[:4200] if focused else content[:4200]
+
+
+def _normalize_tactic_parse(base_parsed: dict, parsed: dict, fallback_code: str,
+                            fallback_name: str, pos_codes: list[str]) -> dict:
+    """Merge local baseline and AI补全结果, while keeping the stored tactic shape stable."""
+    merged = dict(TACTIC_PARSE_DEFAULTS)
+    for source in (base_parsed, parsed):
+        if not isinstance(source, dict):
+            continue
+        for key, value in source.items():
+            if key not in merged:
+                continue
+            if isinstance(value, str):
+                cleaned = value.replace('**', '').strip()
+                if cleaned:
+                    merged[key] = cleaned
+                continue
+            if isinstance(value, list):
+                if value:
+                    merged[key] = value
+                continue
+            if value is not None:
+                merged[key] = value
+
+    normalized_code = _normalize_ts_code(str(merged.get('ts_code') or fallback_code or ''))
+    merged['ts_code'] = normalized_code or None
+    merged['stock_name'] = merged.get('stock_name') or fallback_name or None
+    merged['is_position'] = bool(merged.get('is_position') or (normalized_code and normalized_code in pos_codes))
+
+    action = str(merged.get('action') or '').strip().upper()
+    if action not in TACTIC_ACTIONS:
+        action = 'HOLD' if merged['is_position'] else 'WATCH'
+    merged['action'] = action
+
+    events = merged.get('key_price_events')
+    if isinstance(events, str):
+        merged['key_price_events'] = [events]
+    elif not isinstance(events, list):
+        merged['key_price_events'] = []
+
+    for key in (
+        'stock_name', 'confidence', 'wyckoff_phase', 'phase_summary', 'composite_man_intent',
+        'watching_trigger', 'watching_action', 'attack_trigger', 'attack_action',
+        'abort_trigger_space', 'abort_trigger_time', 'abort_action', 'entry_zone',
+        'stop_loss', 'target_1', 'target_2', 'support', 'resistance', 'vwap', 'ma20',
+        'position_limit_pct', 'atr_14', 'volume_signal', 'money_flow_signal', 'catalyst',
+        'battle_summary', 'notes',
+    ):
+        value = merged.get(key)
+        if isinstance(value, str):
+            cleaned = value.replace('**', '').strip()
+            merged[key] = cleaned or None
+
+    return merged
+
+
+def _has_tactic_core_fields(parsed: dict) -> bool:
+    """Treat only phase plus actionable price fields as a successful first-pass parse."""
+    if not parsed:
+        return False
+    has_phase = bool(parsed.get('wyckoff_phase') or parsed.get('phase_summary'))
+    has_price = bool(parsed.get('stop_loss') or parsed.get('entry_zone') or parsed.get('support'))
+    has_summary = bool(parsed.get('battle_summary') or parsed.get('action'))
+    return has_phase and has_price and has_summary
+
+
+def _local_tactic_covers_core_fields(parsed: dict) -> bool:
+    """When local parsing already covers the decision chain, skip costly AI review."""
+    if not _has_tactic_core_fields(parsed):
+        return False
+    has_action = bool(parsed.get('action'))
+    has_triggers = bool(parsed.get('watching_trigger') or parsed.get('attack_trigger'))
+    has_risk_guard = bool(parsed.get('abort_trigger_space') or parsed.get('abort_trigger_time') or parsed.get('stop_loss'))
+    return has_action and has_triggers and has_risk_guard
 
 
 def _extract_labeled_value(block: str, label: str) -> str:
@@ -336,95 +471,116 @@ def _parse_single_tactic(fname: str, content: str,
     if not codes_in_file:
         codes_in_file = list(set(re.findall(r'(?<![\d])[036]\d{5}(?![\d])', content[:300])))
     code_hint = ', '.join(codes_in_file) if codes_in_file else '见文件内容'
+    code_fallback = codes_in_file[0] if codes_in_file else ''
+    stock_name_hint = _extract_stock_name_hint(content)
+    focused_content = _build_tactic_focus_context(content)
+    local_baseline = _build_tactic_local_baseline(fname, content, codes_in_file)
+    if _local_tactic_covers_core_fields(local_baseline):
+        print(f'  [战术AI] {fname} 本地规则覆盖核心字段，跳过AI复核')
+        return local_baseline
+    baseline_lines = [
+        f"- action(初判)：{local_baseline.get('action') or 'null'}",
+        f"- wyckoff_phase(初判)：{local_baseline.get('wyckoff_phase') or 'null'}",
+        f"- entry_zone：{local_baseline.get('entry_zone') or 'null'}",
+        f"- stop_loss：{local_baseline.get('stop_loss') or 'null'}",
+        f"- support/resistance：{local_baseline.get('support') or 'null'} / {local_baseline.get('resistance') or 'null'}",
+        f"- target_1/target_2：{local_baseline.get('target_1') or 'null'} / {local_baseline.get('target_2') or 'null'}",
+        f"- abort_trigger_time：{local_baseline.get('abort_trigger_time') or 'null'}",
+        f"- catalyst(初提取)：{local_baseline.get('catalyst') or 'null'}",
+    ]
+    baseline_text = '\n'.join(baseline_lines)
 
     prompt = f"""你是专业量化交易分析师，擅长威科夫结构分析。
-请对以下战术文件做完整深度解析，提取所有关键信息，严格按JSON格式输出。
+请基于本地规则已抽取的结果做复核与补全，只处理仍然需要主观判断的核心战术字段。
 
 【本文件涉及股票】: {code_hint}
+【股票名称提示】: {stock_name_hint or '见文件标题'}
 【持仓代码参考】: {pos_codes}
 【新标的参考】: {new_codes}
 
-===== 战术文件全文 =====
-{content}
-===== 文件结束 =====
+===== 战术相关片段 =====
+{focused_content}
+===== 片段结束 =====
 
-请提取以下全部字段，输出严格合法的JSON（缺失信息填null，不要省略任何字段）：
+【本地已抽取字段】
+{baseline_text}
+
+输出要求：
+- 本地已明确的价格位、仓位上限、ATR 如无明显冲突，不要重复改写
+- 只复核/补全高歧义字段，不要输出额外字段
+- 字段值尽量短，battle_summary 控制在 90 字以内，notes 控制在 50 字以内
+- 缺失信息填 null
+- 只输出严格合法 JSON，不要 markdown、解释或前缀
+
+请输出：
 {{
-  "ts_code": "股票代码如601727.SH或301526.SZ",
-  "stock_name": "股票名称",
-  "is_position": true或false（是否为当前持仓），
   "action": "HOLD/ADD/REDUCE/EXIT/BUY/WATCH/SKIP",
   "confidence": "置信度如85%或null",
-
   "wyckoff_phase": "威科夫相位如Phase C Spring / Phase D LPS / Back-up BU等，null如无",
   "phase_summary": "50字以内相位核心判断，null如无",
   "composite_man_intent": "主力意图核心判断，100字以内，null如无",
-
   "watching_trigger": "WATCHING阶段触发条件，null如无",
-  "watching_action": "WATCHING阶段执行动作，null如无",
   "attack_trigger": "ATTACK阶段触发条件，null如无",
-  "attack_action": "ATTACK阶段执行动作，null如无",
   "abort_trigger_space": "ABORT空间触发（止损破位条件），null如无",
   "abort_trigger_time": "ABORT时间触发（超时条件），null如无",
-  "abort_action": "ABORT执行动作，null如无",
-
-  "entry_zone": "入场区间如11.90-12.15，null如无",
-  "stop_loss": "止损价如11.55，null如无",
-  "target_1": "第一目标价，null如无",
-  "target_2": "中线目标价，null如无",
-  "support": "关键支撑位，null如无",
-  "resistance": "关键压力位，null如无",
-  "vwap": "VWAP参考价，null如无",
-  "ma20": "MA20参考价，null如无",
-  "position_limit_pct": "单票仓位上限如20%，null如无",
-  "atr_14": "ATR(14)日均真实波幅数值如1.63，从文中数据提取，null如无",
-
-  "volume_signal": "成交量信号描述，null如无",
-  "money_flow_signal": "资金流信号描述，null如无",
-  "key_price_events": ["关键价格事件1", "事件2"],
   "catalyst": "基本面/事件催化剂，null如无",
-
   "battle_summary": "150字以内战场精华总结，综合威科夫判断+操作建议",
   "notes": "其他重要补充备注，null如无"
-}}
-
-只输出JSON，不要任何markdown标记、解释或前缀文字。"""
+}}"""
 
     # ── 三级解析链：完整AI → 简化AI → 规则解析器 ──
-    result = call_ai(prompt, max_tokens=2500)
-    parsed = parse_json_from_ai(result or '')
-    if parsed and parsed.get('wyckoff_phase'):
+    ai_full_started_at = time.time()
+    result = call_ai(prompt, max_tokens=1000)
+    print(f'  [战术AI] {fname} 完整解析: {time.time() - ai_full_started_at:.2f}s')
+    parsed = _normalize_tactic_parse(
+        local_baseline,
+        parse_json_from_ai(result or ''),
+        code_fallback,
+        stock_name_hint,
+        pos_codes,
+    )
+    if _has_tactic_core_fields(parsed):
         return parsed
 
     # 第二级：简化 prompt 重试（减少 token 消耗，提高成功率）
     print(f'  [重试] {fname} 完整AI解析失败，尝试简化prompt...')
-    short_prompt = f"""从以下战术文件提取关键信息，输出JSON。
+    short_prompt = f"""基于以下战术文件和本地已抽取结果，只补全高歧义字段，输出JSON。
 
-{content[:3000]}
+{focused_content[:2600]}
 
-输出格式（缺失填null）：
-{{"ts_code":"{code_hint}","stock_name":"","is_position":false,"action":"WATCH",
-"wyckoff_phase":"","phase_summary":"","composite_man_intent":"",
-"watching_trigger":"","attack_trigger":"","abort_trigger_space":"",
-"entry_zone":"","stop_loss":"","target_1":"","target_2":"",
-"support":"","resistance":"","position_limit_pct":"","atr_14":"",
-"battle_summary":"","notes":""}}
+本地已抽取：
+{baseline_text}
+
+只输出以下字段，缺失填null，值尽量短：
+{{"action":"WATCH","confidence":"","wyckoff_phase":"","phase_summary":"",
+"composite_man_intent":"","watching_trigger":"","attack_trigger":"",
+"abort_trigger_space":"","abort_trigger_time":"","catalyst":"","battle_summary":"","notes":""}}
 只输出JSON。"""
-    result2 = call_ai(short_prompt, max_tokens=1200)
-    parsed2 = parse_json_from_ai(result2 or '')
-    if parsed2 and parsed2.get('stop_loss'):
+    ai_retry_started_at = time.time()
+    result2 = call_ai(short_prompt, max_tokens=500)
+    print(f'  [战术AI] {fname} 简化重试: {time.time() - ai_retry_started_at:.2f}s')
+    parsed2 = _normalize_tactic_parse(
+        local_baseline,
+        parse_json_from_ai(result2 or ''),
+        code_fallback,
+        stock_name_hint,
+        pos_codes,
+    )
+    if _has_tactic_core_fields(parsed2):
         print(f'  [重试] {fname} 简化AI解析成功')
         return parsed2
 
     # 第三级：结构化规则解析器（零API依赖）
     print(f'  [降级] {fname} AI全部失败，启动规则解析器V2')
+    fallback_started_at = time.time()
     parsed = _fallback_parse(fname, content, codes_in_file)
+    print(f'  [战术AI] {fname} 规则降级: {time.time() - fallback_started_at:.2f}s')
     return parsed
 
 
-def _fallback_parse(fname: str, content: str, codes: list[str]) -> dict:
+def _parse_tactic_by_rules(fname: str, content: str, codes: list[str],
+                           emit_debug: bool, notes_text: str | None) -> dict:
     """
-    AI失败时的结构化规则解析器 V2.0。
     按标准威科夫文档的五段结构逐段提取，覆盖全部关键字段。
     """
     def _extract_section(title_no: str) -> str:
@@ -644,7 +800,8 @@ def _fallback_parse(fname: str, content: str, codes: list[str]) -> dict:
     money_flow_signal = _extract_bullet_value(fact_block, '板块位阶事实')
     catalyst = _extract_bullet_value(fact_block, '财务事实')
 
-    print(f'  [Fallback V2] {fname} → 威科夫:{wyckoff_phase} 止损:{stop_loss} 入场:{entry_zone}')
+    if emit_debug:
+        print(f'  [Fallback V2] {fname} → 威科夫:{wyckoff_phase} 止损:{stop_loss} 入场:{entry_zone}')
 
     # ── 统一清理残留标记 ──
     def _clean(v):
@@ -686,9 +843,25 @@ def _fallback_parse(fname: str, content: str, codes: list[str]) -> dict:
         'key_price_events':     key_price_events,
         'catalyst':             catalyst,
         'battle_summary':       battle_summary,
-        'notes':                '[规则解析V2] AI解析失败，已通过结构化规则提取全部字段',
+        'notes':                notes_text,
     }
     return {k: _clean(v) if isinstance(v, str) else v for k, v in result.items()}
+
+
+def _build_tactic_local_baseline(fname: str, content: str, codes: list[str]) -> dict:
+    """本地规则先抽可确定字段，供 AI 复核和补全。"""
+    return _parse_tactic_by_rules(fname, content, codes, False, None)
+
+
+def _fallback_parse(fname: str, content: str, codes: list[str]) -> dict:
+    """AI失败时的结构化规则兜底。"""
+    return _parse_tactic_by_rules(
+        fname,
+        content,
+        codes,
+        True,
+        '[规则解析V2] AI解析失败，已通过结构化规则提取全部字段',
+    )
 
 
 def parse_tactics_with_ai(tactics: list[dict], pos_codes: list[str], new_codes: list[str]) -> dict:
@@ -705,13 +878,16 @@ def parse_tactics_with_ai(tactics: list[dict], pos_codes: list[str], new_codes: 
     new_stock_tactics = {}
     rich_analysis     = {}
     key_watch_points  = []
+    tactic_timings: list[tuple[str, float, str]] = []
 
     for t in tactics:
         fname   = t['filename']
         content = t['content']
         print(f'  [解析] {fname} ...')
 
+        file_started_at = time.time()
         parsed = _parse_single_tactic(fname, content, pos_codes, new_codes)
+        file_elapsed = time.time() - file_started_at
 
         ts_code = parsed.get('ts_code') or ''
         # 标准化代码格式（补后缀）
@@ -787,6 +963,13 @@ def parse_tactics_with_ai(tactics: list[dict], pos_codes: list[str], new_codes: 
 
         print(f'  [完成] {ts_code} → {action}'
               + (f' | 威科夫: {parsed.get("wyckoff_phase")}' if parsed.get('wyckoff_phase') else ''))
+        tactic_timings.append((fname, file_elapsed, f'{ts_code} -> {action}'))
+        print(f'  [战术耗时] {fname}: {file_elapsed:.2f}s | {ts_code} -> {action}')
+
+    if tactic_timings:
+        print('  [战术耗时Top]')
+        for _fname, _elapsed, _detail in sorted(tactic_timings, key=lambda item: item[1], reverse=True)[:3]:
+            print(f'    - {_fname}: {_elapsed:.2f}s | {_detail}')
 
     return {
         'position_tactics':  position_tactics,
@@ -1845,6 +2028,100 @@ def compile_summary(tactics_parsed: dict) -> str:
     return ' | '.join(lines) if lines else '情报编译完成'
 
 
+def _truncate_text(text: str, max_chars: int) -> str:
+    cleaned = ' '.join(str(text or '').split())
+    if len(cleaned) <= max_chars:
+        return cleaned
+    return cleaned[:max_chars].rstrip('，；。 ') + '...'
+
+
+def _compact_label(items: list[str], limit: int) -> str:
+    labels = [str(item).strip() for item in items if str(item).strip()]
+    if not labels:
+        return ''
+    return '、'.join(labels[:limit])
+
+
+def _format_tactic_summary(ts_code: str, tactic: dict, rich_analysis: dict) -> str:
+    analysis = rich_analysis.get(ts_code, {}) if isinstance(rich_analysis, dict) else {}
+    name = str(analysis.get('stock_name') or '').strip()
+    label = f'{name}({ts_code.split(".")[0]})' if name else ts_code.split('.')[0]
+    action = str(tactic.get('action') or analysis.get('action') or 'WATCH').strip()
+    stop_loss = str(tactic.get('stop_loss') or analysis.get('stop_loss') or '').strip()
+    battle_summary = str(tactic.get('battle_summary') or analysis.get('battle_summary') or '').strip()
+    if stop_loss:
+        return f'{label}{action}，止损{stop_loss}'
+    if battle_summary:
+        return f'{label}{action}，{_truncate_text(battle_summary, 24)}'
+    return f'{label}{action}'
+
+
+def _build_local_intel_summary(
+    market_regime: dict,
+    intelligence: dict,
+    tactics_parsed: dict,
+    merged_hot: list[str],
+    merged_weak: list[str],
+    highwin_stocks: list[dict],
+    best_strategy: str,
+) -> str:
+    bucket = str(market_regime.get('market_bucket') or '未知').strip()
+    risk_advice = str(market_regime.get('risk_advice') or '').strip()
+    summary_parts: list[str] = []
+
+    market_sentence = f'市场处于{bucket}'
+    if risk_advice:
+        market_sentence += f'，{_truncate_text(risk_advice, 30)}'
+    summary_parts.append(market_sentence + '。')
+
+    sector_parts: list[str] = []
+    hot_text = _compact_label(merged_hot, 3)
+    weak_text = _compact_label(merged_weak, 3)
+    if hot_text:
+        sector_parts.append(f'热点看{hot_text}')
+    if weak_text:
+        sector_parts.append(f'回避{weak_text}')
+    if sector_parts:
+        summary_parts.append('，'.join(sector_parts) + '。')
+
+    rich_analysis = tactics_parsed.get('rich_analysis', {})
+    pos_tactics = tactics_parsed.get('position_tactics', {})
+    if pos_tactics:
+        pos_lines = []
+        for ts_code, tactic in list(pos_tactics.items())[:2]:
+            pos_lines.append(_format_tactic_summary(ts_code, tactic, rich_analysis))
+        if pos_lines:
+            summary_parts.append('持仓上，' + '；'.join(pos_lines) + '。')
+
+    new_tactics = tactics_parsed.get('new_stock_tactics', {})
+    if new_tactics:
+        new_lines = []
+        for ts_code, tactic in list(new_tactics.items())[:2]:
+            new_lines.append(_format_tactic_summary(ts_code, tactic, rich_analysis))
+        if new_lines:
+            summary_parts.append('新标的上，' + '；'.join(new_lines) + '。')
+
+    opportunity_parts: list[str] = []
+    if best_strategy:
+        opportunity_parts.append(f'优先策略{best_strategy}')
+    if highwin_stocks:
+        opportunity_parts.append(f'高胜率候选{len(highwin_stocks)}只')
+    opportunities = intelligence.get('opportunities', [])
+    if opportunities:
+        opportunity_parts.append('机会关注' + _compact_label([str(item) for item in opportunities], 2))
+    if opportunity_parts:
+        summary_parts.append('，'.join(opportunity_parts) + '。')
+
+    risks = intelligence.get('risk_warnings', [])
+    if risks:
+        risk_text = _compact_label([str(item) for item in risks], 2)
+        if risk_text:
+            summary_parts.append('额外风险：' + risk_text + '。')
+
+    summary = ''.join(summary_parts).strip()
+    return _truncate_text(summary, 180) if summary else '市场中性，按既有风控执行。'
+
+
 def compile_brief() -> dict:
     """
     核心入口 V8.0：
@@ -1857,6 +2134,15 @@ def compile_brief() -> dict:
     7. 编译 brief_YYYYMMDD.json
     """
     date_str = datetime.datetime.now().strftime('%Y%m%d')
+    compile_started_at = time.time()
+    timings: list[tuple[str, float, str]] = []
+
+    def _record_timing(step_label: str, started_at: float, detail: str) -> None:
+        elapsed = time.time() - started_at
+        timings.append((step_label, elapsed, detail))
+        suffix = f' | {detail}' if detail else ''
+        print(f'  [耗时] {step_label}: {elapsed:.2f}s{suffix}')
+
     print(f'============================================================')
     print(f' YOGA Intel Center V8.0 — 编译 {date_str}')
     print(f'============================================================')
@@ -1873,7 +2159,9 @@ def compile_brief() -> dict:
 
     # ── Step 0: 分类文件
     print('\n[0/7] 分类投喂文件...')
+    step_started_at = time.time()
     classified = classify_feed_files()
+    _record_timing('分类投喂文件', step_started_at, f'tactics={len(classified["tactics"])} theme={len(classified["theme_report"])} highwin={len(classified["highwin"])} reports={len(classified["report"])}')
     print(f'  战术:{len(classified["tactics"])} 主题热度:{len(classified["theme_report"])} '
           f'高胜率:{len(classified["highwin"])} 研报:{len(classified["report"])}')
 
@@ -1884,7 +2172,9 @@ def compile_brief() -> dict:
     for t in tactics_raw:
         new_codes.extend(_extract_code_candidates_from_filename(t.get('filename', '')))
     new_codes = list(dict.fromkeys(new_codes))
+    step_started_at = time.time()
     tactics_parsed = parse_tactics_with_ai(tactics_raw, pos_codes, new_codes)
+    _record_timing('战术AI解析', step_started_at, f'files={len(tactics_raw)} new_codes={len(new_codes)}')
     print(f'  持仓战术: {len(tactics_parsed.get("position_tactics",{}))} 只')
     print(f'  新标的战术: {len(tactics_parsed.get("new_stock_tactics",{}))} 只')
 
@@ -1893,7 +2183,9 @@ def compile_brief() -> dict:
                       list(tactics_parsed.get('new_stock_tactics', {}).keys()))
     if _all_tac_codes:
         print(f'  [ATR] 拉取真实 ATR(14) for {_all_tac_codes}...')
+        step_started_at = time.time()
         _real_atrs = fetch_atr_batch(_all_tac_codes)
+        _record_timing('ATR批量拉取', step_started_at, f'codes={len(_all_tac_codes)} hits={len(_real_atrs)}')
         for _section in ('position_tactics', 'new_stock_tactics'):
             for _code, _tac in tactics_parsed.get(_section, {}).items():
                 if _code in _real_atrs:
@@ -1905,20 +2197,26 @@ def compile_brief() -> dict:
 
     # ── Step 2: 主题热度解析
     print('\n[2/7] 解析主题热度...')
+    step_started_at = time.time()
     market_regime = parse_theme_report(classified['theme_report'])
+    _record_timing('主题热度解析', step_started_at, f'files={len(classified["theme_report"])}')
     bucket = market_regime.get('market_bucket', '未知')
     ma5 = market_regime.get('above_ma5_ratio', 0)
     print(f'  市场状态: {bucket} | MA5以上占比: {ma5}%')
 
     # ── Step 3: 高胜率个股解析
     print('\n[3/7] 解析高胜率个股...')
+    step_started_at = time.time()
     highwin_stocks = parse_highwin_stocks(classified['highwin'])
+    _record_timing('高胜率解析', step_started_at, f'files={len(classified["highwin"])} stocks={len(highwin_stocks)}')
     print(f'  高胜率个股: {len(highwin_stocks)} 只')
 
     # ── Step 4: 通用研报摘要
     print('\n[4/7] 摘要通用研报...')
     reports      = classified['report']
+    step_started_at = time.time()
     intelligence = summarize_reports(reports)
+    _record_timing('研报摘要', step_started_at, f'reports={len(reports)}')
     print(f'  研报数量: {len(reports)} 份')
 
     # -- Step 4b: 从主题热度回填 intelligence（当无研报时）
@@ -1945,12 +2243,16 @@ def compile_brief() -> dict:
     # ── Step 5: 板块强弱（sector_strength.json，21:10已生成）
     # ── Step 5: 板块强弱（sector_strength.json，21:10已生成）
     print('\n[5/7] 加载板块强弱数据...')
+    step_started_at = time.time()
     sector_strength_data = _load_sector_strength()
+    _record_timing('板块强弱加载', step_started_at, f"strong={len(sector_strength_data.get('strong', []))} weak={len(sector_strength_data.get('weak', []))}")
 
     # ── Step 6: 基本面 + 护城河 + 战斗指标
     print('\n[6/7] 拉取基本面数据...')
     fund_codes   = list(set(pos_codes + new_codes))[:20]
+    step_started_at = time.time()
     fundamentals = fetch_fundamentals(fund_codes)
+    _record_timing('基本面拉取', step_started_at, f'codes={len(fund_codes)} hits={len(fundamentals)}')
     print(f'  基本面获取: {len(fundamentals)} 只')
 
     # 加载当日公告信号
@@ -1974,10 +2276,13 @@ def compile_brief() -> dict:
         print('  公告信号: swan_watch 未找到，跳过')
 
     print('  更新护城河配置...')
+    step_started_at = time.time()
     moat_config = update_moat_from_tactics(tactics_parsed, all_codes)
+    _record_timing('护城河配置更新', step_started_at, f'codes={len(all_codes)} moat={len(moat_config)}')
     print(f'  护城河: {len(moat_config)} 只（含动态止损/时间止损）')
 
     sniper_prompts = ''
+    step_started_at = time.time()
     try:
         from yoga_combat import CombatEngine
         relay_url    = 'http://49.235.122.74:5088'
@@ -1993,15 +2298,19 @@ def compile_brief() -> dict:
                 if code6:
                     combat.scan(code6, snap)
             sniper_prompts = combat.generate_all_sniper_prompts()
+        _record_timing('战斗指标生成', step_started_at, f'codes={len(all_codes)} prompts={len(sniper_prompts)}')
     except Exception as e:
         print(f'  [跳过] 战斗指标: {e}')
+        _record_timing('战斗指标生成', step_started_at, f'skipped={type(e).__name__}')
 
     # ── Step 7: 应用层 — 把精华接入系统
     print('\n[7/7] 应用精华到系统组件...')
+    step_started_at = time.time()
     auto_apply_market_regime(market_regime)
     auto_apply_sector_filter(market_regime)
     auto_apply_watchlist(highwin_stocks, min_confidence=0.50)
     auto_apply_catalyst_calendar(tactics_parsed)
+    _record_timing('应用层写入', step_started_at, 'market_regime/sector_filter/watchlist/catalyst')
 
     # ── 合并热点板块（sector_strength > 主题热度 > 研报）
     sector_hot  = [s['industry'] for s in sector_strength_data.get('strong', [])]
@@ -2016,47 +2325,34 @@ def compile_brief() -> dict:
     # ── 最优策略推荐（基于胜率数据）
     win_rates = market_regime.get('strategy_win_rates', {})
     best_strategy = max(win_rates, key=lambda k: win_rates[k].get('t3_winrate', 0)) if win_rates else ''
-
+    local_summary = _build_local_intel_summary(
+        market_regime,
+        intelligence,
+        tactics_parsed,
+        merged_hot,
+        merged_weak,
+        highwin_stocks,
+        best_strategy,
+    )
 
     # -- Step 4c: AI 自动生成情报摘要（终极方案）
     if not intelligence.get('summary'):
         print('  [AI摘要] 生成情报摘要...')
-        _sp = []
-        _bkt = market_regime.get('market_bucket', '未知')
-        _radv = market_regime.get('risk_advice', '')
-        _sp.append('市场分桶: ' + _bkt)
-        if _radv:
-            _sp.append('风控建议: ' + _radv)
-        if merged_hot:
-            _sp.append('热点板块: ' + ', '.join(merged_hot[:5]))
-        if merged_weak:
-            _sp.append('弱势板块: ' + ', '.join(merged_weak[:5]))
-        _irw = intelligence.get('risk_warnings', [])
-        if _irw:
-            _sp.append('风险提示: ' + '; '.join(str(r) for r in _irw[:5]))
-        _pcodes = list(tactics_parsed.get('position_tactics', {}).keys())
-        if _pcodes:
-            _sp.append('持仓: ' + ', '.join(_pcodes))
-        _hwn = len(highwin_stocks)
-        if _hwn:
-            _sp.append('高胜率候选: ' + str(_hwn) + '只')
+        step_started_at = time.time()
         _ai_prompt = (
-            '你是 A 股日内操盘教练。根据以下数据写一段 200 字以内的今日操盘摘要。'
-            '要求：开头用一句话概括市场环境，然后给出 2-3 条具体操作建议。文风简练，不加任何标记。\n\n'
-            + '\n'.join(_sp)
+            '你是 A 股日内操盘教练。请只润色下面这段本地摘要骨架，不要新增任何事实、推断或标的。'
+            '要求：保留原有数字、代码、动作和风险表述，压缩到 120-160 字，文风简练，不加标题和项目符号。\n\n'
+            '本地摘要骨架：\n' + local_summary
         )
-        _ai_result = call_ai(_ai_prompt, max_tokens=400)
+        _ai_result = call_ai(_ai_prompt, max_tokens=220)
         if _ai_result:
-            intelligence['summary'] = _ai_result.strip()
+            intelligence['summary'] = _truncate_text(_ai_result.strip(), 180)
             print('  [AI摘要] 生成完成 (' + str(len(intelligence['summary'])) + '字)')
+            _record_timing('AI摘要生成', step_started_at, f'chars={len(intelligence["summary"])}')
         else:
-            _fb = '市场' + _bkt
-            if _radv:
-                _fb += '。' + _radv
-            else:
-                _fb += '。'
-            intelligence['summary'] = _fb
-            print('  [AI摘要] AI失败，使用规则摘要')
+            intelligence['summary'] = local_summary
+            print('  [AI摘要] AI失败，使用本地骨架摘要')
+            _record_timing('AI摘要生成', step_started_at, 'fallback=rule_summary')
 
     # ── 组装 brief
     brief = {
@@ -2128,7 +2424,9 @@ def compile_brief() -> dict:
 
     # 原子写入 brief
     brief_file = os.path.join(INTEL_PATH, f'brief_{date_str}.json')
+    step_started_at = time.time()
     _atomic_write(brief_file, brief)
+    _record_timing('brief写盘', step_started_at, os.path.basename(brief_file))
 
     # 微信推送摘要
     pos_n = len(tactics_parsed.get('position_tactics', {}))
@@ -2136,6 +2434,11 @@ def compile_brief() -> dict:
     hw_n  = len(highwin_stocks)
     msg = (f'市场:{bucket} | 持仓战术:{pos_n}只 新标的:{new_n}只 '
            f'高胜率:{hw_n}只 | 最优策略:{best_strategy}')
+    _record_timing('compile_brief总耗时', compile_started_at, '')
+    print('   [耗时Top]')
+    for _label, _elapsed, _detail in sorted(timings, key=lambda item: item[1], reverse=True)[:5]:
+        _suffix = f' | {_detail}' if _detail else ''
+        print(f'     - {_label}: {_elapsed:.2f}s{_suffix}')
     print(f'\n✅ Brief V8.0 编译完成 → {brief_file}')
     print(f'   {msg}')
     # push_wechat('🧠 YOGA Intel V8.0 编译完成', msg)

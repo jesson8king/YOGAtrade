@@ -37,16 +37,43 @@ if os.path.exists('/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base'):
 
 sys.path.insert(0, BASE_PATH)
 
-# Gemini API 配置
-CONFIG_FILE = os.path.join(BASE_PATH, 'config.json')
+try:
+    from jaeger_core import get_config, load_config_dict
+except ImportError:
+    def get_config(key: str, default=None):
+        local_path = os.path.join(BASE_PATH, 'config.local.json')
+        config_path = os.path.join(BASE_PATH, 'config.json')
+        for path in (local_path, config_path):
+            if not os.path.exists(path):
+                continue
+            try:
+                with open(path, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+            except Exception:
+                continue
+            if key in data and data.get(key) is not None:
+                return data.get(key)
+        env_key = os.environ.get(f'YOGA_{key.upper()}')
+        if env_key is not None:
+            return env_key
+        return default
 
-
-def _load_config() -> dict:
-    """加载 config.json 中的 Gemini API 配置"""
-    if not os.path.exists(CONFIG_FILE):
-        return {}
-    with open(CONFIG_FILE, 'r') as f:
-        return json.load(f)
+    def load_config_dict() -> dict:
+        merged = {}
+        for path in (
+            os.path.join(BASE_PATH, 'config.json'),
+            os.path.join(BASE_PATH, 'config.local.json'),
+        ):
+            if not os.path.exists(path):
+                continue
+            try:
+                with open(path, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+            except Exception:
+                continue
+            if isinstance(data, dict):
+                merged.update(data)
+        return merged
 
 
 def _call_gemini_vision(image_path: str, prompt: str, model: str = None) -> str:
@@ -61,14 +88,17 @@ def _call_gemini_vision(image_path: str, prompt: str, model: str = None) -> str:
     Returns:
         AI 分析结果文本
     """
-    config = _load_config()
-    api_key = config.get('gemini_api_key', os.environ.get('GEMINI_API_KEY', ''))
+    api_key = (
+        get_config('gemini_api_key', '')
+        or get_config('gemini_key', '')
+        or os.environ.get('GEMINI_API_KEY', '')
+    )
     if not api_key:
-        logger.error("❌ 未找到 Gemini API Key (config.json/gemini_api_key)")
+        logger.error("❌ 未找到 Gemini API Key (config.local/config.json/env)")
         return "[Vision 不可用: 缺少 API Key]"
 
     if not model:
-        model = config.get('vision_model', 'gemini-2.5-flash')
+        model = get_config('vision_model', 'gemini-2.5-flash')
 
     # 读取图片并 base64 编码
     with open(image_path, 'rb') as f:
@@ -141,6 +171,7 @@ def vision_confirm(code: str, trigger: str, flow_report: str = '',
             'confirm': True/False,   # 是否确认触发
             'confidence': 0.85,       # 置信度
             'chart_path': '/path/to/chart.png',
+            'status': 'confirmed/rejected/skipped',
         }
     """
     from yoga_intraday_chart import generate_chart_for_code
@@ -150,6 +181,7 @@ def vision_confirm(code: str, trigger: str, flow_report: str = '',
         'confirm': False,
         'confidence': 0,
         'chart_path': '',
+        'status': 'skipped',
     }
 
     # 1. 生成 K 线图
@@ -157,6 +189,7 @@ def vision_confirm(code: str, trigger: str, flow_report: str = '',
     if not chart_path:
         logger.warning(f"{code}: K 线图生成失败，跳过 Vision")
         result['vision_text'] = '[K线数据不足，跳过Vision确认]'
+        result['status'] = 'skipped'
         return result
 
     result['chart_path'] = chart_path
@@ -211,12 +244,18 @@ def vision_confirm(code: str, trigger: str, flow_report: str = '',
     logger.info(f"🔭 {code}: Vision 响应 ({elapsed:.1f}s)")
 
     result['vision_text'] = vision_text
+    if vision_text.startswith('[Vision'):
+        result['status'] = 'skipped'
+        return result
 
     # 4. 解析结构化结果
     import re
     confirm_match = re.search(r'确认[：:]\s*(是|否|yes|no)', vision_text, re.IGNORECASE)
     if confirm_match:
         result['confirm'] = confirm_match.group(1) in ('是', 'yes', 'Yes')
+        result['status'] = 'confirmed' if result['confirm'] else 'rejected'
+    else:
+        result['status'] = 'skipped'
 
     conf_match = re.search(r'置信度[：:]\s*(\d+)', vision_text)
     if conf_match:
@@ -228,8 +267,10 @@ def vision_confirm(code: str, trigger: str, flow_report: str = '',
 if __name__ == '__main__':
     print("Vision 分析器已就绪。在 Sentry 触发异动时自动调用。")
     print(f"  图表目录: {os.path.join(BASE_PATH, 'track', 'charts')}")
-    print(f"  配置文件: {CONFIG_FILE}")
+    print(f"  配置来源: config.local.json > config.json > YOGA_* env > GEMINI_API_KEY")
 
-    config = _load_config()
-    has_key = bool(config.get('gemini_api_key'))
+    config = load_config_dict()
+    has_key = bool((config.get('gemini_api_key') or config.get('gemini_key') or '').strip())
+    vision_model = get_config('vision_model', 'gemini-2.5-flash')
     print(f"  API Key: {'✅ 已配置' if has_key else '❌ 未配置'}")
+    print(f"  Vision Model: {vision_model}")

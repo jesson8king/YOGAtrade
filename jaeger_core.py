@@ -171,8 +171,12 @@ _DEFAULT_CONFIG = {
     'retry_max_delay':   30.0,
     # 推送控制
     'push_retry_file':   os.path.join(TRACK_PATH, 'push_retry_queue.json'),
+    'push_summary_file': os.path.join(TRACK_PATH, 'push_summary_queue.json'),
     # 推送重试队列最大保留时长（秒）——防止网络恢复后补发过期告警造成误判
     'push_retry_max_age_sec': 6 * 3600,
+    # 投资者视角汇总推送：默认15分钟或累计3条时汇总一次
+    'push_summary_interval_sec': 15 * 60,
+    'push_summary_batch_size': 3,
 }
 
 
@@ -1343,6 +1347,177 @@ def _call_json_model(api_url: str, api_key: str, model: str, prompt: str,
 _push_queue_file = get_config('push_retry_file',
                               os.path.join(TRACK_PATH, 'push_retry_queue.json'))
 _push_lock = threading.Lock()
+_push_summary_file = get_config('push_summary_file',
+                                os.path.join(TRACK_PATH, 'push_summary_queue.json'))
+_summary_lock = threading.Lock()
+
+_INTERRUPT_PUSH_MODULES = {
+    'AI_Sentry',
+    'AuctionJudge',
+    'DualMode',
+    'DualMode-RT',
+    'LiveRisk',
+}
+
+_SUMMARY_PUSH_MODULES = {
+    'Brain',
+    'CopilotPush',
+    'Hunter',
+    'NarrativeTracker',
+    'NewsRadar',
+    'PREMARKET',
+    'Vision',
+}
+
+_LOG_ONLY_PUSH_MODULES = {
+    'MORNING_CHECK',
+    'Monitor',
+    'SignalTracker',
+}
+
+_SUMMARY_TITLE_KEYWORDS = (
+    'Vision',
+    '盘中摘要',
+    '消息雷达',
+    '盘前竞价情绪速递',
+    '龙头追踪',
+)
+
+_LOG_ONLY_TITLE_KEYWORDS = (
+    '监控 | 无标的',
+    '监控 | 行情不可用',
+    '巡检',
+    '自修复',
+    'Morning Check',
+)
+
+
+def _classify_investor_push_route(title: str, module: str, urgent: bool) -> str:
+    """按投资者视角为推送分层：interrupt / summary / log_only。"""
+    if urgent:
+        return 'interrupt'
+
+    module_name = (module or '').strip()
+
+    if module_name in _LOG_ONLY_PUSH_MODULES:
+        return 'log_only'
+    if module_name in _INTERRUPT_PUSH_MODULES:
+        return 'interrupt'
+    if module_name in _SUMMARY_PUSH_MODULES:
+        return 'summary'
+
+    for keyword in _LOG_ONLY_TITLE_KEYWORDS:
+        if keyword in title:
+            return 'log_only'
+
+    for keyword in _SUMMARY_TITLE_KEYWORDS:
+        if keyword in title:
+            return 'summary'
+
+    return 'interrupt'
+
+
+def _load_summary_queue_state() -> dict:
+    """读取汇总推送队列状态。"""
+    if not os.path.exists(_push_summary_file):
+        return {'date': datetime.datetime.now().strftime('%Y%m%d'), 'items': [], 'last_flush_ts': 0.0}
+
+    try:
+        with open(_push_summary_file, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return {'date': datetime.datetime.now().strftime('%Y%m%d'), 'items': [], 'last_flush_ts': 0.0}
+        items = data.get('items', [])
+        if not isinstance(items, list):
+            items = []
+        today = datetime.datetime.now().strftime('%Y%m%d')
+        if data.get('date') != today:
+            items = []
+        last_flush_ts = float(data.get('last_flush_ts', 0.0) or 0.0)
+        return {'date': today, 'items': items, 'last_flush_ts': last_flush_ts}
+    except Exception:
+        return {'date': datetime.datetime.now().strftime('%Y%m%d'), 'items': [], 'last_flush_ts': 0.0}
+
+
+def _save_summary_queue_state(state: dict):
+    """持久化汇总推送队列状态。"""
+    try:
+        state = dict(state)
+        state['date'] = datetime.datetime.now().strftime('%Y%m%d')
+        with open(_push_summary_file, 'w', encoding='utf-8') as f:
+            json.dump(state, f, ensure_ascii=False)
+    except Exception as e:
+        log(f"⚠️ 汇总推送队列写入失败: {e}", module='PushRouter')
+
+
+def _enqueue_summary_push(title: str, short: str, module: str):
+    """把低打扰消息加入汇总队列。"""
+    with _summary_lock:
+        state = _load_summary_queue_state()
+        items = state.get('items', [])
+        now_ts = time.time()
+        signature = f"{module}|{title}|{short}"
+        filtered = [item for item in items if item.get('sig') != signature]
+        filtered.append({
+            'title': title[:64],
+            'short': short[:120],
+            'module': module or 'YOGA',
+            'ts': now_ts,
+            'time': datetime.datetime.now().strftime('%H:%M'),
+            'sig': signature,
+        })
+        state['items'] = filtered[-50:]
+        _save_summary_queue_state(state)
+
+
+def _build_summary_digest(items: list) -> tuple[str, str, str]:
+    """构造汇总推送正文。"""
+    now_label = datetime.datetime.now().strftime('%H:%M')
+    title = f"🧾 YOGA盘中汇总 {len(items)}条 | {now_label}"
+    lines = [f"## 🧾 可汇总消息 {len(items)} 条\n"]
+    for item in items:
+        module = item.get('module', 'YOGA')
+        item_time = item.get('time', '--:--')
+        short = item.get('short', item.get('title', ''))[:90]
+        lines.append(f"- [{item_time}] [{module}] {short}")
+    body = '\n'.join(lines)
+    short = f"盘中汇总 {len(items)} 条： " + '；'.join(
+        item.get('short', item.get('title', ''))[:18] for item in items[:3]
+    )
+    return title, body, short[:100]
+
+
+def _flush_summary_queue(force: bool = False) -> bool:
+    """按阈值或时间窗口发送汇总消息。"""
+    key = get_config('sct_key')
+    if not key:
+        return False
+
+    with _summary_lock:
+        state = _load_summary_queue_state()
+        items = state.get('items', [])
+        if not items:
+            return False
+
+        now_ts = time.time()
+        interval_sec = int(get_config('push_summary_interval_sec', 15 * 60) or 15 * 60)
+        batch_size = int(get_config('push_summary_batch_size', 3) or 3)
+        oldest_ts = float(items[0].get('ts', now_ts) or now_ts)
+        oldest_age = max(0.0, now_ts - oldest_ts)
+
+        if not force and len(items) < batch_size and oldest_age < interval_sec:
+            return False
+
+        title, body, short = _build_summary_digest(items)
+        success = _do_push(key, title, body, short, module='PushRouter')
+        if not success:
+            return False
+
+        state['items'] = []
+        state['last_flush_ts'] = now_ts
+        _save_summary_queue_state(state)
+        log(f"🧾 汇总推送已发送: {len(items)} 条", module='PushRouter')
+        return True
 
 
 def push_wechat(title: str, content: str, module: str = '', retry: bool = True,
@@ -1374,8 +1549,21 @@ def push_wechat(title: str, content: str, module: str = '', retry: bool = True,
         plain = ' '.join(plain.split())   # 合并空白
         short = plain[:60] + ('…' if len(plain) > 60 else '')
 
+    route = _classify_investor_push_route(title, module, urgent=False)
+
+    if route == 'log_only':
+        log(f"🔕 投资者分级=仅日志 | {title}", module=module or 'PushRouter')
+        return True
+
+    if route == 'summary':
+        _enqueue_summary_push(title, short, module)
+        _flush_summary_queue(force=False)
+        log(f"🧾 投资者分级=汇总 | {title}", module=module or 'PushRouter')
+        return True
+
     # 先尝试发送待重试队列
     _flush_push_queue()
+    _flush_summary_queue(force=False)
 
     success = _do_push(key, title, content, short, module)
 
@@ -1412,6 +1600,9 @@ def urgent_push_wechat(title: str, content: str, module: str = '') -> bool:
     plain  = content.replace('#', '').replace('*', '').replace('`', '')
     plain  = ' '.join(plain.split())
     short  = plain[:80] + ('…' if len(plain) > 80 else '')
+
+    # 紧急消息始终直达，但在发送前顺手检查一次汇总队列是否到期。
+    _flush_summary_queue(force=False)
 
     for attempt in range(3):
         if _do_push(key, titled, content, short, module):
