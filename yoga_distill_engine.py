@@ -28,18 +28,18 @@ TRAIN_DIR = os.path.join(BASE_PATH, 'training_data')
 CORRECT_DIR = os.path.join(TRAIN_DIR, 'corrections')
 DISTILL_DIR = os.path.join(TRAIN_DIR, 'distill')
 
-# Antigravity Tools
-API_URL = 'http://127.0.0.1:8045/v1/chat/completions'
 try:
-    from jaeger_core import get_config
+    from jaeger_core import call_deepseek_v3, call_kimi, call_qwen, get_config
 except ImportError:
     def get_config(key, default=None): return default
-API_KEY = get_config('antigravity_key', os.environ.get('ANTIGRAVITY_KEY', 'yoga-opus-bridge'))
+    def call_qwen(prompt, timeout=None, module=''): return None
+    def call_deepseek_v3(prompt, timeout=None, module=''): return None
+    def call_kimi(prompt, timeout=None, module='', model='kimi-k2.5', max_tokens=4000): return None
 
-# 纠偏模型 (成本低)
-CORRECT_MODELS = ['claude-sonnet-4-6', 'claude-sonnet-4-5', 'gemini-3-pro']
+# 纠偏模型（统一接入当前仍可用的国内链路）
+CORRECT_MODELS = ['qwen-max', 'deepseek-v3', 'kimi']
 # 交叉验证模型组
-CROSS_MODELS = ['claude-sonnet-4-6', 'gemini-3-pro', 'gpt-4o']
+CROSS_MODELS = ['qwen-max', 'deepseek-v3', 'kimi']
 
 MODULE = 'DISTILL'
 
@@ -70,28 +70,21 @@ def _today():
 
 def _call_model(model, prompt, timeout=120):
     """调用单个模型"""
-    import urllib.request
+    direct_call_map = {
+        'qwen-max': lambda: call_qwen(prompt, timeout=timeout, module=MODULE),
+        'deepseek-v3': lambda: call_deepseek_v3(prompt, timeout=timeout, module=MODULE),
+        'kimi': lambda: call_kimi(prompt, timeout=timeout, module=MODULE, model='kimi-k2.5', max_tokens=4000),
+    }
     try:
-        data = json.dumps({
-            'model': model,
-            'max_tokens': 4096,
-            'messages': [{'role': 'user', 'content': prompt}]
-        }).encode()
-        req = urllib.request.Request(API_URL, data=data, method='POST')
-        req.add_header('Content-Type', 'application/json')
-        req.add_header('Authorization', f'Bearer {API_KEY}')
-        resp = urllib.request.urlopen(req, timeout=timeout)
-        result = json.loads(resp.read().decode())
-        msg = result['choices'][0].get('message', {})
-        content = msg.get('content') or ''
-        if not content and msg.get('reasoning_content'):
-            content = msg['reasoning_content']
-        if not content:
-            _log(f"  ⚠️ {model}: 空响应")
-            return None, model
-        actual = result.get('model', model)
-        _log(f"  ✅ {actual} ({len(content)}字)")
-        return content, actual
+        direct_call = direct_call_map.get(model)
+        if direct_call:
+            content = direct_call()
+            if not content:
+                _log(f"  ⚠️ {model}: 空响应")
+                return None, model
+            _log(f"  ✅ {model} ({len(content)}字)")
+            return content, model
+        raise ValueError(f'unsupported_model: {model}')
     except Exception as e:
         _log(f"  ❌ {model}: {str(e)[:60]}")
         return None, model
