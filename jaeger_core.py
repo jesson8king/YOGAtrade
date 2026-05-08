@@ -1536,6 +1536,11 @@ def normalize_code(code: str) -> str:
     return f"{num}.SZ"
 
 
+def to_ts_code(code: str) -> str:
+    """统一转成 ts_code 格式。"""
+    return normalize_code(code)
+
+
 def format_amount(wan_val) -> str:
     """格式化金额（万元单位）"""
     if wan_val is None:

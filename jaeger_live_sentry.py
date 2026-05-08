@@ -35,6 +35,7 @@ sys.path.insert(0, BASE_DIR)
 
 import jaeger_core
 from kaipanla_client import KaipanlaClient
+from yoga_data_contracts import attach_data_freshness, build_daily_freshness, build_empty_freshness
 
 # ─── 日志（stdout + 文件双写） ───
 LOG_FILE = os.path.join(BASE_DIR, 'logs', 'sentry.log')
@@ -101,6 +102,35 @@ def _init_tushare():
         return None
 
 
+def _read_tushare_quote(ts_mod, ts_code):
+    try:
+        df = ts_mod.realtime_quote(ts_code=ts_code)
+    except Exception as e:
+        logger.warning(f"Tushare realtime {ts_code} 失败: {e}")
+        return {}
+
+    if df is None or not hasattr(df, 'iloc') or len(df) == 0:
+        logger.warning(f"Tushare realtime {ts_code} 返回异常类型: {type(df).__name__}")
+        return {}
+
+    row = df.iloc[0]
+    try:
+        price = float(row.get('PRICE', 0))
+        if price <= 0:
+            return {}
+        return {
+            'price': price,
+            'pre_close': float(row.get('PRE_CLOSE', 0)),
+            'open': float(row.get('OPEN', 0)),
+            'high': float(row.get('HIGH', 0)),
+            'low': float(row.get('LOW', 0)),
+            'source': 'Tushare',
+        }
+    except Exception as e:
+        logger.warning(f"Tushare realtime {ts_code} 解析失败: {e}")
+        return {}
+
+
 def fetch_realtime_price(ts_code: str, kpl_client=None) -> dict:
     """
     获取实时股价（双保险）：
@@ -128,20 +158,9 @@ def fetch_realtime_price(ts_code: str, kpl_client=None) -> dict:
     if not result.get('price'):
         ts_mod = _init_tushare()
         if ts_mod:
-            try:
-                df = ts_mod.realtime_quote(ts_code=ts_code)
-                if df is not None and len(df) > 0:
-                    row = df.iloc[0]
-                    price = float(row.get('PRICE', 0))
-                    if price > 0:
-                        result['price'] = price
-                        result['pre_close'] = float(row.get('PRE_CLOSE', 0))
-                        result['open'] = float(row.get('OPEN', 0))
-                        result['high'] = float(row.get('HIGH', 0))
-                        result['low'] = float(row.get('LOW', 0))
-                        result['source'] = 'Tushare'
-            except Exception as e:
-                logger.warning(f"Tushare realtime {ts_code} 失败: {e}")
+            quote = _read_tushare_quote(ts_mod, ts_code)
+            if quote:
+                result.update(quote)
 
     # ─── 补全昨收和涨跌幅（如果 KPL 主路径拿到了价格但缺少昨收） ───
     if result.get('price') and not result.get('pre_close'):
@@ -157,12 +176,12 @@ def fetch_realtime_price(ts_code: str, kpl_client=None) -> dict:
             # 如果拿不到 pre_close，用 Tushare 补一次
             ts_mod = _init_tushare()
             if ts_mod and not result.get('pre_close'):
-                df = ts_mod.realtime_quote(ts_code=ts_code)
-                if df is not None and len(df) > 0:
-                    result['pre_close'] = float(df.iloc[0].get('PRE_CLOSE', 0))
-                    result['open'] = float(df.iloc[0].get('OPEN', 0))
-                    result['high'] = float(df.iloc[0].get('HIGH', 0))
-                    result['low'] = float(df.iloc[0].get('LOW', 0))
+                quote = _read_tushare_quote(ts_mod, ts_code)
+                if quote:
+                    result['pre_close'] = quote.get('pre_close', 0)
+                    result['open'] = quote.get('open', 0)
+                    result['high'] = quote.get('high', 0)
+                    result['low'] = quote.get('low', 0)
         except Exception:
             pass
 
@@ -631,12 +650,32 @@ def check_limit_up_pool(query_code: str, target_name: str, kpl_client, seal_trac
 def get_emotion_phase() -> dict:
     """读取当日情绪阶段 [V28: +相变预警增强]"""
     today_str = datetime.datetime.now().strftime('%Y%m%d')
-    ep_file = os.path.join(TRACK_DIR, f'emotion_phase_{today_str}.json')
+    now_value = datetime.datetime.now()
     result = {}
+    freshness = build_empty_freshness(now_value, [f'emotion_phase_{today_str}.json', 'empty_default'])
+    selected_date = ''
     try:
-        if os.path.exists(ep_file):
+        for offset in range(0, 4):
+            date_str = (now_value - datetime.timedelta(days=offset)).strftime('%Y%m%d')
+            ep_file = os.path.join(TRACK_DIR, f'emotion_phase_{date_str}.json')
+            if not os.path.exists(ep_file):
+                continue
             with open(ep_file, 'r', encoding='utf-8') as f:
-                result = json.load(f)
+                loaded = json.load(f)
+            if not isinstance(loaded, dict) or not loaded:
+                continue
+            result = loaded
+            selected_date = str(loaded.get('date', '') or date_str)
+            produced_at = str(loaded.get('generated_at', '') or f'{date_str[:4]}-{date_str[4:6]}-{date_str[6:8]} 00:00:00')
+            freshness = build_daily_freshness(
+                selected_date,
+                produced_at,
+                now_value,
+                [f'emotion_phase_{today_str}.json', f'emotion_phase_{date_str}.json'],
+            )
+            if offset > 0:
+                logger.warning(f"🌡️ emotion_phase fallback T-{offset}: emotion_phase_{date_str}.json")
+            break
     except Exception:
         pass
 
@@ -691,6 +730,9 @@ def get_emotion_phase() -> dict:
     except Exception as _pt_err:
         logger.debug(f"[V28] phase_transition 增强跳过: {_pt_err}")
 
+    result = attach_data_freshness(result, {'emotion_phase': freshness})
+    if result.get('stale_flags'):
+        logger.warning(f"🌡️ emotion_phase stale flags: {','.join(result['stale_flags'])}")
     return result
 
 

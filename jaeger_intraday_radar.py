@@ -130,8 +130,17 @@ def run_intraday_radar(date_str=None, test_mode=False):
         log_error(f"多源模块导入失败: {e}", module=MODULE)
         return {}
 
-    # 采集最新新闻（限量，减少延迟）
-    raw_news = fetch_all_sources(eastmoney_limit=20, sina_limit=20, wallstreet_limit=30)
+    try:
+        raw_news = fetch_all_sources(
+            eastmoney_limit=20,
+            sina_limit=20,
+            wallstreet_limit=30,
+            enable_fulltext=False,
+        )
+    except Exception as e:
+        log_error(f"多源新闻抓取失败: {e}", module=MODULE)
+        return {}
+
     # 只保留最近 2 小时的
     recent_news = filter_recent(raw_news, hours=2)
     log(f"  📰 采集: {len(raw_news)}条 → 2h内: {len(recent_news)}条", module=MODULE)

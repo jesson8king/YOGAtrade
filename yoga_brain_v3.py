@@ -20,6 +20,7 @@ import tushare as ts
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from yoga_quant_models import sector_lifecycle_judge
+from yoga_data_contracts import attach_data_freshness, build_daily_freshness, build_empty_freshness
 
 # [V32] LUPM 接入
 try:
@@ -33,6 +34,12 @@ try:
     STATE_OK = True
 except ImportError:
     STATE_OK = False
+
+try:
+    from jaeger_core import to_ts_code
+except ImportError:
+    def to_ts_code(code: str) -> str:
+        return code
 
 
 # === V13.5 Alpha 因子异常标注 ===
@@ -419,9 +426,21 @@ def safe_fetch(func, desc, **kwargs):
                 return pd.DataFrame()
 
 
+def _produced_at_from_file(file_path: str, trade_date: str) -> str:
+    try:
+        return datetime.fromtimestamp(os.path.getmtime(file_path)).strftime('%Y-%m-%d %H:%M:%S')
+    except OSError:
+        try:
+            return datetime.strptime(trade_date, '%Y%m%d').strftime('%Y-%m-%d 00:00:00')
+        except ValueError:
+            return ''
+
+
 def read_env_data():
     env_file = os.path.join(OUTPUT_PATH, 'env_today.txt')
     env_info = {}
+    freshness_map = {}
+    now_value = datetime.now()
     if os.path.exists(env_file):
         try:
             with open(env_file, 'r') as f:
@@ -431,7 +450,8 @@ def read_env_data():
                         env_info[key] = val
             # 日期校验：超过2天的旧数据降级为中性
             _env_date = env_info.get('trade_date', '')
-            _today_str = datetime.now().strftime('%Y%m%d')
+            _today_str = now_value.strftime('%Y%m%d')
+            _env_fallback_chain = ['env_today.txt']
             if _env_date and _env_date != _today_str:
                 try:
                     _gap = (datetime.strptime(_today_str,'%Y%m%d') - datetime.strptime(_env_date,'%Y%m%d')).days
@@ -439,13 +459,23 @@ def read_env_data():
                         print(f"⚠️ env_today.txt 已过期{_gap}天({_env_date})，降级为中性")
                         env_info['env_score'] = '50'
                         env_info['env_desc'] = f'⚠️数据过期({_env_date}),中性默认'
+                        _env_fallback_chain = ['env_today.txt', 'neutral_default']
                     else:
                         print(f"📅 env_today.txt 为{_gap}日前数据({_env_date})，跨日正常")
                 except ValueError:
                     pass
+            _env_trade_date = str(_env_date or _today_str)
+            freshness_map['env_today'] = build_daily_freshness(
+                _env_trade_date,
+                _produced_at_from_file(env_file, _env_trade_date),
+                now_value,
+                _env_fallback_chain,
+            )
             print(f"🌡️ 环境: {env_info.get('env_desc', '未知')}")
         except:
             pass
+    else:
+        freshness_map['env_today'] = build_empty_freshness(now_value, ['env_today.txt', 'neutral_default'])
 
     # -- intraday index tracking data injection --
     try:
@@ -486,6 +516,7 @@ def read_env_data():
         _base_dir = os.path.dirname(OUTPUT_PATH) or "/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base"
         _track_dir = os.path.join(_base_dir, "track")
         _mr_path = os.path.join(_track_dir, "market_regime.json")
+        _emotion_freshness = build_empty_freshness(now_value, ['market_regime.json', 'emotion_phase_cache', 'unknown_default'])
         _ep = "未知"
         _adr = True
         _luc = 0
@@ -497,6 +528,14 @@ def read_env_data():
             _adr = _mr.get("allow_dragon", True)
             _luc = _mr.get("limit_up_count", 0)
             _mxs = _mr.get("max_streak", 0)
+            _mr_trade_date = str(_mr.get("date", "") or now_value.strftime('%Y%m%d'))
+            _mr_produced_at = str(_mr.get("generated_at", "") or _produced_at_from_file(_mr_path, _mr_trade_date))
+            _emotion_freshness = build_daily_freshness(
+                _mr_trade_date,
+                _mr_produced_at,
+                now_value,
+                ['market_regime.json'],
+            )
         # [V20.2] T-1 fallback: emotion任务18:20才跑，早盘从独立文件兜底
         if _ep == "未知":
             from datetime import timedelta as _td
@@ -512,6 +551,13 @@ def read_env_data():
                     _luc = _ed.get("stats", {}).get("limit_up_count", 0)
                     _mxs = _ed.get("stats", {}).get("max_streak", 0)
                     if _ep != "未知":
+                        _emotion_trade_date = str(_ed.get("date", "") or _ds)
+                        _emotion_freshness = build_daily_freshness(
+                            _emotion_trade_date,
+                            str(_ed.get("generated_at", "") or _produced_at_from_file(_ef, _emotion_trade_date)),
+                            now_value,
+                            ['market_regime.json', f'emotion_phase_{_ds}.json'],
+                        )
                         _fb = f"(T-{_off}回退)" if _off > 0 else ""
                         print(f"  🌡️ 情绪fallback{_fb}: 从 emotion_phase_{_ds}.json 加载")
                         break
@@ -519,6 +565,7 @@ def read_env_data():
         env_info["allow_dragon"]   = str(_adr)
         env_info["limit_up_count"] = str(_luc)
         env_info["max_streak"]     = str(_mxs)
+        freshness_map['emotion_phase'] = _emotion_freshness
         # 追加到 env_desc，让AI看到
         _dragon_warn = "" if _adr else "，allow_dragon=False(禁止推荐连板)"
         env_info["env_desc"] = env_info.get("env_desc", "") + f" | 情绪:{_ep}{_dragon_warn}"
@@ -577,6 +624,17 @@ def read_env_data():
     except Exception as _e3:
         print(f"  ⚠️ 黑天鹅/财报注入异常: {_e3}")
     # ──────────────────────────────────────────────────────
+
+    if 'env_today' not in freshness_map:
+        freshness_map['env_today'] = build_empty_freshness(now_value, ['env_today.txt', 'read_error'])
+    if 'emotion_phase' not in freshness_map:
+        freshness_map['emotion_phase'] = build_empty_freshness(now_value, ['market_regime.json', 'emotion_phase_cache', 'read_error'])
+
+    env_info = attach_data_freshness(env_info, freshness_map)
+    if env_info.get('stale_flags'):
+        stale_text = ', '.join(env_info['stale_flags'])
+        env_info["env_desc"] = env_info.get("env_desc", "") + f" | stale:{stale_text}"
+        print(f"  ⚠️ 数据新鲜度: {stale_text}")
 
     return env_info
 
@@ -1359,8 +1417,7 @@ def _build_local_evening_candidates():
         ts_code = str(item.get('ts_code') or item.get('code') or '').strip()
         if not ts_code:
             return
-        if '.' not in ts_code:
-            ts_code = ts_code + ('.SH' if ts_code.startswith(('6', '5')) else '.SZ')
+        ts_code = to_ts_code(ts_code)
         if ts_code in seen:
             return
         seen.add(ts_code)
@@ -1406,8 +1463,8 @@ def _build_offline_stock_data_list(top_picks):
     stock_data_list = []
     for pick in top_picks:
         ts_code = pick.get('ts_code') or pick.get('code', '')
-        if ts_code and '.' not in ts_code:
-            ts_code = ts_code + ('.SH' if ts_code.startswith(('6', '5')) else '.SZ')
+        if ts_code:
+            ts_code = to_ts_code(ts_code)
         name = pick.get('name', ts_code)
         extras = {
             'composite_score': round(float(pick.get('inst_score', 0) or 0), 1),
@@ -3083,6 +3140,8 @@ def save_track_record(decision, env_info):
         'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
         'env_score': env_info.get('env_score', '?'),
         'env_desc': env_info.get('env_desc', '?'),
+        'data_freshness': env_info.get('data_freshness', {}),
+        'stale_flags': env_info.get('stale_flags', []),
         'decision': decision,
         'result': None  # 收盘后由回测模块填入
     }
@@ -3367,9 +3426,8 @@ def run_evening(force=False):
     for i, pick in enumerate(top_picks):
         ts_code = pick.get('code', '')
         # 补全 ts_code 格式
-        if ts_code and '.' not in ts_code:
-            suffix = '.SH' if ts_code.startswith(('6', '5')) else '.SZ'
-            ts_code = ts_code + suffix
+        if ts_code:
+            ts_code = to_ts_code(ts_code)
 
         name = pick.get('name', ts_code)
         print(f"📥 [{i+1}/{len(top_picks)}] {name} ({ts_code}) "

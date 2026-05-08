@@ -25,8 +25,9 @@ import json
 import datetime
 import argparse
 from functools import lru_cache
-from typing import List, Dict, Tuple
+from typing import Any, Dict, List, Tuple
 from yoga_quant_models import sector_lifecycle_judge
+from yoga_data_contracts import attach_data_freshness, build_daily_freshness, build_empty_freshness
 
 # 路径
 BASE_PATH  = os.environ.get('YOGA_BASE_PATH', '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base')
@@ -57,6 +58,7 @@ except ImportError:
 # 尝试导入 jaeger_core 工具
 try:
     from jaeger_core import safe_json_load, safe_json_save, push_wechat, log
+    from jaeger_core import to_ts_code
     HAS_CORE = True
 except ImportError:
     HAS_CORE = False
@@ -84,6 +86,55 @@ except ImportError:
 
 def _today() -> str:
     return datetime.datetime.now().strftime('%Y%m%d')
+
+
+def _produced_at_from_trade_date(trade_date: str) -> str:
+    try:
+        return datetime.datetime.strptime(trade_date, '%Y%m%d').strftime('%Y-%m-%d 00:00:00')
+    except ValueError:
+        return ''
+
+
+def _build_market_regime_freshness(now_value: datetime.datetime) -> Dict[str, Any]:
+    regime_path = os.path.join(TRACK_PATH, 'market_regime.json')
+    regime_data = safe_json_load(regime_path, {})
+    if not isinstance(regime_data, dict) or not regime_data:
+        return build_empty_freshness(now_value, ['market_regime.json', 'empty_default'])
+
+    trade_date = str(regime_data.get('date', '') or _today())
+    produced_at = str(regime_data.get('generated_at', '') or _produced_at_from_trade_date(trade_date))
+    return build_daily_freshness(trade_date, produced_at, now_value, ['market_regime.json'])
+
+
+def _build_candidate_pool_freshness(candidates: List[Dict], now_value: datetime.datetime) -> Dict[str, Any]:
+    scan_dates = sorted({
+        str(candidate.get('scan_date', '') or '')
+        for candidate in candidates
+        if str(candidate.get('scan_date', '') or '')
+    })
+    if scan_dates:
+        oldest_scan_date = scan_dates[0]
+        freshness = build_daily_freshness(
+            oldest_scan_date,
+            _produced_at_from_trade_date(oldest_scan_date),
+            now_value,
+            [f'scan_date:{scan_date}' for scan_date in scan_dates],
+        )
+        freshness['scan_dates'] = scan_dates
+        return freshness
+
+    if candidates:
+        return build_daily_freshness(
+            _today(),
+            now_value.strftime('%Y-%m-%d %H:%M:%S'),
+            now_value,
+            ['live_candidates_without_scan_date'],
+        )
+
+    return build_empty_freshness(
+        now_value,
+        ['hunter_candidates', 'trend_rider', 'dragon_return', 'global_linkage'],
+    )
 
 
 def _normalize_code(raw: str) -> str:
@@ -934,7 +985,7 @@ def _load_fund_holding_cache() -> dict:
                     for _, row in pf.iterrows():
                         stk = str(row.get('symbol', ''))
                         if len(stk) == 6:
-                            stk_code = stk + ('.SH' if stk.startswith('6') else '.SZ')
+                            stk_code = to_ts_code(stk)
                             holdings[stk_code] = holdings.get(stk_code, 0) + 1
                 checked += 1
             except:
@@ -1482,8 +1533,7 @@ def apply_sentiment_penalty(stocks: List[Dict]) -> List[Dict]:
     for s in stocks:
         code = s.get('code', '')
         # sentiment 用 ts_code 作为 key
-        suffix = '.SH' if code.startswith('6') else '.SZ'
-        ts_code = code + suffix
+        ts_code = to_ts_code(code)
 
         sent = results.get(ts_code, {})
         score = float(sent.get('score', 0) or 0)
@@ -1928,7 +1978,14 @@ def generate_report(sources: Dict[str, List[Dict]],
         'top_picks': top_picks,
     }
 
-    return report
+    now_value = datetime.datetime.now()
+    return attach_data_freshness(
+        report,
+        {
+            'market_regime': _build_market_regime_freshness(now_value),
+            'candidate_pool': _build_candidate_pool_freshness(unique, now_value),
+        },
+    )
 
 
 def format_wechat_msg(report: Dict) -> Tuple[str, str]:
@@ -2011,7 +2068,7 @@ def _run_pipeline_inner(min_score: float = 0,
     if HAS_STATE:
         _top10_state = [
             {
-                "ts_code": (_normalize_code(t.get("code","")) + (".SH" if _normalize_code(t.get("code","")).startswith(("6","5")) else ".SZ")),  # V12.9
+                "ts_code": to_ts_code(t.get("code", "")),  # V12.9
                 "name": t.get("name", ""),
                 "rank": i + 1,
                 "inst_score": round(float(t.get("inst_score", 0)), 1),
