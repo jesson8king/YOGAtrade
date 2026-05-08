@@ -49,10 +49,11 @@ if not logger.handlers:
 #  常量
 # ════════════════════════════════════════════════════════════
 
-PKT_TYPE_LOGIN     = 0x30
-PKT_TYPE_EMOTION   = 0x40
-PKT_TYPE_HEARTBEAT = 0x41
-PKT_TYPE_BLOCK     = 0x50
+PKT_TYPE_LOGIN         = 0x30
+PKT_TYPE_EMOTION       = 0x40
+PKT_TYPE_HEARTBEAT     = 0x10
+PKT_TYPE_HEARTBEAT_ACK = 0x11
+PKT_TYPE_BLOCK         = 0x50
 
 # 包头长度
 HEADER_SIZE = 3   # 1 byte type + 2 bytes length(LE)
@@ -190,7 +191,9 @@ def pack_packet(pkt_type: int, body: bytes) -> bytes:
         raise ValueError(f"pkt_type out of range: {pkt_type}")
     if len(body) > MAX_PACKET_BODY:
         raise ValueError(f"body too large: {len(body)} > {MAX_PACKET_BODY}")
-    header = struct.pack("<BH", pkt_type, len(body))
+    # KPL socket packets use big-endian length. The temp_kpl reference scripts
+    # decode the 2-byte body length with struct.unpack(">H", ...).
+    header = struct.pack(">BH", pkt_type, len(body))
     return header + body
 
 
@@ -202,7 +205,7 @@ def try_unpack_one(buf: bytearray) -> Optional[Tuple[int, bytes]]:
     """
     if len(buf) < HEADER_SIZE:
         return None
-    pkt_type, body_len = struct.unpack_from("<BH", buf, 0)
+    pkt_type, body_len = struct.unpack_from(">BH", buf, 0)
     if body_len > MAX_PACKET_BODY:
         # 头部异常,可能是粘包/错位,丢弃 1 字节继续尝试
         logger.warning(f"abnormal body_len={body_len}, drop 1 byte to resync")
@@ -219,13 +222,21 @@ def try_unpack_one(buf: bytearray) -> Optional[Tuple[int, bytes]]:
 #  预制包构造(登录 / 心跳 / 订阅情绪 / 订阅板块)
 # ════════════════════════════════════════════════════════════
 
-def build_login_packet(user_id: str, token: str, device_id: str) -> bytes:
+def build_login_packet(user_id: str, token: str, device_id: str, version: str) -> bytes:
     """
     构造登录请求(0x30)
-    简化版:把 user_id / token / device_id 作为 length-delim 字段塞进去
-    实际 KPL 协议字段编号需对照抓包,这里给出常见的 1/2/3 编号
+    这里按 temp_kpl 中已验证可用的登录包结构来组织字段:
+      - 固定前缀: 00 49 02 59 10 00 00
+      - field 1: device_id
+      - field 2: constant 1
+      - field 3: version
+      - field 4: constant 4
+      - field 5: token
+      - field 6: user_id
+      - field 7: fallback token (协议该字段语义未完全反推,优先建议外部提供原始登录包)
+      - field 8: constant 1
     """
-    body = bytearray()
+    body = bytearray(bytes.fromhex("00 49 02 59 10 00 00"))
 
     def _put_string(field_num: int, val: str):
         tag = (field_num << 3) | WIRE_LENGTH_DELIM
@@ -234,9 +245,19 @@ def build_login_packet(user_id: str, token: str, device_id: str) -> bytes:
         body.extend(encode_varint(len(b)))
         body.extend(b)
 
-    _put_string(1, user_id)
-    _put_string(2, token)
-    _put_string(3, device_id)
+    def _put_int(field_num: int, val: int):
+        tag = (field_num << 3) | WIRE_VARINT
+        body.extend(encode_varint(tag))
+        body.extend(encode_varint(val))
+
+    _put_string(1, device_id)
+    _put_int(2, 1)
+    _put_string(3, version)
+    _put_int(4, 4)
+    _put_string(5, token)
+    _put_string(6, user_id)
+    _put_string(7, token)
+    _put_int(8, 1)
     return pack_packet(PKT_TYPE_LOGIN, bytes(body))
 
 
