@@ -20,7 +20,7 @@ BASE_PATH = os.environ.get('YOGA_BASE_PATH', '/Users/guard-pig/Documents/YOGA_SY
 sys.path.insert(0, BASE_PATH)
 
 import yoga_state
-from yoga_runtime import run_python_script
+from yoga_runtime import resolve_python_interpreter, run_python_script
 
 def _log(msg):
     print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] 📡 [Intel] {msg}", flush=True)
@@ -712,9 +712,10 @@ def run_kpl_collector_start():
                 pass  # 进程已死或PID文件损坏，继续启动新实例
         # --- 后台启动 ---
         log_path = os.path.join(base_dir, "logs", "kpl_collector.log")
+        runtime_python = resolve_python_interpreter(sys.executable, cwd=base_dir)
         with open(log_path, "a") as log_f:
             proc = subprocess.Popen(
-                ["python3", "kaipanla_collector.py"],
+                [runtime_python, "kaipanla_collector.py"],
                 cwd=base_dir,
                 stdout=log_f, stderr=subprocess.STDOUT,
                 start_new_session=True  # 脱离父进程组,不被scheduler kill

@@ -429,6 +429,16 @@ def run_confluence(date=None):
                 "delta_pct": round(delta / static_final_score * 100, 1) if static_final_score > 0 else 0.0
             },
             'adjustments': adjustments,
+            'v32_audit': {
+                'prefilter_score': details.get('pipeline', {}).get('prefilter_score'),
+                'prefilter_status': details.get('pipeline', {}).get('prefilter_status', ''),
+                'lupm_score': details.get('pipeline', {}).get('lupm_score'),
+                'lupm_data_quality': details.get('pipeline', {}).get('lupm_data_quality'),
+                'l2_risk_label': details.get('pipeline', {}).get('l2_risk_label', ''),
+                'l2_veto': bool(details.get('pipeline', {}).get('l2_veto', False)),
+                'source': details.get('pipeline', {}).get('source', ''),
+                'trade_style': details.get('pipeline', {}).get('trade_style', ''),
+            },
             'details': details,
             'schema_version': 'confluence_v2'
         })

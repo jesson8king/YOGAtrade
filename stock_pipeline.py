@@ -137,6 +137,58 @@ def _build_candidate_pool_freshness(candidates: List[Dict], now_value: datetime.
     )
 
 
+def _summarize_v32_audit(candidates: List[Dict[str, Any]], top_picks: List[Dict[str, Any]]) -> Dict[str, Any]:
+    prefilter_status_counts: Dict[str, int] = {}
+    l2_risk_counts: Dict[str, int] = {}
+    lupm_factor_ready_counts: Dict[str, int] = {"tar": 0, "fcr": 0, "spi": 0}
+    prefilter_sources = set()
+    lupm_ready = 0
+    lupm_low_quality = 0
+    l2_veto_count = 0
+
+    for candidate in candidates:
+        status = str(candidate.get('prefilter_status', '') or '')
+        if status:
+            prefilter_status_counts[status] = prefilter_status_counts.get(status, 0) + 1
+            if status in ('passed', 'rejected'):
+                prefilter_sources.add('lightgbm')
+            elif '_' in status:
+                prefilter_sources.add(status.split('_', 1)[1])
+
+        try:
+            dq = float(candidate.get('lupm_data_quality', 0) or 0)
+        except (TypeError, ValueError):
+            dq = 0.0
+        if dq >= 0.5:
+            lupm_ready += 1
+        elif 'lupm_score' in candidate:
+            lupm_low_quality += 1
+
+        factor_availability = candidate.get('lupm_factor_availability', {})
+        if isinstance(factor_availability, dict):
+            for factor_name in ("tar", "fcr", "spi"):
+                if factor_availability.get(factor_name):
+                    lupm_factor_ready_counts[factor_name] += 1
+
+        risk_label = str(candidate.get('l2_risk_label', '') or '')
+        if risk_label:
+            l2_risk_counts[risk_label] = l2_risk_counts.get(risk_label, 0) + 1
+        if candidate.get('l2_veto'):
+            l2_veto_count += 1
+
+    top_codes = [str(item.get('ts_code', '') or to_ts_code(str(item.get('code', '') or ''))) for item in top_picks]
+    return {
+        'prefilter_status_counts': prefilter_status_counts,
+        'prefilter_runtime_sources': sorted(prefilter_sources),
+        'lupm_ready_candidates': lupm_ready,
+        'lupm_low_quality_candidates': lupm_low_quality,
+        'lupm_factor_ready_counts': lupm_factor_ready_counts,
+        'l2_risk_counts': l2_risk_counts,
+        'l2_veto_count': l2_veto_count,
+        'top_pick_codes': top_codes,
+    }
+
+
 def _normalize_code(raw: str) -> str:
     """提取6位纯数字代码"""
     s = str(raw).strip()
@@ -1973,6 +2025,7 @@ def generate_report(sources: Dict[str, List[Dict]],
             'after_filter': len(ranked),
             'top_picks': len(top_picks),
         },
+        'v32_audit': _summarize_v32_audit(ranked, top_picks),
         'positions': positions,
         'candidates': ranked,
         'top_picks': top_picks,
@@ -2082,6 +2135,16 @@ def _run_pipeline_inner(min_score: float = 0,
                 "sector": t.get("sector", ""),
                 "sector_chg": t.get("sector_chg", 0),
                 "catalyst_score": t.get("catalyst_score", 0),
+                "prefilter_score": t.get("prefilter_score"),
+                "prefilter_status": t.get("prefilter_status", ""),
+                "lupm_score": t.get("lupm_score"),
+                "lupm_data_quality": t.get("lupm_data_quality"),
+                "lupm_snapshot_source": t.get("lupm_snapshot_source", ""),
+                "lupm_snapshot_collected_at": t.get("lupm_snapshot_collected_at", ""),
+                "lupm_factor_availability": t.get("lupm_factor_availability", {}),
+                "lupm_factor_reasons": t.get("lupm_factor_reasons", {}),
+                "l2_risk_label": t.get("l2_risk_label", ""),
+                "l2_veto": bool(t.get("l2_veto", False)),
                 "entry_zone": t.get("entry_zone", []),
                 "stop_loss": t.get("stop_loss", 0),
                 "target": t.get("target", 0),

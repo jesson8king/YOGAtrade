@@ -1,0 +1,382 @@
+"""
+yoga_feed.py — YOGA Feed Server V7.0
+被 mac_feed_client.sh 通过 ssh 调用，处理以下命令：
+
+  python3 yoga_feed.py compile              # 全量编译 brief（feed sync 触发）
+  python3 yoga_feed.py tactics -f <file>   # 单文件战术路由入库
+  python3 yoga_feed.py report <file>       # 单文件报告路由入库
+  python3 yoga_feed.py show                # 查看最新战况
+  python3 yoga_feed.py status              # 检查 VPS 情报状态
+"""
+
+import os
+import sys
+import json
+import re
+import datetime
+import shutil
+
+# ── 路径 ─────────────────────────────────────────────────
+def _base():
+    candidates = [
+        '/root/jaeger_base',
+        '/root/jaeger_base',
+        os.path.dirname(os.path.abspath(__file__)),
+    ]
+    for p in candidates:
+        if os.path.isdir(p):
+            return p
+    return os.path.dirname(os.path.abspath(__file__))
+
+BASE_PATH    = _base()
+INTEL_PATH   = os.path.join(BASE_PATH, 'intel')
+FEED_PATH    = os.path.join(BASE_PATH, 'intel_feed')
+TRACK_PATH   = os.path.join(BASE_PATH, 'track')
+OUTPUT_PATH  = os.path.join(BASE_PATH, 'output')
+
+for _d in [INTEL_PATH, FEED_PATH, TRACK_PATH, OUTPUT_PATH]:
+    os.makedirs(_d, exist_ok=True)
+
+# ── 颜色（终端输出）─────────────────────────────────────
+RED    = '\033[0;31m'
+GREEN  = '\033[0;32m'
+YELLOW = '\033[1;33m'
+CYAN   = '\033[0;36m'
+BOLD   = '\033[1m'
+NC     = '\033[0m'
+
+def _c(color, text):
+    return f'{color}{text}{NC}'
+
+
+# ── compile ───────────────────────────────────────────────
+
+def cmd_compile():
+    """全量编译 brief（被 feed sync 调用）"""
+    print(_c(BOLD, '\n🧠 [YOGA Feed] 启动全量编译管线...'))
+    try:
+        from yoga_intel import compile_brief
+        brief = compile_brief()
+        compiled_at = brief.get('compiled_at', '?')
+        hot = brief.get('intelligence', {}).get('hot_sectors', [])
+        print(_c(GREEN, f'\n✅ 编译完成: {compiled_at}'))
+        if hot:
+            print(f'   热点板块: {" | ".join(hot[:5])}')
+    except Exception as e:
+        print(_c(RED, f'❌ 编译失败: {e}'))
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)
+
+
+# ── tactics 路由入库 ──────────────────────────────────────
+
+def cmd_tactics(filepath: str = '', text: str = ''):
+    """
+    战术文件路由入库。
+    支持：-f <文件路径>  或  直接传战术文本
+    """
+    if filepath and os.path.exists(filepath):
+        try:
+            with open(filepath, encoding='utf-8', errors='replace') as f:
+                content = f.read()
+            dest = os.path.join(FEED_PATH, os.path.basename(filepath))
+            shutil.copy2(filepath, dest)
+            print(_c(GREEN, f'✅ 战术文件已路由: {os.path.basename(filepath)}'))
+        except Exception as e:
+            print(_c(RED, f'❌ 战术文件入库失败: {e}'))
+            return
+
+    elif text:
+        # 直接文本（feed tactics '内容'）
+        ts = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+        fname = f'tactics_direct_{ts}.txt'
+        dest  = os.path.join(FEED_PATH, fname)
+        try:
+            with open(dest, 'w', encoding='utf-8') as f:
+                f.write(text)
+            print(_c(GREEN, f'✅ 战术文本已写入: {fname}'))
+        except Exception as e:
+            print(_c(RED, f'❌ 战术文本写入失败: {e}'))
+            return
+    else:
+        print(_c(RED, '❌ 无战术内容'))
+        return
+
+    # 写入后立即触发轻量解析（不走全量 AI，只记录文件到位）
+    _mark_feed_updated()
+
+
+# ── report 路由入库 ───────────────────────────────────────
+
+def cmd_report(filepath: str):
+    """报告文件路由入库"""
+    if not filepath or not os.path.exists(filepath):
+        print(_c(RED, f'❌ 文件不存在: {filepath}'))
+        return
+    try:
+        dest = os.path.join(FEED_PATH, os.path.basename(filepath))
+        shutil.copy2(filepath, dest)
+        print(_c(GREEN, f'✅ 报告文件已路由: {os.path.basename(filepath)}'))
+        _mark_feed_updated()
+    except Exception as e:
+        print(_c(RED, f'❌ 报告文件入库失败: {e}'))
+
+
+def _mark_feed_updated():
+    """标记 feed 已更新，等待 compile"""
+    marker = os.path.join(FEED_PATH, '.feed_updated')
+    try:
+        with open(marker, 'w') as f:
+            f.write(datetime.datetime.now().isoformat())
+    except Exception:
+        pass
+
+
+# ── show ──────────────────────────────────────────────────
+
+def cmd_show():
+    """查看最新战况、情报简报及个股猎杀指令"""
+    print(_c(BOLD, '============================================================'))
+    print(_c(BOLD, '🦅  YOGA 最新战况'))
+    print(_c(BOLD, '============================================================'))
+
+    # 加载 brief
+    brief = _load_latest_brief()
+    if not brief:
+        print(_c(YELLOW, '⚠️  无今日情报 brief，请先运行 feed sync'))
+        _show_raw_files()
+        return
+
+    compiled_at = brief.get('compiled_at', '未知')
+    print(f'📅 情报编译时间: {compiled_at}\n')
+
+    # 情报摘要
+    intel = brief.get('intelligence', {})
+    summary = intel.get('ai_summary_for_prompt', '')
+    if summary:
+        print(_c(CYAN, '【情报摘要】'))
+        print(f'  {summary[:300]}')
+        print()
+
+    hot = intel.get('hot_sectors', [])
+    if hot:
+        print(_c(GREEN, f'【热点板块】 {" | ".join(hot)}'))
+
+    risks = intel.get('risk_warnings', [])
+    if risks:
+        print(_c(RED, f'【风险提示】 {" | ".join(risks)}'))
+
+    opps = intel.get('opportunities', [])
+    if opps:
+        print(_c(GREEN, f'【机会】 {" | ".join(opps)}'))
+
+    print()
+
+    # 持仓战术
+    tactics = brief.get('tactics', {})
+    pos_tac = tactics.get('position_tactics', {})
+    if pos_tac:
+        print(_c(BOLD, f'【持仓战术】 ({len(pos_tac)} 只)'))
+        for code, t in pos_tac.items():
+            action = t.get('action', '')
+            sl     = t.get('stop_loss', '')
+            target = t.get('target', '')
+            notes  = t.get('notes', '')
+            tag    = ('🟢' if 'BUY' in action.upper() or 'ADD' in action.upper() or 'HOLD' in action.upper()
+                      else '🔴' if 'SELL' in action.upper() or 'EXIT' in action.upper() else '🟡')
+            print(f'  {tag} {code}: {action}'
+                  + (f' | 止损:{sl}' if sl else '')
+                  + (f' | 目标:{target}' if target else '')
+                  + (f' | {notes}' if notes else ''))
+
+    print()
+
+    # 新标的
+    new_tac = tactics.get('new_stock_tactics', {})
+    if new_tac:
+        print(_c(BOLD, f'【新标的猎杀指令】 ({len(new_tac)} 只)'))
+        for code, t in new_tac.items():
+            action = t.get('action', '')
+            entry  = t.get('entry_zone', '')
+            sl     = t.get('stop_loss', '')
+            notes  = t.get('notes', '')
+            print(f'  🎯 {code}: {action}'
+                  + (f' | 入场:{entry}' if entry else '')
+                  + (f' | 止损:{sl}' if sl else '')
+                  + (f' | {notes}' if notes else ''))
+
+    print()
+
+    # 战斗指标摘要
+    sniper = brief.get('sniper_prompts', '')
+    if sniper:
+        print(_c(CYAN, '【盘中战斗指标】'))
+        for line in sniper.split('\n')[:10]:
+            print(f'  {line}')
+
+    print(_c(BOLD, '============================================================'))
+
+    # 最新 pick 文件
+    _show_latest_picks()
+
+
+def _show_raw_files():
+    """无 brief 时显示原始 feed 文件列表"""
+    files = [f for f in os.listdir(FEED_PATH)
+             if os.path.isfile(os.path.join(FEED_PATH, f))
+             and not f.startswith('.')]
+    if files:
+        print(f'\n📂 intel_feed 中有 {len(files)} 个待处理文件:')
+        for f in files:
+            print(f'   📄 {f}')
+
+
+def _show_latest_picks():
+    """显示最新选股结果"""
+    pick_dir = OUTPUT_PATH
+    pick_files = sorted([f for f in os.listdir(pick_dir)
+                         if f.startswith('pick_') and f.endswith('.json')],
+                        reverse=True)
+    if not pick_files:
+        return
+    latest = pick_files[0]
+    try:
+        with open(os.path.join(pick_dir, latest), encoding='utf-8') as f:
+            data = json.load(f)
+        picks = data.get('picks', [])
+        if picks:
+            print(_c(BOLD, f'\n【最新选股 — {latest}】 ({len(picks)} 只)'))
+            for p in picks[:8]:
+                score = p.get('composite_score', 0)
+                name  = p.get('name', p.get('ts_code', ''))
+                code  = p.get('ts_code', '')
+                pct   = p.get('pct_chg', 0)
+                tag   = '🟢' if pct >= 0 else '🔴'
+                print(f'  {tag} {name}({code}) | 分:{score:.0f} | {pct:+.2f}%')
+    except Exception:
+        pass
+
+
+def _load_latest_brief() -> dict:
+    """加载最新 brief（今日或最近3天）"""
+    for delta in range(4):
+        d = (datetime.date.today() - datetime.timedelta(days=delta)).strftime('%Y%m%d')
+        p = os.path.join(INTEL_PATH, f'brief_{d}.json')
+        if os.path.exists(p):
+            try:
+                with open(p, encoding='utf-8') as f:
+                    return json.load(f)
+            except Exception:
+                pass
+    return {}
+
+
+# ── status ────────────────────────────────────────────────
+
+def cmd_status():
+    """检查 VPS 基站当前情报状态"""
+    print(_c(BOLD, '============================================================'))
+    print(_c(BOLD, '🛰️  YOGA VPS 基站状态审计'))
+    print(_c(BOLD, '============================================================'))
+
+    # Brief 状态
+    brief = _load_latest_brief()
+    if brief:
+        print(_c(GREEN, f'✅ 情报 Brief: {brief.get("compiled_at", "?")}'))
+        intel = brief.get('intelligence', {})
+        print(f'   研报数: {intel.get("report_count", 0)} | '
+              f'战术: {len(brief.get("tactics", {}).get("position_tactics", {}))} 只持仓 + '
+              f'{len(brief.get("tactics", {}).get("new_stock_tactics", {}))} 只新标的')
+    else:
+        print(_c(YELLOW, '⚠️  无情报 Brief（未编译或已过期）'))
+
+    # Feed 目录
+    feed_files = [f for f in os.listdir(FEED_PATH)
+                  if os.path.isfile(os.path.join(FEED_PATH, f)) and not f.startswith('.')]
+    print(f'\n📂 intel_feed: {len(feed_files)} 个文件待处理')
+    for f in feed_files[:5]:
+        print(f'   {f}')
+    if len(feed_files) > 5:
+        print(f'   ... 等 {len(feed_files)-5} 个')
+
+    # 持仓状态
+    pos_file = os.path.join(TRACK_PATH, 'positions.json')
+    if os.path.exists(pos_file):
+        try:
+            with open(pos_file, encoding='utf-8') as f:
+                pos_data = json.load(f)
+            positions  = pos_data.get('positions', [])
+            watch_list = pos_data.get('watch_list', [])
+            print(f'\n📌 持仓: {len(positions)} 只 | 👁️ 关注: {len(watch_list)} 只')
+        except Exception:
+            print('\n📌 持仓文件读取失败')
+    else:
+        print('\n📌 无持仓文件')
+
+    # Relay 健康
+    try:
+        import requests
+        r = requests.get('http://49.235.122.74:5088/health', timeout=3)
+        if r.status_code == 200:
+            print(_c(GREEN, '\n✅ Relay Server: 在线'))
+        else:
+            print(_c(YELLOW, f'\n⚠️  Relay Server: 响应异常 ({r.status_code})'))
+    except Exception:
+        print(_c(RED, '\n❌ Relay Server: 离线'))
+
+    # 最新日志
+    log_dir = os.path.join(BASE_PATH, 'logs')
+    if os.path.isdir(log_dir):
+        today = datetime.date.today().strftime('%Y%m%d')
+        logs = sorted([f for f in os.listdir(log_dir) if today in f], reverse=True)
+        if logs:
+            print(f'\n📋 今日日志: {len(logs)} 个')
+            for lg in logs[:4]:
+                print(f'   {lg}')
+
+    print(_c(BOLD, '============================================================'))
+
+
+# ── main ──────────────────────────────────────────────────
+
+if __name__ == '__main__':
+    if len(sys.argv) < 2:
+        print('用法: python3 yoga_feed.py <compile|tactics|report|show|status> [args]')
+        sys.exit(0)
+
+    cmd = sys.argv[1].lower()
+
+    if cmd == 'compile':
+        cmd_compile()
+
+    elif cmd == 'tactics':
+        # feed tactics -f <file>  或  feed tactics '直接文本'
+        if len(sys.argv) >= 4 and sys.argv[2] == '-f':
+            cmd_tactics(filepath=sys.argv[3])
+        elif len(sys.argv) >= 3:
+            # 可能是直接文本或文件路径
+            arg = sys.argv[2]
+            if os.path.exists(arg):
+                cmd_tactics(filepath=arg)
+            else:
+                cmd_tactics(text=' '.join(sys.argv[2:]))
+        else:
+            print('❌ 用法: yoga_feed.py tactics -f <文件路径>  或  tactics <战术文本>')
+
+    elif cmd == 'report':
+        if len(sys.argv) < 3:
+            print('❌ 用法: yoga_feed.py report <文件路径>')
+        else:
+            cmd_report(sys.argv[2])
+
+    elif cmd == 'show':
+        cmd_show()
+
+    elif cmd == 'status':
+        cmd_status()
+
+    else:
+        print(f'❌ 未知命令: {cmd}')
+        print('可用命令: compile | tactics | report | show | status')
+        sys.exit(1)

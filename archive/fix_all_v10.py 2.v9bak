@@ -1,0 +1,437 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+fix_all_v10.py — YOGA V10 全局修复脚本
+==============================================
+在 VPS 上执行，一次性修复所有已知问题：
+
+  [1] relay URL错误：127.0.0.1:5088 → 49.235.122.74:5088
+      文件：yoga_feed.py, yoga_intel.py（及其他残留）
+
+  [2] Mac路径硬编码：/Users/guard-pig/.gemini/antigravity/YOGA_V7.0
+      修复方式：改为 os.environ.get('YOGA_BASE', '/root/jaeger_base')
+      文件：yoga_analyzer.py 等不走 jaeger_core 的脚本
+
+  [3] 全局健康检查：验证所有V10组件就绪
+
+用法：
+    ssh tencent
+    cd /root/jaeger_base
+    python3 fix_all_v10.py
+"""
+
+import os
+import re
+import sys
+import json
+import time
+import shutil
+import datetime
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BACKUP_SUFFIX = '.v9bak'
+
+# ── 颜色输出 ──────────────────────────────────────────────
+def ok(msg):    print(f"  ✅ {msg}", flush=True)
+def warn(msg):  print(f"  ⚠️  {msg}", flush=True)
+def err(msg):   print(f"  ❌ {msg}", flush=True)
+def info(msg):  print(f"  ℹ️  {msg}", flush=True)
+def head(msg):  print(f"\n{'='*50}\n{msg}\n{'='*50}", flush=True)
+
+
+# ============================================================
+# Fix 1：relay URL修复
+# ============================================================
+
+RELAY_WRONG  = ['http://127.0.0.1:5088', 'http://localhost:5088']
+RELAY_RIGHT  = 'http://49.235.122.74:5088'
+
+# 这些文件在 jaeger_core 之外硬编码了 relay URL
+RELAY_FIX_FILES = [
+    'yoga_feed.py',
+    'yoga_intel.py',
+]
+
+def fix_relay_urls():
+    head("Fix 1: relay URL修复 (127.0.0.1 → 49.235.122.74)")
+    fixed_count = 0
+
+    for fname in RELAY_FIX_FILES:
+        fpath = os.path.join(BASE_DIR, fname)
+        if not os.path.exists(fpath):
+            info(f"跳过（文件不存在）: {fname}")
+            continue
+
+        with open(fpath, 'r', encoding='utf-8') as f:
+            content = f.read()
+
+        original = content
+        for wrong in RELAY_WRONG:
+            if wrong in content:
+                content = content.replace(wrong, RELAY_RIGHT)
+
+        if content != original:
+            # 备份
+            bak = fpath + BACKUP_SUFFIX
+            if not os.path.exists(bak):
+                shutil.copy2(fpath, bak)
+            with open(fpath, 'w', encoding='utf-8') as f:
+                f.write(content)
+            ok(f"{fname}: relay URL已修复")
+            fixed_count += 1
+        else:
+            info(f"{fname}: 无需修复（已正确或未使用）")
+
+    # 全局扫描（找出其他文件）
+    all_py = [f for f in os.listdir(BASE_DIR) if f.endswith('.py') and f not in RELAY_FIX_FILES]
+    extra_found = []
+    for fname in all_py:
+        fpath = os.path.join(BASE_DIR, fname)
+        try:
+            with open(fpath, 'r', encoding='utf-8') as f:
+                content = f.read()
+            for wrong in RELAY_WRONG:
+                if wrong in content:
+                    extra_found.append(fname)
+                    break
+        except Exception:
+            pass
+
+    if extra_found:
+        warn(f"以下文件仍含错误relay URL（手动检查）: {', '.join(extra_found)}")
+    else:
+        ok("全局扫描：无其他文件含错误relay URL")
+
+    return fixed_count
+
+
+# ============================================================
+# Fix 2：Mac路径硬编码修复
+# ============================================================
+
+MAC_PATH_OLD = '/Users/guard-pig/.gemini/antigravity/YOGA_V7.0'
+MAC_PATH_NEW = "os.environ.get('YOGA_BASE', '/root/jaeger_base')"
+
+# yoga_analyzer.py 有直接赋值，特殊处理
+MAC_ASSIGN_PATTERN = re.compile(
+    r"BASE_PATH\s*=\s*['\"]" + re.escape(MAC_PATH_OLD) + r"['\"]"
+)
+MAC_ASSIGN_REPLACE = "BASE_PATH = os.environ.get('YOGA_BASE', '/root/jaeger_base')"
+
+# 带三元表达式的降级路径（jaeger_xxx.py 里的 fallback）
+# '/root/jaeger_base' if os.path.isdir('/root/jaeger_base') else '/Users/guard-pig/.gemini/antigravity/YOGA_V7.0'
+MAC_TERNARY_OLD = re.compile(
+    r"'/root/jaeger_base'\s+if\s+os\.path\.isdir\('/root/jaeger_base'\)\s+else\s+'" +
+    re.escape(MAC_PATH_OLD) + r"'"
+)
+MAC_TERNARY_NEW = "'/root/jaeger_base'"
+
+# os.path.expanduser('~/.gemini/antigravity/YOGA_V7.0')
+MAC_EXPAND_OLD = "os.path.expanduser('~/.gemini/antigravity/YOGA_V7.0')"
+MAC_EXPAND_NEW = "'/root/jaeger_base'"
+
+MAC_FIX_TARGETS = {
+    'yoga_analyzer.py':     MAC_ASSIGN_PATTERN,   # 直接赋值
+    # 其余文件用正则替换三元表达式
+}
+
+def fix_mac_paths():
+    head("Fix 2: Mac路径硬编码修复")
+    fixed_count = 0
+
+    all_py = [f for f in os.listdir(BASE_DIR) if f.endswith('.py')]
+    for fname in all_py:
+        fpath = os.path.join(BASE_DIR, fname)
+        try:
+            with open(fpath, 'r', encoding='utf-8') as f:
+                content = f.read()
+        except Exception:
+            continue
+
+        original = content
+
+        # 修复三元降级表达式（最常见）
+        content = MAC_TERNARY_OLD.sub(MAC_TERNARY_NEW, content)
+
+        # 修复 expanduser 形式
+        content = content.replace(MAC_EXPAND_OLD, MAC_EXPAND_NEW)
+
+        # 修复 yoga_analyzer.py 直接赋值
+        if fname == 'yoga_analyzer.py' and MAC_PATH_OLD in content:
+            content = MAC_ASSIGN_PATTERN.sub(MAC_ASSIGN_REPLACE, content)
+            # 也修复注释里的 crontab 路径（不影响运行，但保持干净）
+            content = content.replace(
+                f'cd {MAC_PATH_OLD}',
+                'cd /root/jaeger_base'
+            )
+
+        if content != original:
+            bak = fpath + BACKUP_SUFFIX
+            if not os.path.exists(bak):
+                shutil.copy2(fpath, bak)
+            with open(fpath, 'w', encoding='utf-8') as f:
+                f.write(content)
+            ok(f"{fname}: Mac路径已修复")
+            fixed_count += 1
+
+    if fixed_count == 0:
+        ok("全局扫描：无需修复Mac路径（或已全部修复）")
+    else:
+        ok(f"共修复 {fixed_count} 个文件")
+
+    # 验证：确认没有残留
+    residual = []
+    for fname in all_py:
+        fpath = os.path.join(BASE_DIR, fname)
+        try:
+            with open(fpath, 'r', encoding='utf-8') as f:
+                content = f.read()
+            if MAC_PATH_OLD in content:
+                residual.append(fname)
+        except Exception:
+            pass
+
+    if residual:
+        warn(f"仍有残留Mac路径（需手动处理）: {', '.join(residual)}")
+    else:
+        ok("验证通过：所有文件无Mac路径残留")
+
+    return fixed_count
+
+
+# ============================================================
+# Fix 3：健康检查
+# ============================================================
+
+def check_health():
+    head("Fix 3: V10系统健康检查")
+
+    results = {}
+
+    # ── 3.1 必要文件 ──────────────────────────────────────
+    v10_files = [
+        'jaeger_data_hub.py',
+        'relay_server.py',
+        'jaeger_trend_rider.py',
+        'jaeger_dragon_return.py',
+        'jaeger_confirm.py',
+        'jaeger_hunter.py',
+        'jaeger_ma_convergence.py',
+        'jaeger_sentinel_kline.py',
+        'jaeger_core.py',
+    ]
+    print("\n  [文件检查]")
+    for fname in v10_files:
+        fpath = os.path.join(BASE_DIR, fname)
+        if os.path.exists(fpath):
+            size = os.path.getsize(fpath)
+            ok(f"{fname} ({size//1024}KB)")
+            results[fname] = True
+        else:
+            err(f"{fname} 缺失！")
+            results[fname] = False
+
+    # ── 3.2 jaeger_core 是否含 relay_get_kline_minute ────
+    print("\n  [jaeger_core patch检查]")
+    core_path = os.path.join(BASE_DIR, 'jaeger_core.py')
+    if os.path.exists(core_path):
+        with open(core_path, 'r', encoding='utf-8') as f:
+            core_content = f.read()
+        if 'relay_get_kline_minute' in core_content:
+            ok("jaeger_core.py 含 relay_get_kline_minute（V10 patch已注入）")
+            results['core_patch'] = True
+        else:
+            warn("jaeger_core.py 缺少 relay_get_kline_minute，需运行 patch:")
+            info("  cat jaeger_core_patch.py >> jaeger_core.py")
+            results['core_patch'] = False
+
+    # ── 3.3 jaeger_sentinel 是否含 V10增强 ───────────────
+    print("\n  [sentinel V10注入检查]")
+    sentinel_path = os.path.join(BASE_DIR, 'jaeger_sentinel.py')
+    if os.path.exists(sentinel_path):
+        with open(sentinel_path, 'r', encoding='utf-8') as f:
+            sentinel_content = f.read()
+        if '# ── V10: 5分钟K线增强（jaeger_sentinel_kline.py）' in sentinel_content:
+            ok("jaeger_sentinel.py 已注入V10 K线增强")
+            results['sentinel_patch'] = True
+        else:
+            warn("jaeger_sentinel.py 尚未注入V10增强，运行:")
+            info("  python3 patch_sentinel_v10.py")
+            results['sentinel_patch'] = False
+
+    # ── 3.4 daily_cache目录 ───────────────────────────────
+    print("\n  [缓存目录检查]")
+    cache_dir = os.path.join(BASE_DIR, 'daily_cache')
+    if os.path.isdir(cache_dir):
+        subdirs = [d for d in os.listdir(cache_dir) if os.path.isdir(os.path.join(cache_dir, d))]
+        if subdirs:
+            latest = max(subdirs)
+            cache_files = os.listdir(os.path.join(cache_dir, latest))
+            ok(f"daily_cache/{latest}: {len(cache_files)} 个文件")
+            results['daily_cache'] = True
+        else:
+            warn("daily_cache 目录存在但无缓存数据，需运行预取:")
+            info("  python3 jaeger_data_hub.py")
+            results['daily_cache'] = False
+    else:
+        warn("daily_cache 目录不存在，将在首次运行 jaeger_data_hub.py 时自动创建")
+        results['daily_cache'] = False
+
+    # ── 3.5 relay 连通性 ─────────────────────────────────
+    print("\n  [relay连通性检查]")
+    try:
+        import requests
+        resp = requests.post(
+            'http://localhost:5088/api/ping',
+            headers={'X-Auth-Token': 'jaeger_2026_zygz'},
+            timeout=5
+        )
+        if resp.status_code == 200:
+            d = resp.json()
+            ok(f"relay ping: {d.get('status', 'ok')} | version: {d.get('version', '?')}")
+            results['relay_ping'] = True
+        else:
+            warn(f"relay ping返回 {resp.status_code}")
+            results['relay_ping'] = False
+    except Exception as e:
+        err(f"relay连接失败: {e}")
+        results['relay_ping'] = False
+
+    # ── 3.6 relay 5分钟K线接口 ───────────────────────────
+    if results.get('relay_ping'):
+        print("\n  [relay 5分钟K线接口检查]")
+        try:
+            import requests
+            resp = requests.post(
+                'http://localhost:5088/api/kline/minute',
+                headers={'X-Auth-Token': 'jaeger_2026_zygz', 'Content-Type': 'application/json'},
+                json={'codes': ['000001'], 'klt': 5, 'lmt': 5},
+                timeout=10
+            )
+            if resp.status_code == 200:
+                d = resp.json()
+                has_data = bool(d.get('data'))
+                if has_data:
+                    ok("5分钟K线接口: 数据正常")
+                    results['kline_api'] = True
+                else:
+                    warn("5分钟K线接口响应正常但数据为空（非交易时间属正常）")
+                    results['kline_api'] = True
+            else:
+                warn(f"5分钟K线接口返回 {resp.status_code}，relay可能是旧版本")
+                info("  请更新 relay_server.py 到V10版本")
+                results['kline_api'] = False
+        except Exception as e:
+            err(f"5分钟K线接口异常: {e}")
+            results['kline_api'] = False
+
+    # ── 3.7 crontab检查 ───────────────────────────────────
+    print("\n  [crontab检查]")
+    try:
+        import subprocess
+        crontab_out = subprocess.run(['crontab', '-l'], capture_output=True, text=True)
+        crontab_content = crontab_out.stdout
+        if 'jaeger_data_hub' in crontab_content:
+            ok("crontab已包含 jaeger_data_hub 预取任务")
+            results['crontab'] = True
+        else:
+            warn("crontab尚未添加 08:25 jaeger_data_hub 预取任务")
+            info("  参考 crontab_v10.txt 更新crontab")
+            results['crontab'] = False
+    except Exception:
+        info("crontab检查跳过（subprocess不可用）")
+
+    # ── 汇总 ──────────────────────────────────────────────
+    print("\n" + "="*50)
+    total   = len(results)
+    passed  = sum(1 for v in results.values() if v)
+    failed  = total - passed
+    print(f"  健康检查: {passed}/{total} 通过" + (f" | {failed} 项需处理" if failed else " | 全部就绪 ✅"))
+    print("="*50)
+
+    return results
+
+
+# ============================================================
+# Fix 4：yoga_config.py 确认 relay 为腾讯VPS IP
+# ============================================================
+
+def check_yoga_config():
+    head("Fix 4: yoga_config.py relay URL确认")
+    config_path = os.path.join(BASE_DIR, 'yoga_config.py')
+    if not os.path.exists(config_path):
+        info("yoga_config.py 不存在，跳过")
+        return
+
+    with open(config_path, 'r', encoding='utf-8') as f:
+        content = f.read()
+
+    if '49.235.122.74' in content:
+        ok("yoga_config.py relay URL正确 (49.235.122.74)")
+    elif '127.0.0.1' in content:
+        warn("yoga_config.py relay URL为127.0.0.1，修复中...")
+        bak = config_path + BACKUP_SUFFIX
+        if not os.path.exists(bak):
+            shutil.copy2(config_path, bak)
+        content = content.replace('http://127.0.0.1:5088', 'http://49.235.122.74:5088')
+        with open(config_path, 'w', encoding='utf-8') as f:
+            f.write(content)
+        ok("yoga_config.py relay URL已修复")
+    else:
+        info("yoga_config.py 中未找到relay URL（可能由其他方式配置）")
+
+
+# ============================================================
+# 主入口
+# ============================================================
+
+def main():
+    print(f"""
+╔══════════════════════════════════════════╗
+║   YOGA V10.0 全局修复脚本               ║
+║   {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}               ║
+╚══════════════════════════════════════════╝
+""")
+    total_fixed = 0
+
+    # Fix 1: relay URL
+    total_fixed += fix_relay_urls()
+
+    # Fix 2: Mac路径
+    total_fixed += fix_mac_paths()
+
+    # Fix 3: yoga_config
+    check_yoga_config()
+
+    # Fix 4: 健康检查
+    health = check_health()
+
+    # 最终报告
+    print(f"\n{'='*50}")
+    print(f"  修复汇总: 共修复 {total_fixed} 个文件")
+
+    # 给出后续行动建议
+    actions = []
+    if not health.get('core_patch'):
+        actions.append("cat jaeger_core_patch.py >> jaeger_core.py")
+    if not health.get('sentinel_patch'):
+        actions.append("python3 patch_sentinel_v10.py")
+    if not health.get('daily_cache'):
+        actions.append("python3 jaeger_data_hub.py  # 首次预取数据")
+    if not health.get('relay_ping'):
+        actions.append("systemctl restart jaeger-relay.service  # 或手动启动relay")
+    if not health.get('crontab'):
+        actions.append("crontab -e  # 参考 crontab_v10.txt 添加08:25预取任务")
+
+    if actions:
+        print("\n  📋 待执行操作：")
+        for i, action in enumerate(actions, 1):
+            print(f"     {i}. {action}")
+    else:
+        print("\n  🎉 V10系统完全就绪！")
+
+    print(f"{'='*50}\n")
+
+
+if __name__ == '__main__':
+    main()

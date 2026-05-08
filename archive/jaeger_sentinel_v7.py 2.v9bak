@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+============================================================
+🛡️ Jaeger Sentinel V7 Shell V2 — V7增强哨兵壳（加固版）
+============================================================
+加固改动：
+  1. 路径/密钥走 jaeger_core，消除硬编码
+  2. 微信推送走 push_wechat（队列兜底）
+  3. V7 轮询结果文件读写用 safe_json_load/save
+  4. 信号去重：_can_push 用 safe_json_load 防损坏
+  5. _load_original_sentinel 失败时用独立运行模式
+  6. 主循环异常不退出，只记录日志等待下轮
+============================================================
+"""
+
+import os
+import sys
+import json
+import time
+import datetime
+import importlib
+import threading
+
+try:
+    from jaeger_core import (
+        BASE_PATH, TRACK_PATH, log, log_error,
+        push_wechat, safe_json_save, safe_json_load, get_today_str
+    )
+    CORE_OK = True
+except ImportError:
+    CORE_OK = False
+    BASE_PATH  = os.environ.get('YOGA_BASE_PATH',
+                  '/root/jaeger_base' if os.path.isdir('/root/jaeger_base')
+                  else '/Users/guard-pig/.gemini/antigravity/YOGA_V7.0')
+    TRACK_PATH = os.path.join(BASE_PATH, 'track')
+    def log(msg, **kw): print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
+    def log_error(msg, exc=None, **kw): log(f"❌ {msg}" + (f": {exc}" if exc else ''))
+    def push_wechat(t, c, **kw): pass
+    def safe_json_save(f, d, **kw):
+        os.makedirs(os.path.dirname(f) or '.', exist_ok=True)
+        with open(f, 'w', encoding='utf-8') as fh: json.dump(d, fh, ensure_ascii=False, indent=2)
+        return True
+    def safe_json_load(f, d=None):
+        try:
+            with open(f, encoding='utf-8') as fh: return json.load(fh)
+        except Exception: return d
+    def get_today_str(): return datetime.datetime.now().strftime('%Y%m%d')
+
+if BASE_PATH not in sys.path:
+    sys.path.insert(0, BASE_PATH)
+
+MODULE = 'SentinelV7'
+
+PUSH_COOLDOWN = 300   # 同一信号5分钟内不重复推送（秒）
+POLL_INTERVAL = 30    # V7 轮询间隔（秒）
+
+
+class SentinelV7Shell:
+    """V7 增强哨兵壳：在原 sentinel 基础上叠加 V7 能力"""
+
+    def __init__(self):
+        tz_bj = datetime.timezone(datetime.timedelta(hours=8))
+        self.now_bj    = datetime.datetime.now(tz_bj)
+        self.today_str = self.now_bj.strftime('%Y%m%d')
+        self._push_cooldowns: dict = {}
+        self._v7_modules: dict    = {}
+        self._stop_event  = threading.Event()
+        self._init_v7_modules()
+
+    def _init_v7_modules(self):
+        """延迟加载 V7 增强模块，任意模块缺失不影响启动"""
+        mods_to_try = {
+            'precision_monitor': 'jaeger_precision_monitor',
+            'dynamic_stop':      'jaeger_dynamic_stop',
+            'confluence':        'jaeger_confluence',
+            'regime':            'jaeger_regime',
+        }
+        for key, mod_name in mods_to_try.items():
+            try:
+                self._v7_modules[key] = importlib.import_module(mod_name)
+                log(f"  ✅ V7模块 {key} 已加载", module=MODULE)
+            except ImportError:
+                log(f"  ⬜ V7模块 {key} 未找到（降级运行）", module=MODULE)
+
+    def _can_push(self, ts_code: str, signal_type: str) -> bool:
+        """信号去重：同标的同类型信号 5 分钟内不重发"""
+        key = f"{ts_code}:{signal_type}"
+        now = time.time()
+        last = self._push_cooldowns.get(key, 0)
+        if now - last < PUSH_COOLDOWN:
+            return False
+        self._push_cooldowns[key] = now
+        return True
+
+    def v7_poll(self) -> list:
+        """V7 增强轮询：读取共振/精度监控结果，生成增强信号"""
+        results = []
+        # 读取共振注入文件
+        conf_data = safe_json_load(os.path.join(TRACK_PATH, 'confluence_today.json'), {}) or {}
+        inject_items = conf_data.get('sentinel_inject', [])
+        for item in inject_items:
+            tc = item.get('ts_code', '')
+            if not tc: continue
+            results.append({
+                'ts_code':  tc,
+                'name':     item.get('name', tc[:6]),
+                'signal':   'CONFLUENCE_INJECT',
+                'priority': item.get('priority', 'MEDIUM'),
+                'entry':    item.get('entry_price', 0),
+                'stop':     item.get('stop_loss', 0),
+                'target':   item.get('target_price', 0),
+                'confidence': item.get('confidence', 70),
+                'note':     f"[{item.get('confluence_level','DOUBLE')}共振] " +
+                            '+'.join(item.get('strategies', [])),
+            })
+
+        # 读取精度监控结果（如存在）
+        prec_file = os.path.join(TRACK_PATH, 'precision_signals.json')
+        prec_data = safe_json_load(prec_file, []) or []
+        for sig in prec_data:
+            tc = sig.get('ts_code', '')
+            if not tc: continue
+            results.append({
+                'ts_code': tc,
+                'name':    sig.get('name', tc[:6]),
+                'signal':  'PRECISION_SIGNAL',
+                'entry':   sig.get('entry_price', 0),
+                'stop':    sig.get('stop_loss', 0),
+                'target':  sig.get('target', 0),
+                'note':    sig.get('reason', '精度监控信号'),
+            })
+        return results
+
+    def _format_action_alert(self, result: dict) -> str:
+        """格式化入场告警"""
+        name   = result.get('name', '')
+        tc     = result.get('ts_code', '')
+        signal = result.get('signal', '')
+        entry  = result.get('entry', 0)
+        stop   = result.get('stop', 0)
+        target = result.get('target', 0)
+        note   = result.get('note', '')
+        conf   = result.get('confidence', 0)
+        return (f"**{name}**({tc})\n"
+                f"信号: {signal}\n"
+                f"入场: {entry:.2f} | 止损: {stop:.2f} | 目标: {target:.2f}\n"
+                f"信心: {conf}% | {note}")
+
+    def _build_moment_summary(self, results: list, time_str: str) -> str:
+        """构建定时摘要"""
+        if not results:
+            return f"[{time_str}] 无新信号"
+        lines = [f"[{time_str}] V7增强轮询 {len(results)}个信号:"]
+        for r in results[:5]:
+            lines.append(f"  • {r.get('name','?')}({r.get('ts_code','?')}) {r.get('signal','')} {r.get('note','')}")
+        return "\n".join(lines)
+
+    def run(self):
+        """主运行函数：先启动原 sentinel，再叠加 V7 能力"""
+        log("=" * 60, module=MODULE)
+        log(f"🛡️ [Sentinel V7 Shell V2] 启动 | {self.today_str}", module=MODULE)
+        log("=" * 60, module=MODULE)
+
+        push_wechat(
+            f"🛡️ Sentinel V7 启动 | {self.today_str}",
+            f"V7增强模块: {list(self._v7_modules.keys())}",
+            module=MODULE
+        )
+
+        # 尝试加载原 sentinel 并用 V7 模式运行
+        sentinel_module = self._load_original_sentinel()
+        if sentinel_module:
+            log("  ✅ 找到原始 Sentinel，以 V7 增强模式运行", module=MODULE)
+            self._run_with_original(sentinel_module)
+        else:
+            log("  ⚠️ 未找到原始 Sentinel，以独立 V7 模式运行", module=MODULE)
+            self._run_standalone()
+
+    def _load_original_sentinel(self):
+        """加载 jaeger_sentinel.py 模块"""
+        try:
+            spec = importlib.util.spec_from_file_location(
+                'jaeger_sentinel',
+                os.path.join(BASE_PATH, 'jaeger_sentinel.py')
+            )
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
+        except Exception as e:
+            log(f"  ⚠️ 加载原始 Sentinel: {e}", module=MODULE)
+        return None
+
+    def _run_with_original(self, sentinel_module):
+        """在原 sentinel 主循环旁并行运行 V7 轮询"""
+        # 在后台线程运行 V7 轮询
+        v7_thread = threading.Thread(target=self._v7_poll_loop, daemon=True)
+        v7_thread.start()
+
+        # 主线程运行原 sentinel
+        try:
+            if hasattr(sentinel_module, 'SentinelEngine'):
+                sentinel = sentinel_module.SentinelEngine()
+                sentinel.run()
+            elif hasattr(sentinel_module, 'run'):
+                sentinel_module.run()
+            else:
+                log("  ⚠️ 原始 Sentinel 无 run() 方法，用独立模式", module=MODULE)
+                self._run_standalone()
+        except Exception as e:
+            log_error("原始 Sentinel 异常", e, MODULE)
+            self._run_standalone()
+
+    def _run_standalone(self):
+        """独立 V7 轮询模式（原 sentinel 不可用时）"""
+        log("  ▶ 独立 V7 轮询模式，每 30 秒一轮", module=MODULE)
+        cycle = 0
+        while not self._stop_event.is_set():
+            try:
+                tz_bj = datetime.timezone(datetime.timedelta(hours=8))
+                now_bj = datetime.datetime.now(tz_bj)
+                # 交易时段外不轮询
+                h, m = now_bj.hour, now_bj.minute
+                if not (9 <= h < 15 or (h == 15 and m == 0)):
+                    time.sleep(60)
+                    continue
+
+                cycle += 1
+                results = self.v7_poll()
+                for r in results:
+                    tc = r.get('ts_code', '')
+                    sig = r.get('signal', '')
+                    if self._can_push(tc, sig):
+                        alert = self._format_action_alert(r)
+                        push_wechat(
+                            f"🛡️ V7信号 | {r.get('name','?')} [{sig}]",
+                            alert, module=MODULE
+                        )
+
+                # 每10轮推送一次摘要
+                if cycle % 10 == 0:
+                    ts = now_bj.strftime('%H:%M')
+                    summary = self._build_moment_summary(results, ts)
+                    log(summary, module=MODULE)
+
+            except Exception as e:
+                log_error("V7 独立轮询异常", e, MODULE)
+
+            time.sleep(POLL_INTERVAL)
+
+    def _v7_poll_loop(self):
+        """V7 后台轮询线程（与原 sentinel 并行）"""
+        while not self._stop_event.is_set():
+            try:
+                results = self.v7_poll()
+                for r in results:
+                    tc  = r.get('ts_code', '')
+                    sig = r.get('signal', '')
+                    if sig == 'CONFLUENCE_INJECT' and self._can_push(tc, sig):
+                        alert = self._format_action_alert(r)
+                        push_wechat(
+                            f"🔀 共振注入 | {r.get('name','?')} [{r.get('priority','')}]",
+                            alert, module=MODULE
+                        )
+            except Exception as e:
+                log_error("V7 后台轮询", e, MODULE)
+            time.sleep(POLL_INTERVAL)
+
+    def stop(self):
+        self._stop_event.set()
+        log("⏹️ Sentinel V7 停止信号已发送", module=MODULE)
+
+
+if __name__ == '__main__':
+    import signal as _signal
+    shell = SentinelV7Shell()
+
+    def _handle_stop(sig, frame):
+        shell.stop()
+        log("⏹️ Sentinel V7 收到停止信号", module=MODULE)
+
+    _signal.signal(_signal.SIGTERM, _handle_stop)
+    _signal.signal(_signal.SIGINT,  _handle_stop)
+
+    try:
+        shell.run()
+    except KeyboardInterrupt:
+        shell.stop()
+    except Exception as e:
+        log_error("Sentinel V7 异常退出", e, MODULE)
+        import traceback; traceback.print_exc()

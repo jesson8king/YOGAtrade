@@ -27,7 +27,7 @@ BASE_PATH = os.environ.get('YOGA_BASE_PATH', '/Users/guard-pig/Documents/YOGA_SY
 sys.path.insert(0, BASE_PATH)
 
 import yoga_state
-from yoga_runtime import run_python_script
+from yoga_runtime import run_python_script, resolve_python_interpreter
 from yoga_scheduler_specs import build_task_specs, make_task_id
 from yoga_scheduler_store import SchedulerStore
 
@@ -516,8 +516,9 @@ def _run_task(engine_name: str, method: str) -> bool:
         args = parts[1:]
         timeout = TASK_TIMEOUT.get(method, DEFAULT_TIMEOUT)
         arg_text = " ".join(args)
-        _log(f"▶ 直接执行: python3 {script} {arg_text} (超时={timeout}s)")
-        result = run_python_script(script, args, timeout=timeout, cwd=BASE_PATH, python="python3", log=lambda m: _log(m, "ERROR"))
+        runtime_python = resolve_python_interpreter("python3", BASE_PATH)
+        _log(f"▶ 直接执行: {runtime_python} {script} {arg_text} (超时={timeout}s)")
+        result = run_python_script(script, args, timeout=timeout, cwd=BASE_PATH, python=runtime_python, log=lambda m: _log(m, "ERROR"))
         if result.timed_out:
             _log(f"⏰ 直接脚本超时({timeout}s)且已终止进程组: {script}", "ERROR")
         elif result.missing:
@@ -532,8 +533,9 @@ def _run_task(engine_name: str, method: str) -> bool:
         return False
 
     timeout = TASK_TIMEOUT.get(method, DEFAULT_TIMEOUT)
-    _log(f"▶ 执行: {sys.executable} {script} {method} (超时={timeout}s)")
-    result = run_python_script(script, [method], timeout=timeout, cwd=BASE_PATH, python=sys.executable, log=lambda m: _log(m, "ERROR"))
+    runtime_python = resolve_python_interpreter(sys.executable, BASE_PATH)
+    _log(f"▶ 执行: {runtime_python} {script} {method} (超时={timeout}s)")
+    result = run_python_script(script, [method], timeout=timeout, cwd=BASE_PATH, python=runtime_python, log=lambda m: _log(m, "ERROR"))
     if result.timed_out:
         _log(f"⏰ 任务超时({timeout}s)且已终止进程组: {engine_name}.{method}", "ERROR")
     elif result.missing:

@@ -1,0 +1,688 @@
+"""
+yoga_intel.py — YOGA Intel Center V7.0
+情报中心：整合战术文件 + 研报 + 基本面 + 战斗指标，编译成 brief_YYYYMMDD.json。
+由 yoga_feed.py compile 或 22:00 cron 调用。
+
+目录结构（均在 BASE_PATH 下）：
+  intel_feed/       ← feed sync 上传的原始文件（txt/md/pdf/docx）
+  intel/            ← 编译产物 brief_YYYYMMDD.json
+  intel/tactics/    ← 解析后的战术 json
+  intel/reports/    ← 解析后的报告摘要 json
+  intel/fundamentals/ ← 基本面数据 json
+  track/            ← positions.json, moat_config.json
+"""
+
+import os
+import json
+import re
+import datetime
+import time
+import traceback
+
+# ── 路径配置 ─────────────────────────────────────────────
+def _base():
+    candidates = [
+        '/root/jaeger_base',
+        os.path.expanduser('~/.gemini/antigravity/YOGA_V7.0'),
+        os.path.dirname(os.path.abspath(__file__)),
+    ]
+    for p in candidates:
+        if os.path.isdir(p):
+            return p
+    return os.path.dirname(os.path.abspath(__file__))
+
+BASE_PATH    = _base()
+INTEL_PATH   = os.path.join(BASE_PATH, 'intel')
+FUND_PATH    = os.path.join(BASE_PATH, 'intel', 'fundamentals')
+TACTICS_PATH = os.path.join(BASE_PATH, 'intel', 'tactics')
+REPORTS_PATH = os.path.join(BASE_PATH, 'intel', 'reports')
+FEED_PATH    = os.path.join(BASE_PATH, 'intel_feed')
+TRACK_PATH   = os.path.join(BASE_PATH, 'track')
+MOAT_FILE    = os.path.join(TRACK_PATH, 'moat_config.json')
+POSITIONS_FILE = os.path.join(TRACK_PATH, 'positions.json')
+
+for _d in [INTEL_PATH, FUND_PATH, TACTICS_PATH, REPORTS_PATH, FEED_PATH, TRACK_PATH]:
+    os.makedirs(_d, exist_ok=True)
+
+# ── AI / 推送工具 ─────────────────────────────────────────
+SCT_KEY      = 'SCT312120TFpI5LhMo5M48mPt9dlC3xNH0'
+QWEN_KEY     = 'sk-8b2d8fb7238d4805a87007b03d793c2e'
+QWEN_URL     = 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions'
+GEMINI_KEY   = 'AIzaSyB0-m8b7DB_UozF4qbnadgEZRPwFBvUajk'
+DEEPSEEK_KEY = 'sk-efb8465efb9c4cb39028cbdfbb8b25cd'
+DEEPSEEK_URL = 'https://api.deepseek.com/chat/completions'
+TUSHARE_TOKEN = '3ead7fef37444171131558660d8f2a6d9dff1e24457dc2e2ceea7536b122'
+TUSHARE_URL  = 'http://lianghua.nanyangqiankun.top'
+
+
+def push_wechat(title: str, content: str) -> bool:
+    try:
+        import requests
+        r = requests.post(
+            f'https://sctapi.ftqq.com/{SCT_KEY}.send',
+            data={'title': title, 'desp': content},
+            timeout=10
+        )
+        return r.status_code == 200
+    except Exception:
+        return False
+
+
+def call_qwen(prompt: str, max_tokens: int = 1200) -> str | None:
+    try:
+        import requests
+        resp = requests.post(QWEN_URL, json={
+            'model': 'qwen-max',
+            'messages': [{'role': 'user', 'content': prompt}],
+            'max_tokens': max_tokens,
+        }, headers={
+            'Authorization': f'Bearer {QWEN_KEY}',
+            'Content-Type': 'application/json',
+        }, timeout=60)
+        if resp.status_code == 200:
+            return resp.json()['choices'][0]['message']['content']
+    except Exception:
+        pass
+    return None
+
+
+def call_gemini(prompt: str, max_tokens: int = 1200) -> str | None:
+    try:
+        import requests
+        # 获取可用模型
+        ml = requests.get(
+            f'https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_KEY}',
+            timeout=10
+        ).json().get('models', [])
+        model = next((
+            m['name'].replace('models/', '')
+            for m in ml
+            if 'generateContent' in m.get('supportedGenerationMethods', [])
+            and 'gemini-2' in m['name']
+        ), 'gemini-2.0-flash')
+
+        url = f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}'
+        resp = requests.post(url, json={
+            'contents': [{'parts': [{'text': prompt}]}]
+        }, timeout=60)
+        if resp.status_code == 200:
+            return resp.json()['candidates'][0]['content']['parts'][0]['text']
+    except Exception:
+        pass
+    return None
+
+
+def call_deepseek(prompt: str, max_tokens: int = 1200) -> str | None:
+    try:
+        import requests
+        resp = requests.post(DEEPSEEK_URL, json={
+            'model': 'deepseek-reasoner',
+            'messages': [{'role': 'user', 'content': prompt}],
+            'max_tokens': max_tokens,
+        }, headers={
+            'Authorization': f'Bearer {DEEPSEEK_KEY}',
+            'Content-Type': 'application/json',
+        }, timeout=90)
+        if resp.status_code == 200:
+            return resp.json()['choices'][0]['message']['content']
+    except Exception:
+        pass
+    return None
+
+
+def call_ai(prompt: str, max_tokens: int = 1200) -> str | None:
+    """三级降级链：Qwen → Gemini → DeepSeek"""
+    for fn in [call_qwen, call_gemini, call_deepseek]:
+        result = fn(prompt, max_tokens)
+        if result:
+            return result
+    return None
+
+
+def parse_json_from_ai(text: str) -> dict:
+    """从 AI 响应中提取 JSON"""
+    if not text:
+        return {}
+    try:
+        clean = re.sub(r'```json|```', '', text).strip()
+        m = re.search(r'\{[\s\S]*\}', clean)
+        if m:
+            return json.loads(m.group())
+    except Exception:
+        pass
+    return {}
+
+
+# ── Tushare 工具 ──────────────────────────────────────────
+_pro = None
+
+def _get_pro():
+    global _pro
+    if _pro is None:
+        import tushare as ts
+        ts.set_token(TUSHARE_TOKEN)
+        _pro = ts.pro_api(TUSHARE_TOKEN)
+        try:
+            _pro._DataApi__http_url = TUSHARE_URL
+        except Exception:
+            pass
+    return _pro
+
+
+def safe_fetch(func_name: str, **kwargs):
+    try:
+        import pandas as pd
+        pro = _get_pro()
+        fn = getattr(pro, func_name)
+        df = fn(**kwargs)
+        return df if df is not None and not df.empty else pd.DataFrame()
+    except Exception as e:
+        print(f'[Intel] tushare {func_name} 失败: {e}')
+        try:
+            import pandas as pd
+            return pd.DataFrame()
+        except Exception:
+            return None
+
+
+# ── 1. 战术加载与解析 ────────────────────────────────────
+
+def load_tactics() -> list[dict]:
+    """
+    从 intel_feed/ 加载所有含 6 位代码的战术文件（txt/md）。
+    返回 [{'filename': ..., 'content': ...}, ...]
+    """
+    tactics = []
+    if not os.path.exists(FEED_PATH):
+        return tactics
+    for fname in sorted(os.listdir(FEED_PATH)):
+        fpath = os.path.join(FEED_PATH, fname)
+        if not os.path.isfile(fpath):
+            continue
+        if not fname.endswith(('.txt', '.md')):
+            continue
+        if not re.search(r'\d{6}', fname):
+            continue
+        try:
+            with open(fpath, encoding='utf-8', errors='replace') as f:
+                content = f.read()
+            tactics.append({'filename': fname, 'content': content})
+        except Exception:
+            pass
+    return tactics
+
+
+def parse_tactics_with_ai(tactics: list[dict], pos_codes: list[str], new_codes: list[str]) -> dict:
+    """
+    用 AI 解析战术文件，提取结构化战术指令。
+    返回 {'position_tactics': {...}, 'new_stock_tactics': {...}}
+    """
+    if not tactics:
+        return {'position_tactics': {}, 'new_stock_tactics': {}}
+
+    combined = '\n\n'.join(
+        f"=== 文件: {t['filename']} ===\n{t['content'][:1500]}"
+        for t in tactics
+    )
+
+    prompt = f"""你是量化交易助手。请从以下战术文件中提取结构化操作指令，严格按JSON格式输出。
+
+持仓股票代码（重点提取）: {pos_codes}
+新候选股票代码: {new_codes}
+
+战术文件内容:
+{combined[:3000]}
+
+请输出以下JSON格式（所有字段如无信息填null）：
+{{
+  "position_tactics": {{
+    "股票代码": {{
+      "action": "HOLD/ADD/REDUCE/EXIT",
+      "support": "支撑位价格或null",
+      "resistance": "压力位价格或null",
+      "stop_loss": "止损价格或null",
+      "target": "目标价格或null",
+      "notes": "操作备注"
+    }}
+  }},
+  "new_stock_tactics": {{
+    "股票代码": {{
+      "action": "BUY/WATCH/SKIP",
+      "entry_zone": "入场区间如210-215或null",
+      "stop_loss": "止损价格或null",
+      "notes": "操作备注"
+    }}
+  }},
+  "key_watch_points": ["今日关注要点1", "关注要点2"]
+}}
+
+只输出JSON，不要任何解释。"""
+
+    result = call_ai(prompt, max_tokens=1500)
+    parsed = parse_json_from_ai(result or '')
+    if not parsed:
+        return {'position_tactics': {}, 'new_stock_tactics': {}, 'key_watch_points': []}
+    return parsed
+
+
+# ── 2. 研报加载与摘要 ────────────────────────────────────
+
+def load_reports() -> list[dict]:
+    """加载 intel_feed/ 中的非战术文件（pdf/docx/txt无代码）"""
+    reports = []
+    if not os.path.exists(FEED_PATH):
+        return reports
+    for fname in sorted(os.listdir(FEED_PATH)):
+        fpath = os.path.join(FEED_PATH, fname)
+        if not os.path.isfile(fpath):
+            continue
+        if re.search(r'\d{6}', fname):
+            continue   # 跳过战术文件
+        if fname.endswith(('.txt', '.md', '.pdf', '.docx')):
+            try:
+                content = ''
+                if fname.endswith(('.txt', '.md')):
+                    with open(fpath, encoding='utf-8', errors='replace') as f:
+                        content = f.read()[:3000]
+                elif fname.endswith('.pdf'):
+                    try:
+                        import subprocess
+                        r = subprocess.run(['pdftotext', fpath, '-'], capture_output=True, timeout=15)
+                        content = r.stdout.decode('utf-8', errors='replace')[:3000]
+                    except Exception:
+                        content = f'[PDF文件: {fname}，无法解析]'
+                reports.append({'filename': fname, 'content': content})
+            except Exception:
+                pass
+    return reports
+
+
+def summarize_reports(reports: list[dict]) -> dict:
+    """用 AI 摘要研报，提取热点/风险/机会"""
+    if not reports:
+        return {'summary': '', 'hot_sectors': [], 'risk_warnings': [],
+                'opportunities': [], 'key_events_tomorrow': []}
+
+    combined = '\n\n'.join(
+        f"=== {r['filename']} ===\n{r['content'][:1000]}"
+        for r in reports
+    )
+
+    prompt = f"""请分析以下市场研报/新闻，提取关键情报，严格按JSON格式输出：
+
+{combined[:3000]}
+
+请输出：
+{{
+  "summary": "200字以内核心摘要",
+  "hot_sectors": ["热点板块1", "热点板块2", "热点板块3"],
+  "risk_warnings": ["风险提示1", "风险提示2"],
+  "opportunities": ["机会提示1", "机会提示2"],
+  "key_events_tomorrow": ["明日关注事件1", "事件2"]
+}}
+
+只输出JSON，不要任何解释。"""
+
+    result = call_ai(prompt, max_tokens=800)
+    parsed = parse_json_from_ai(result or '')
+    if not parsed:
+        return {'summary': '研报解析失败', 'hot_sectors': [], 'risk_warnings': [],
+                'opportunities': [], 'key_events_tomorrow': []}
+    return parsed
+
+
+# ── 3. 基本面数据抓取 ────────────────────────────────────
+
+def fetch_fundamentals(ts_codes: list[str]) -> dict:
+    """
+    从 tushare 拉取关键基本面数据。
+    返回 {ts_code: {bullish_factors, bearish_factors, fundamental_score, risk_level}}
+    """
+    results = {}
+    if not ts_codes:
+        return results
+
+    today = datetime.date.today()
+    start_3m = (today - datetime.timedelta(days=90)).strftime('%Y%m%d')
+    end_date  = today.strftime('%Y%m%d')
+
+    for tc in ts_codes:
+        try:
+            info = {'ts_code': tc, 'bullish_factors': [], 'bearish_factors': [],
+                    'fundamental_score': 50, 'risk_level': 'MEDIUM'}
+
+            # 基础信息
+            basic = safe_fetch('stock_basic', ts_code=tc, fields='ts_code,name')
+            if basic is not None and not basic.empty:
+                info['name'] = basic.iloc[0].get('name', '')
+
+            # 估值
+            db = safe_fetch('daily_basic', ts_code=tc, start_date=start_3m,
+                            end_date=end_date,
+                            fields='ts_code,trade_date,pe_ttm,pb,total_mv,circ_mv,turnover_rate')
+            if db is not None and not db.empty:
+                latest = db.sort_values('trade_date', ascending=False).iloc[0]
+                pe = float(latest.get('pe_ttm', 0) or 0)
+                pb = float(latest.get('pb', 0) or 0)
+                tr = float(latest.get('turnover_rate', 0) or 0)
+                if 0 < pe < 20:
+                    info['bullish_factors'].append(f'低PE({pe:.1f})')
+                elif pe > 60:
+                    info['bearish_factors'].append(f'高PE({pe:.1f})')
+                if 0 < pb < 1.5:
+                    info['bullish_factors'].append(f'破净/低PB({pb:.2f})')
+                if tr > 10:
+                    info['bullish_factors'].append(f'活跃换手({tr:.1f}%)')
+
+            # 资金流
+            mf = safe_fetch('moneyflow', ts_code=tc, start_date=start_3m,
+                            end_date=end_date,
+                            fields='ts_code,trade_date,buy_elg_amount,sell_elg_amount,buy_lg_amount,sell_lg_amount,net_mf_amount')
+            if mf is not None and not mf.empty:
+                recent5 = mf.sort_values('trade_date', ascending=False).head(5)
+                net_10d = float(recent5['net_mf_amount'].sum()) / 10000 if 'net_mf_amount' in recent5 else 0
+                if net_10d > 0:
+                    info['bullish_factors'].append(f'近5日主力净流入{net_10d:.0f}万')
+                else:
+                    info['bearish_factors'].append(f'近5日主力净流出{abs(net_10d):.0f}万')
+
+            # 热点板块
+            try:
+                concept = safe_fetch('concept_detail', ts_code=tc,
+                                     fields='ts_code,concept_name')
+                if concept is not None and not concept.empty:
+                    info['concept'] = concept['concept_name'].tolist()[:5]
+            except Exception:
+                pass
+
+            # 综合评分
+            score = 50
+            score += len(info['bullish_factors']) * 8
+            score -= len(info['bearish_factors']) * 8
+            info['fundamental_score'] = max(0, min(100, score))
+            info['risk_level'] = 'HIGH' if score < 35 else ('LOW' if score > 65 else 'MEDIUM')
+
+            results[tc] = info
+            time.sleep(0.1)   # 积分保护
+
+        except Exception as e:
+            print(f'[Intel] {tc} 基本面失败: {e}')
+
+    return results
+
+
+# ── 4. 护城河更新 ────────────────────────────────────────
+
+def update_moat_from_tactics(tactics_parsed: dict, all_codes: list[str]) -> dict:
+    """
+    从战术解析结果中提取 support/resistance，更新 moat_config.json。
+    """
+    moat_config = {}
+    if os.path.exists(MOAT_FILE):
+        try:
+            with open(MOAT_FILE, encoding='utf-8') as f:
+                moat_config = json.load(f)
+        except Exception:
+            pass
+
+    for section in ['position_tactics', 'new_stock_tactics']:
+        for code, entry in tactics_parsed.get(section, {}).items():
+            code6 = code.split('.')[0]
+            support    = entry.get('support')
+            resistance = entry.get('resistance')
+            stop_loss  = entry.get('stop_loss')
+
+            if support or resistance:
+                low = high = None
+                for v in [support, stop_loss]:
+                    if v:
+                        nums = re.findall(r'\d+(?:\.\d+)?', str(v))
+                        if nums:
+                            low = float(nums[0])
+                            break
+                for v in [resistance]:
+                    if v:
+                        nums = re.findall(r'\d+(?:\.\d+)?', str(v))
+                        if nums:
+                            high = float(nums[0])
+                            break
+                if low or high:
+                    moat_config[code6] = {
+                        'moat_low':  low  or (high * 0.95 if high else 0),
+                        'moat_high': high or (low  * 1.05 if low  else 0),
+                        'source':    'intel_auto',
+                        'updated':   datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
+                    }
+
+    # 原子写入
+    try:
+        tmp = MOAT_FILE + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(moat_config, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, MOAT_FILE)
+    except Exception as e:
+        print(f'[Intel] moat_config 保存失败: {e}')
+
+    return moat_config
+
+
+# ── 板块强弱数据加载 ────────────────────────────────────────
+
+def _load_sector_strength() -> dict:
+    """
+    加载 jaeger_sector.py 在 21:10 生成的板块强弱数据。
+    返回 {'date', 'strong': [...], 'weak': [...], 'neutral': [...]}
+    找不到或过期返回空结构，不影响主流程。
+    """
+    sector_file = os.path.join(BASE_PATH, 'track', 'sector_strength.json')
+    empty = {'date': '', 'strong': [], 'weak': [], 'neutral': []}
+    if not os.path.exists(sector_file):
+        print('  [Sector] sector_strength.json 不存在，跳过板块注入')
+        return empty
+    try:
+        import json
+        with open(sector_file, encoding='utf-8') as f:
+            data = json.load(f)
+        # 日期有效性检查：接受今日或昨日（T+0 22:00跑，数据是当日21:10的）
+        today = datetime.date.today().strftime('%Y%m%d')
+        yesterday = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y%m%d')
+        data_date = str(data.get('date', ''))
+        if data_date not in (today, yesterday):
+            print(f'  [Sector] 板块数据日期({data_date})非今日/昨日，跳过注入')
+            return empty
+        # 标准化字段：兼容 jaeger_sector.py 的输出格式
+        strong  = data.get('strong', [])
+        weak    = data.get('weak', [])
+        neutral = data.get('neutral', [])
+        # 兼容旧格式（industry/score直接在顶层list里）
+        def _normalize(lst):
+            result = []
+            for item in lst:
+                if isinstance(item, dict):
+                    result.append({
+                        'industry': item.get('industry', item.get('name', '')),
+                        'score':    item.get('score', item.get('total_score', 0)),
+                        'detail':   item.get('detail', ''),
+                    })
+                elif isinstance(item, str):
+                    result.append({'industry': item, 'score': 0, 'detail': ''})
+            return result
+        return {
+            'date':    data_date,
+            'strong':  _normalize(strong),
+            'weak':    _normalize(weak),
+            'neutral': _normalize(neutral),
+            'raw':     data,
+        }
+    except Exception as e:
+        print(f'  [Sector] 板块数据加载失败: {e}')
+        return empty
+
+
+
+# ── 5. 读取持仓信息 ──────────────────────────────────────
+
+def _load_positions() -> dict:
+    if not os.path.exists(POSITIONS_FILE):
+        return {'positions': [], 'watch_list': []}
+    try:
+        with open(POSITIONS_FILE, encoding='utf-8') as f:
+            return json.load(f)
+    except Exception:
+        return {'positions': [], 'watch_list': []}
+
+
+# ── 6. 编译 brief ────────────────────────────────────────
+
+def compile_summary(tactics_parsed: dict) -> str:
+    """生成用于微信推送的简短摘要"""
+    lines = []
+    pos = tactics_parsed.get('position_tactics', {})
+    if pos:
+        lines.append(f"持仓{len(pos)}只战术已更新")
+    new = tactics_parsed.get('new_stock_tactics', {})
+    if new:
+        lines.append(f"新标的{len(new)}只")
+    kw = tactics_parsed.get('key_watch_points', [])
+    if kw:
+        lines.extend(kw[:2])
+    return ' | '.join(lines) if lines else '情报编译完成'
+
+
+def compile_brief() -> dict:
+    """
+    核心入口：整合所有情报源，编译 brief_YYYYMMDD.json。
+    被 yoga_feed.py compile 调用。
+    """
+    date_str = datetime.datetime.now().strftime('%Y%m%d')
+    print(f'============================================================')
+    print(f' YOGA Intel Center V7.0 — 编译 {date_str}')
+    print(f'============================================================')
+
+    pos_data   = _load_positions()
+    pos_codes  = [p['ts_code'] for p in pos_data.get('positions', [])]
+    watch_codes = [w['ts_code'] for w in pos_data.get('watch_list', [])]
+    all_codes  = list(set(pos_codes + watch_codes))
+
+    # ── Step 1: 战术解析
+    print('[1/5] 加载并解析战术文件...')
+    tactics_raw    = load_tactics()
+    new_codes      = list(set(
+        re.findall(r'[036]\d{5}', ' '.join(t['filename'] for t in tactics_raw))
+    ))
+    tactics_parsed = parse_tactics_with_ai(tactics_raw, pos_codes, new_codes)
+    print(f'  持仓战术: {len(tactics_parsed.get("position_tactics",{}))} 只')
+    print(f'  新标的战术: {len(tactics_parsed.get("new_stock_tactics",{}))} 只')
+
+    # ── Step 2.5: 板块强弱数据（sector_strength.json，21:10已生成）
+    print('[2.5/5] 加载板块强弱数据...')
+    sector_strength_data = _load_sector_strength()
+    print(f'  板块数据: 强势{len(sector_strength_data.get("strong",[]))}个 '
+          f'弱势{len(sector_strength_data.get("weak",[]))}个')
+
+    # ── Step 2: 研报摘要
+    print('[2/5] 加载并摘要研报...')
+    reports       = load_reports()
+    intelligence  = summarize_reports(reports)
+    print(f'  研报数量: {len(reports)} 份')
+
+    # ── Step 3: 基本面数据（只拉持仓和新标的，控制积分消耗）
+    print('[3/5] 拉取基本面数据...')
+    fund_codes  = (pos_codes + new_codes)[:20]   # 最多20只
+    fundamentals = fetch_fundamentals(fund_codes)
+    print(f'  基本面获取: {len(fundamentals)} 只')
+
+    # ── Step 4: 护城河更新
+    print('[4/5] 更新护城河配置...')
+    moat_config = update_moat_from_tactics(tactics_parsed, all_codes)
+    print(f'  护城河配置: {len(moat_config)} 只')
+
+    # ── Step 5: 战斗指标 sniper prompts（来自 yoga_combat）
+    print('[5/5] 生成狙击手 prompt...')
+    sniper_prompts = ''
+    try:
+        from yoga_combat import CombatEngine
+        relay_url = 'http://127.0.0.1:5088'
+        relay_secret = 'jaeger_2026_zygz'
+        combat = CombatEngine(relay_url, relay_secret, base_path=BASE_PATH,
+                               tushare_token=TUSHARE_TOKEN)
+        combat.load_moat()
+        if all_codes:
+            codes_6 = [c.split('.')[0] for c in all_codes]
+            snaps = combat.fetch_full_snapshot(codes_6)
+            for snap in snaps:
+                code6 = snap.get('code', '')
+                if code6:
+                    combat.scan(code6, snap)
+            sniper_prompts = combat.generate_all_sniper_prompts()
+    except Exception as e:
+        print(f'  [跳过] 战斗指标: {e}')
+
+    # ── 板块强弱驱动 hot_sectors / weak_sectors
+    # 优先用 sector_strength 强势板块，再用研报 AI 摘要补充（去重）
+    sector_hot = [s['industry'] for s in sector_strength_data.get('strong', [])]
+    report_hot = intelligence.get('hot_sectors', [])
+    merged_hot = sector_hot.copy()
+    for h in report_hot:
+        if h not in merged_hot:
+            merged_hot.append(h)
+    intelligence['hot_sectors']  = merged_hot[:8]   # 最多8个
+    intelligence['weak_sectors'] = [s['industry'] for s in sector_strength_data.get('weak', [])]
+    intelligence['sector_data_date'] = sector_strength_data.get('date', '')
+
+    # ── 组装 brief
+    brief = {
+
+        'compiled_at': datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        'version': 'V7.0',
+        'trade_date': date_str,
+        'tactics': tactics_parsed,
+        'intelligence': {
+            'ai_summary_for_prompt': intelligence.get('summary', ''),
+            'hot_sectors':          intelligence.get('hot_sectors', []),
+            'risk_warnings':        intelligence.get('risk_warnings', []),
+            'opportunities':        intelligence.get('opportunities', []),
+            'key_events_tomorrow':  intelligence.get('key_events_tomorrow', []),
+            'report_count':         len(reports),
+        },
+        'fundamentals': {tc: info for tc, info in fundamentals.items()},
+        'sniper_prompts': sniper_prompts,
+        'moat_config': moat_config,
+        'sector_strength': {
+            'date':    sector_strength_data.get('date', ''),
+            'strong':  sector_strength_data.get('strong', []),
+            'weak':    sector_strength_data.get('weak', []),
+            'neutral': sector_strength_data.get('neutral', []),
+        },
+    }
+
+    # 原子写入
+    brief_file = os.path.join(INTEL_PATH, f'brief_{date_str}.json')
+    tmp = brief_file + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(brief, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, brief_file)
+
+    summary_msg = compile_summary(tactics_parsed)
+    print(f'\n✅ Brief 编译完成 → {brief_file}')
+    push_wechat('🧠 YOGA Intel 编译完成', summary_msg)
+
+    return brief
+
+
+# ── CLI ───────────────────────────────────────────────────
+
+if __name__ == '__main__':
+    import sys
+    try:
+        import tushare
+        import pandas
+    except ImportError as e:
+        print(f'⚠️  依赖缺失: {e}')
+
+    try:
+        brief = compile_brief()
+        hot = brief.get('intelligence', {}).get('hot_sectors', [])
+        print(f'\n热点板块: {hot}')
+    except Exception:
+        traceback.print_exc()

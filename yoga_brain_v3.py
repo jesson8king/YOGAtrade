@@ -12,7 +12,7 @@ V2.1 → V3.0 升级:
 ============================================================
 """
 
-import os, glob, sys, time
+import os, glob, sys, time, hashlib
 import pandas as pd
 import requests
 import json
@@ -352,6 +352,112 @@ TUSHARE_URL   = get_config('tushare_url', 'http://api.tushare.pro')
 OUTPUT_PATH = '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base/output'
 BASE_PATH  = '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base'
 TRACK_PATH  = '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base/track'
+BRAIN_RESULT_CACHE_FILE = os.path.join(TRACK_PATH, 'brain_result_cache.json')
+BRAIN_RESULT_CACHE_TTL_SECONDS = 1800
+BRAIN_RESULT_CACHE_MAX_ENTRIES = 32
+
+
+def _brain_cache_signature(auction_summary, stock_data_list, env_info, gate_direct_picks):
+    normalized_candidates = []
+    for name_ts, _data_text, extras in stock_data_list or []:
+        normalized_candidates.append({
+            'name_ts': str(name_ts or ''),
+            'ts_code': str(extras.get('ts_code', '') or ''),
+            'source': str(extras.get('source', '') or ''),
+            'trade_style': str(extras.get('trade_style', '') or ''),
+            'inst_score': extras.get('inst_score'),
+            'prefilter_score': extras.get('prefilter_score'),
+            'prefilter_status': extras.get('prefilter_status'),
+            'lupm_score': extras.get('lupm_score'),
+            'lupm_data_quality': extras.get('lupm_data_quality'),
+            'l2_risk_label': extras.get('l2_risk_label'),
+            'l2_veto': bool(extras.get('l2_veto', False)),
+            'recall_path_count': extras.get('recall_path_count'),
+        })
+
+    normalized_gate = []
+    for pick in gate_direct_picks or []:
+        normalized_gate.append({
+            'ts_code': str(pick.get('ts_code', '') or ''),
+            'action': str(pick.get('action', '') or ''),
+            'reason': str(pick.get('reason', '') or ''),
+            'decision': str((pick.get('ai_gate') or {}).get('decision', '') or ''),
+        })
+
+    payload = {
+        'auction_summary': str(auction_summary or ''),
+        'env_score': env_info.get('env_score'),
+        'env_desc': env_info.get('env_desc'),
+        'stale_flags': env_info.get('stale_flags', []),
+        'data_freshness': env_info.get('data_freshness', {}),
+        'candidates': normalized_candidates,
+        'gate_direct_picks': normalized_gate,
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+    return hashlib.md5(raw.encode('utf-8')).hexdigest()
+
+
+def _brain_cache_load():
+    try:
+        if os.path.exists(BRAIN_RESULT_CACHE_FILE):
+            with open(BRAIN_RESULT_CACHE_FILE, 'r', encoding='utf-8') as fh:
+                data = json.load(fh)
+            if isinstance(data, dict) and isinstance(data.get('entries'), list):
+                return data
+    except Exception:
+        pass
+    return {'entries': []}
+
+
+def _brain_cache_save(cache_data):
+    os.makedirs(TRACK_PATH, exist_ok=True)
+    tmp_path = BRAIN_RESULT_CACHE_FILE + '.tmp'
+    with open(tmp_path, 'w', encoding='utf-8') as fh:
+        json.dump(cache_data, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, BRAIN_RESULT_CACHE_FILE)
+
+
+def _brain_cache_get(signature, now_ts):
+    cache_data = _brain_cache_load()
+    fresh_entries = []
+    hit_entry = None
+    for entry in cache_data.get('entries', []):
+        created_ts = float(entry.get('created_ts', 0) or 0)
+        if now_ts - created_ts > BRAIN_RESULT_CACHE_TTL_SECONDS:
+            continue
+        fresh_entries.append(entry)
+        if entry.get('signature') == signature:
+            hit_entry = entry
+
+    if len(fresh_entries) != len(cache_data.get('entries', [])):
+        cache_data['entries'] = fresh_entries
+        _brain_cache_save(cache_data)
+
+    if not hit_entry:
+        return None
+    return hit_entry
+
+
+def _brain_cache_put(signature, decision, readable_result, now_ts, candidate_count, gate_direct_count):
+    cache_data = _brain_cache_load()
+    fresh_entries = []
+    for entry in cache_data.get('entries', []):
+        created_ts = float(entry.get('created_ts', 0) or 0)
+        if now_ts - created_ts <= BRAIN_RESULT_CACHE_TTL_SECONDS and entry.get('signature') != signature:
+            fresh_entries.append(entry)
+
+    fresh_entries.append({
+        'signature': signature,
+        'created_ts': now_ts,
+        'created_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        'candidate_count': int(candidate_count),
+        'gate_direct_count': int(gate_direct_count),
+        'decision': decision,
+        'readable_result': readable_result,
+    })
+    fresh_entries = sorted(fresh_entries, key=lambda item: float(item.get('created_ts', 0) or 0), reverse=True)
+    cache_data['entries'] = fresh_entries[:BRAIN_RESULT_CACHE_MAX_ENTRIES]
+    _brain_cache_save(cache_data)
 TOP_N = 5  # 给AI看5只，让AI自己挑最多3只推荐
 
 END_DATE      = datetime.now().strftime('%Y%m%d')
@@ -1797,7 +1903,7 @@ def _pick_name_from_section(name_ts: str, extras: dict) -> str:
 def _gate_direct_pick(name_ts: str, extras: dict, verdict) -> dict:
     decision_value = getattr(verdict.decision, "value", str(verdict.decision))
     action = verdict.suggested_action or ("WATCH" if decision_value == "BUDGET_BLOCK" else "REJECT")
-    return {
+    return _merge_v32_pick_fields({
         "ts_code": str(extras.get("ts_code", "") or ""),
         "name": _pick_name_from_section(name_ts, extras),
         "action": action,
@@ -1809,7 +1915,36 @@ def _gate_direct_pick(name_ts: str, extras: dict, verdict) -> dict:
             "composite_score": verdict.composite_score,
             "reason": verdict.reason,
         },
-    }
+    }, extras)
+
+
+def _merge_v32_pick_fields(pick: dict, extras: dict) -> dict:
+    merged = dict(pick)
+    if extras.get("_ai_gate"):
+        merged["ai_gate"] = dict(extras.get("_ai_gate") or {})
+
+    direct_keys = (
+        "prefilter_score",
+        "prefilter_status",
+        "lupm_score",
+        "lupm_data_quality",
+        "limit_up_prob",
+        "overnight_premium_score",
+        "l2_risk_label",
+        "recall_path_count",
+        "source",
+        "trade_style",
+    )
+    for key in direct_keys:
+        if key in extras:
+            merged[key] = extras.get(key)
+
+    merged["l2_veto"] = bool(extras.get("l2_veto", merged.get("l2_veto", False)))
+    if extras.get("data_freshness") and "data_freshness" not in merged:
+        merged["data_freshness"] = extras.get("data_freshness")
+    if extras.get("stale_flags") and "stale_flags" not in merged:
+        merged["stale_flags"] = extras.get("stale_flags")
+    return merged
 
 
 def _build_xgb_features_for_pick(pick: dict, extras: dict) -> dict:
@@ -1844,6 +1979,7 @@ def _apply_v32_decision_guards(decision_json: dict, stock_data_list: list, env_i
     guard_count = 0
     for pick in decision_json.get("picks", []):
         extras = _extras_for_pick(pick, lookup)
+        pick.update(_merge_v32_pick_fields(pick, extras))
         pick["action"] = str(pick.get("action", "WATCH") or "WATCH").upper()
         notes = []
 
@@ -2805,6 +2941,19 @@ def ai_decision(auction_summary, stock_data_list, env_info):
                 return node_c
             return None
 
+    cache_now_ts = time.time()
+    cache_signature = _brain_cache_signature(auction_summary, stock_data_list, env_info, _gate_direct_picks)
+    cached_brain_result = _brain_cache_get(cache_signature, cache_now_ts)
+    if cached_brain_result:
+        cached_decision = cached_brain_result.get('decision')
+        cached_readable = cached_brain_result.get('readable_result', '')
+        print(
+            f"  ♻️ [V32] Brain结果缓存命中: "
+            f"{cached_brain_result.get('candidate_count', 0)}只候选 / "
+            f"{cached_brain_result.get('gate_direct_count', 0)}只门禁直出"
+        )
+        return cached_decision, cached_readable
+
     def _parse_one_json_result(raw_text):
         """解析单次 R1 返回的 JSON，返回 picks list 或 None"""
         payload = _extract_decision_payload(raw_text)
@@ -3102,6 +3251,19 @@ def ai_decision(auction_summary, stock_data_list, env_info):
     # V18.1: 合并溢出候选的自动REJECT到 decision 中
     # V18.1: 分批策略下无需溢出合并（所有候选均已被AI分析）
 
+    if decision:
+        try:
+            _brain_cache_put(
+                cache_signature,
+                decision,
+                readable_result,
+                cache_now_ts,
+                len(stock_data_list),
+                len(_gate_direct_picks),
+            )
+        except Exception as cache_err:
+            print(f"  ⚠️ [V32] Brain结果缓存写入失败: {cache_err}")
+
     return decision, readable_result
 
 
@@ -3229,9 +3391,25 @@ def save_investment_signals(decision, env_info):
             # 环境快照
             'env_score': env_info.get('env_score', 50),
             'env_desc': env_info.get('env_desc', ''),
+            'data_freshness': env_info.get('data_freshness', {}),
+            'stale_flags': env_info.get('stale_flags', []),
 
             # P2 覆盖标记
             'p2_override': pick.get('p2_override', ''),
+
+            # V32 审计透传
+            'v32_audit': {
+                'ai_gate': pick.get('ai_gate', {}),
+                'prefilter_score': pick.get('prefilter_score'),
+                'prefilter_status': pick.get('prefilter_status', ''),
+                'lupm_score': pick.get('lupm_score'),
+                'lupm_data_quality': pick.get('lupm_data_quality'),
+                'l2_risk_label': pick.get('l2_risk_label', ''),
+                'l2_veto': bool(pick.get('l2_veto', False)),
+                'recall_path_count': pick.get('recall_path_count'),
+                'source': pick.get('source', ''),
+                'trade_style': pick.get('trade_style', ''),
+            },
 
             # 信号生命周期（P5 Signal Tracker 预留）
             'status': 'ACTIVE',            # ACTIVE/STRENGTHENED/WEAKENED/FALSIFIED
@@ -3249,6 +3427,8 @@ def save_investment_signals(decision, env_info):
         'total_signals': len(signals),
         'market_ok': decision.get('market_ok', False),
         'market_comment': decision.get('market_comment', ''),
+        'data_freshness': env_info.get('data_freshness', {}),
+        'stale_flags': env_info.get('stale_flags', []),
         'signals': signals,
     }
 

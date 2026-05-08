@@ -1,0 +1,301 @@
+"""
+yoga_loader.py — YOGA Intel Loader V7.0
+从 intel/brief_YYYYMMDD.json 读取情报，向 AI prompt 注入上下文。
+
+接口：
+  import yoga_loader
+  ctx  = yoga_loader.get_intel_context()              # AI prompt 完整上下文字符串
+  brief= yoga_loader.load_brief()                     # 原始 brief dict
+  fund = yoga_loader.get_fundamental("000001.SZ")     # 个股基本面
+  tac  = yoga_loader.get_position_tactic("000001.SZ") # 战术指令
+  adj  = yoga_loader.get_score_adj("000001.SZ")       # 评分修正
+  secs = yoga_loader.get_hot_sectors()                # 热点板块
+  tips = yoga_loader.get_risk_warnings()              # 风险提示
+  snip = yoga_loader.get_sniper_prompts()             # 所有狙击手 prompt
+  snip1= yoga_loader.get_sniper_prompt_for_stock("000001.SZ")
+"""
+
+import os
+import json
+import datetime
+
+# ── 路径 ────────────────────────────────────────────────
+def _base():
+    """自动探测 BASE_PATH（兼容本地/VPS）"""
+    candidates = [
+        '/root/jaeger_base',
+        os.path.expanduser('~/.gemini/antigravity/YOGA_V7.0'),
+        os.path.dirname(os.path.abspath(__file__)),
+    ]
+    for p in candidates:
+        if os.path.isdir(p):
+            return p
+    return os.path.dirname(os.path.abspath(__file__))
+
+BASE_PATH  = _base()
+INTEL_PATH = os.path.join(BASE_PATH, 'intel')
+
+
+def _brief_path(date_str: str = '') -> str:
+    if not date_str:
+        date_str = datetime.datetime.now().strftime('%Y%m%d')
+    return os.path.join(INTEL_PATH, f'brief_{date_str}.json')
+
+
+def load_brief(date_str: str = '') -> dict:
+    """加载今日 brief，找不到则返回空 dict"""
+    path = _brief_path(date_str)
+    if not os.path.exists(path):
+        # 尝试最近3天
+        for delta in [1, 2, 3]:
+            d = (datetime.date.today() - datetime.timedelta(days=delta)).strftime('%Y%m%d')
+            p = _brief_path(d)
+            if os.path.exists(p):
+                try:
+                    with open(p, encoding='utf-8') as f:
+                        return json.load(f)
+                except Exception:
+                    pass
+        return {}
+    try:
+        with open(path, encoding='utf-8') as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def get_intel_context(max_chars: int = 3000) -> str:
+    """
+    生成注入 AI prompt 的完整情报上下文字符串。
+    包含：AI摘要 + 热点板块 + 风险 + 战术 + 狙击手 prompt
+    """
+    b = load_brief()
+    if not b:
+        return ''
+
+    parts = []
+
+    # AI 摘要
+    summary = b.get('intelligence', {}).get('ai_summary_for_prompt', '')
+    if summary:
+        parts.append(f"【今日情报摘要】\n{summary}")
+
+    # 热点板块
+    hot = b.get('intelligence', {}).get('hot_sectors', [])
+    if hot:
+        parts.append(f"【热点板块】{' | '.join(hot[:5])}")
+
+    # 板块强弱（来自量化数据，优先级高于研报摘要）
+    ss = b.get('sector_strength', {})
+    strong_secs = [s['industry'] for s in ss.get('strong', []) if s.get('industry')]
+    weak_secs   = [s['industry'] for s in ss.get('weak', [])   if s.get('industry')]
+    if strong_secs or weak_secs:
+        sec_line = ''
+        if strong_secs:
+            sec_line += f"强势: {' | '.join(strong_secs[:4])}"
+        if weak_secs:
+            sec_line += ('  ' if sec_line else '') + f"弱势: {' | '.join(weak_secs[:3])}"
+        parts.append(f"【板块强弱】{sec_line}")
+
+    # 风险提示
+    risks = b.get('intelligence', {}).get('risk_warnings', [])
+    if risks:
+        parts.append(f"【风险提示】{'；'.join(risks[:3])}")
+
+    # 机会
+    opps = b.get('intelligence', {}).get('opportunities', [])
+    if opps:
+        parts.append(f"【机会提示】{'；'.join(opps[:3])}")
+
+    # 明日关注事件
+    events = b.get('intelligence', {}).get('key_events_tomorrow', [])
+    if events:
+        parts.append(f"【明日关注】{'；'.join(events[:3])}")
+
+    # 战术指令（持仓）
+    tactics = b.get('tactics', {})
+    pos_tac = tactics.get('position_tactics', {})
+    if pos_tac:
+        tac_lines = ['【持仓战术】']
+        for code, t in list(pos_tac.items())[:6]:
+            action  = t.get('action', '')
+            support = t.get('support', '')
+            sl      = t.get('stop_loss', '')
+            notes   = t.get('notes', '')
+            tac_lines.append(
+                f"  {code}: {action}"
+                + (f" | 支撑:{support}" if support else '')
+                + (f" | 止损:{sl}" if sl else '')
+                + (f" | {notes}" if notes else '')
+            )
+        parts.append('\n'.join(tac_lines))
+
+    # 新标的战术
+    new_tac = tactics.get('new_stock_tactics', {})
+    if new_tac:
+        nt_lines = ['【新标的战术】']
+        for code, t in list(new_tac.items())[:4]:
+            action = t.get('action', '')
+            entry  = t.get('entry_zone', '')
+            sl     = t.get('stop_loss', '')
+            notes  = t.get('notes', '')
+            nt_lines.append(
+                f"  {code}: {action}"
+                + (f" | 入场:{entry}" if entry else '')
+                + (f" | 止损:{sl}" if sl else '')
+                + (f" | {notes}" if notes else '')
+            )
+        parts.append('\n'.join(nt_lines))
+
+    # 狙击手 prompt（CombatEngine 生成的）
+    sniper = b.get('sniper_prompts', '')
+    if sniper:
+        parts.append(f"【盘中战斗指标】\n{sniper}")
+
+    result = '\n\n'.join(parts)
+    if len(result) > max_chars:
+        result = result[:max_chars] + '\n...(情报截断)'
+    return result
+
+
+def get_fundamental(ts_code: str) -> dict:
+    """获取个股基本面数据"""
+    b = load_brief()
+    funds = b.get('fundamentals', {})
+    return funds.get(ts_code, funds.get(ts_code.split('.')[0], {}))
+
+
+def get_position_tactic(ts_code: str) -> dict:
+    """获取个股战术指令"""
+    b = load_brief()
+    tactics = b.get('tactics', {})
+
+    # 先查持仓战术
+    pos = tactics.get('position_tactics', {})
+    code6 = ts_code.split('.')[0]
+    if ts_code in pos:
+        return pos[ts_code]
+    if code6 in pos:
+        return pos[code6]
+
+    # 再查新标的
+    new = tactics.get('new_stock_tactics', {})
+    if ts_code in new:
+        return new[ts_code]
+    if code6 in new:
+        return new[code6]
+
+    return {}
+
+
+def get_score_adj(ts_code: str) -> int:
+    """
+    返回该标的的评分修正值（-15 ~ +15）。
+    基于基本面评分和战术指令方向综合。
+    """
+    fund = get_fundamental(ts_code)
+    tac  = get_position_tactic(ts_code)
+
+    score = 0
+
+    # 基本面修正
+    fs = fund.get('fundamental_score', 0)
+    if isinstance(fs, (int, float)):
+        score += int(fs * 0.3)   # 基本面满分100，折算到±15
+
+    # 战术方向修正
+    action = tac.get('action', '').upper()
+    if 'BUY' in action or '买' in action or 'HOLD' in action:
+        score += 5
+    elif 'SELL' in action or '卖' in action or 'EXIT' in action:
+        score -= 5
+    elif 'WATCH' in action:
+        score += 2
+
+    # 风险等级修正
+    risk = fund.get('risk_level', '').upper()
+    if risk == 'HIGH':
+        score -= 5
+    elif risk == 'LOW':
+        score += 3
+
+    return max(-15, min(15, score))
+
+
+def get_hot_sectors() -> list:
+    """
+    返回今日热点板块列表。
+    优先来自 sector_strength.strong（量化数据），兜底用 intelligence.hot_sectors（AI研报摘要）。
+    """
+    b = load_brief()
+    ss = b.get('sector_strength', {})
+    strong = [s['industry'] for s in ss.get('strong', []) if s.get('industry')]
+    if strong:
+        return strong
+    return b.get('intelligence', {}).get('hot_sectors', [])
+
+def get_sector_strength() -> dict:
+    """
+    返回板块强弱数据。
+    格式：{'strong': [{'industry': ..., 'score': ...}], 'weak': [...], 'neutral': [...], 'date': ...}
+    """
+    b = load_brief()
+    return b.get('sector_strength', {'strong': [], 'weak': [], 'neutral': [], 'date': ''})
+
+
+def get_weak_sectors() -> list:
+    """返回今日弱势板块列表"""
+    b = load_brief()
+    # 优先用 sector_strength，兜底用 intelligence.weak_sectors
+    ss = b.get('sector_strength', {})
+    weak_from_ss = [s['industry'] for s in ss.get('weak', [])]
+    if weak_from_ss:
+        return weak_from_ss
+    return b.get('intelligence', {}).get('weak_sectors', [])
+
+
+
+
+def get_risk_warnings() -> list:
+    """返回今日风险提示列表"""
+    b = load_brief()
+    return b.get('intelligence', {}).get('risk_warnings', [])
+
+
+def get_sniper_prompts() -> str:
+    """返回所有狙击手 prompt 文本"""
+    b = load_brief()
+    sniper = b.get('sniper_prompts', '')
+    return sniper.strip() if sniper else ''
+
+
+def get_sniper_prompt_for_stock(ts_code: str) -> str:
+    """返回单只股票的狙击手 prompt"""
+    all_prompts = get_sniper_prompts()
+    if not all_prompts:
+        return ''
+    code6 = ts_code.split('.')[0]
+    blocks = all_prompts.split('\n')
+    result = []
+    in_block = False
+    for line in blocks:
+        if line.startswith(code6 + ':') or line.startswith(ts_code + ':'):
+            in_block = True
+        if in_block:
+            result.append(line)
+            if line.strip() == '' and result:
+                break
+    return '\n'.join(result).strip()
+
+
+# ── 自检 ─────────────────────────────────────────────────
+if __name__ == '__main__':
+    b = load_brief()
+    compiled = b.get('compiled_at', '无')
+    print(f"YOGA Loader | 今日 brief: {compiled}")
+    ctx = get_intel_context()
+    if ctx:
+        print(f"Intel 上下文: {len(ctx)} 字符")
+        print(ctx[:500])
+    else:
+        print("⚠️  无今日 brief，请先运行 feed sync")

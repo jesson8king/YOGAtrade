@@ -1,0 +1,445 @@
+{
+  "schema_version": "sentinel_v2",
+  "report_id": "sentinel_20260429_phase2",
+  "generated_at": "2026-04-29T08:12:08.039865",
+  "phase": 2,
+  "is_final": true,
+  "data_quality": {
+    "level": "PARTIAL",
+    "kpl_static": true,
+    "kpl_pulse": false,
+    "kpl_xray": true
+  },
+  "market_context": {
+    "temperature": 50.0,
+    "regime": "NEUTRAL",
+    "temp_source": "proxy"
+  },
+  "candidates": [
+    {
+      "code": "600110.SH",
+      "name": "诺德股份",
+      "action": "WATCH",
+      "tech_score": 50.0,
+      "yesterday_pct": 0.0,
+      "kpl_data": {
+        "auction_rank": 999,
+        "auction_pct": 0.0,
+        "auction_volume": 0.0,
+        "limit_up_prob": 0.0
+      },
+      "risk_assessment": {
+        "level": "HIGH",
+        "regime": "NEUTRAL",
+        "adjusted_score": 50.0,
+        "temp_factor": 0.0,
+        "explain": "技术分50.0 + 温度50.0(NEUTRAL+0.0) → HIGH",
+        "level_phase1": "HIGH",
+        "level_changed": false
+      }
+    },
+    {
+      "code": "300236.SZ",
+      "name": "上海新阳",
+      "action": "WATCH",
+      "tech_score": 50.0,
+      "yesterday_pct": 0.0,
+      "kpl_data": {
+        "auction_rank": 999,
+        "auction_pct": 0.0,
+        "auction_volume": 0.0,
+        "limit_up_prob": 0.0
+      },
+      "risk_assessment": {
+        "level": "HIGH",
+        "regime": "NEUTRAL",
+        "adjusted_score": 50.0,
+        "temp_factor": 0.0,
+        "explain": "技术分50.0 + 温度50.0(NEUTRAL+0.0) → HIGH",
+        "level_phase1": "HIGH",
+        "level_changed": false
+      }
+    },
+    {
+      "code": "603324.SH",
+      "name": "盛剑科技",
+      "action": "WATCH",
+      "tech_score": 50.0,
+      "yesterday_pct": 0.0,
+      "kpl_data": {
+        "auction_rank": 999,
+        "auction_pct": 0.0,
+        "auction_volume": 0.0,
+        "limit_up_prob": 0.0
+      },
+      "risk_assessment": {
+        "level": "HIGH",
+        "regime": "NEUTRAL",
+        "adjusted_score": 50.0,
+        "temp_factor": 0.0,
+        "explain": "技术分50.0 + 温度50.0(NEUTRAL+0.0) → HIGH",
+        "level_phase1": "HIGH",
+        "level_changed": false
+      }
+    },
+    {
+      "code": "605228.SH",
+      "name": "神通科技",
+      "action": "WATCH",
+      "tech_score": 50.0,
+      "yesterday_pct": 0.0,
+      "kpl_data": {
+        "auction_rank": 999,
+        "auction_pct": 0.0,
+        "auction_volume": 0.0,
+        "limit_up_prob": 0.0
+      },
+      "risk_assessment": {
+        "level": "HIGH",
+        "regime": "NEUTRAL",
+        "adjusted_score": 50.0,
+        "temp_factor": 0.0,
+        "explain": "技术分50.0 + 温度50.0(NEUTRAL+0.0) → HIGH",
+        "level_phase1": "HIGH",
+        "level_changed": false
+      }
+    },
+    {
+      "code": "300843.SZ",
+      "name": "胜蓝股份",
+      "action": "WATCH",
+      "tech_score": 50.0,
+      "yesterday_pct": 0.0,
+      "kpl_data": {
+        "auction_rank": 999,
+        "auction_pct": 0.0,
+        "auction_volume": 0.0,
+        "limit_up_prob": 0.0
+      },
+      "risk_assessment": {
+        "level": "HIGH",
+        "regime": "NEUTRAL",
+        "adjusted_score": 50.0,
+        "temp_factor": 0.0,
+        "explain": "技术分50.0 + 温度50.0(NEUTRAL+0.0) → HIGH",
+        "level_phase1": "HIGH",
+        "level_changed": false
+      }
+    },
+    {
+      "code": "600845.SH",
+      "name": "宝信软件",
+      "action": "WATCH",
+      "tech_score": 50.0,
+      "yesterday_pct": 0.0,
+      "kpl_data": {
+        "auction_rank": 999,
+        "auction_pct": 0.0,
+        "auction_volume": 0.0,
+        "limit_up_prob": 0.0
+      },
+      "risk_assessment": {
+        "level": "HIGH",
+        "regime": "NEUTRAL",
+        "adjusted_score": 50.0,
+        "temp_factor": 0.0,
+        "explain": "技术分50.0 + 温度50.0(NEUTRAL+0.0) → HIGH",
+        "level_phase1": "HIGH",
+        "level_changed": false
+      }
+    },
+    {
+      "code": "688213.SH",
+      "name": "思特威",
+      "action": "WATCH",
+      "tech_score": 50.0,
+      "yesterday_pct": 0.0,
+      "kpl_data": {
+        "auction_rank": 999,
+        "auction_pct": 0.0,
+        "auction_volume": 0.0,
+        "limit_up_prob": 0.0
+      },
+      "risk_assessment": {
+        "level": "HIGH",
+        "regime": "NEUTRAL",
+        "adjusted_score": 50.0,
+        "temp_factor": 0.0,
+        "explain": "技术分50.0 + 温度50.0(NEUTRAL+0.0) → HIGH",
+        "level_phase1": "HIGH",
+        "level_changed": false
+      }
+    },
+    {
+      "code": "603158.SH",
+      "name": "腾龙股份",
+      "action": "WATCH",
+      "tech_score": 50.0,
+      "yesterday_pct": 0.0,
+      "kpl_data": {
+        "auction_rank": 999,
+        "auction_pct": 0.0,
+        "auction_volume": 0.0,
+        "limit_up_prob": 0.0
+      },
+      "risk_assessment": {
+        "level": "HIGH",
+        "regime": "NEUTRAL",
+        "adjusted_score": 50.0,
+        "temp_factor": 0.0,
+        "explain": "技术分50.0 + 温度50.0(NEUTRAL+0.0) → HIGH",
+        "level_phase1": "HIGH",
+        "level_changed": false
+      }
+    },
+    {
+      "code": "300573.SZ",
+      "name": "兴齐眼药",
+      "action": "WATCH",
+      "tech_score": 50.0,
+      "yesterday_pct": 0.0,
+      "kpl_data": {
+        "auction_rank": 999,
+        "auction_pct": 0.0,
+        "auction_volume": 0.0,
+        "limit_up_prob": 0.0
+      },
+      "risk_assessment": {
+        "level": "HIGH",
+        "regime": "NEUTRAL",
+        "adjusted_score": 50.0,
+        "temp_factor": 0.0,
+        "explain": "技术分50.0 + 温度50.0(NEUTRAL+0.0) → HIGH",
+        "level_phase1": "HIGH",
+        "level_changed": false
+      }
+    },
+    {
+      "code": "002833.SZ",
+      "name": "弘亚数控",
+      "action": "WATCH",
+      "tech_score": 50.0,
+      "yesterday_pct": 0.0,
+      "kpl_data": {
+        "auction_rank": 999,
+        "auction_pct": 0.0,
+        "auction_volume": 0.0,
+        "limit_up_prob": 0.0
+      },
+      "risk_assessment": {
+        "level": "HIGH",
+        "regime": "NEUTRAL",
+        "adjusted_score": 50.0,
+        "temp_factor": 0.0,
+        "explain": "技术分50.0 + 温度50.0(NEUTRAL+0.0) → HIGH",
+        "level_phase1": "HIGH",
+        "level_changed": false
+      }
+    },
+    {
+      "code": "300443.SZ",
+      "name": "金雷股份",
+      "action": "WATCH",
+      "tech_score": 50.0,
+      "yesterday_pct": 0.0,
+      "kpl_data": {
+        "auction_rank": 999,
+        "auction_pct": 0.0,
+        "auction_volume": 0.0,
+        "limit_up_prob": 0.0
+      },
+      "risk_assessment": {
+        "level": "HIGH",
+        "regime": "NEUTRAL",
+        "adjusted_score": 50.0,
+        "temp_factor": 0.0,
+        "explain": "技术分50.0 + 温度50.0(NEUTRAL+0.0) → HIGH",
+        "level_phase1": "HIGH",
+        "level_changed": false
+      }
+    },
+    {
+      "code": "600745.SH",
+      "name": "闻泰科技",
+      "action": "WATCH",
+      "tech_score": 50.0,
+      "yesterday_pct": 0.0,
+      "kpl_data": {
+        "auction_rank": 999,
+        "auction_pct": 0.0,
+        "auction_volume": 0.0,
+        "limit_up_prob": 0.0
+      },
+      "risk_assessment": {
+        "level": "HIGH",
+        "regime": "NEUTRAL",
+        "adjusted_score": 50.0,
+        "temp_factor": 0.0,
+        "explain": "技术分50.0 + 温度50.0(NEUTRAL+0.0) → HIGH",
+        "level_phase1": "HIGH",
+        "level_changed": false
+      }
+    },
+    {
+      "code": "000818.SZ",
+      "name": "航锦科技",
+      "action": "WATCH",
+      "tech_score": 50.0,
+      "yesterday_pct": 0.0,
+      "kpl_data": {
+        "auction_rank": 999,
+        "auction_pct": 0.0,
+        "auction_volume": 0.0,
+        "limit_up_prob": 0.0
+      },
+      "risk_assessment": {
+        "level": "HIGH",
+        "regime": "NEUTRAL",
+        "adjusted_score": 50.0,
+        "temp_factor": 0.0,
+        "explain": "技术分50.0 + 温度50.0(NEUTRAL+0.0) → HIGH",
+        "level_phase1": "HIGH",
+        "level_changed": false
+      }
+    },
+    {
+      "code": "600436.SH",
+      "name": "片仔癀",
+      "action": "WATCH",
+      "tech_score": 50.0,
+      "yesterday_pct": 0.0,
+      "kpl_data": {
+        "auction_rank": 999,
+        "auction_pct": 0.0,
+        "auction_volume": 0.0,
+        "limit_up_prob": 0.0
+      },
+      "risk_assessment": {
+        "level": "HIGH",
+        "regime": "NEUTRAL",
+        "adjusted_score": 50.0,
+        "temp_factor": 0.0,
+        "explain": "技术分50.0 + 温度50.0(NEUTRAL+0.0) → HIGH",
+        "level_phase1": "HIGH",
+        "level_changed": false
+      }
+    },
+    {
+      "code": "300435.SZ",
+      "name": "中泰股份",
+      "action": "WATCH",
+      "tech_score": 50.0,
+      "yesterday_pct": 0.0,
+      "kpl_data": {
+        "auction_rank": 999,
+        "auction_pct": 0.0,
+        "auction_volume": 0.0,
+        "limit_up_prob": 0.0
+      },
+      "risk_assessment": {
+        "level": "HIGH",
+        "regime": "NEUTRAL",
+        "adjusted_score": 50.0,
+        "temp_factor": 0.0,
+        "explain": "技术分50.0 + 温度50.0(NEUTRAL+0.0) → HIGH",
+        "level_phase1": "HIGH",
+        "level_changed": false
+      }
+    },
+    {
+      "code": "600519.SH",
+      "name": "贵州茅台",
+      "action": "WATCH",
+      "tech_score": 50.0,
+      "yesterday_pct": 0.0,
+      "kpl_data": {
+        "auction_rank": 999,
+        "auction_pct": 0.0,
+        "auction_volume": 0.0,
+        "limit_up_prob": 0.0
+      },
+      "risk_assessment": {
+        "level": "HIGH",
+        "regime": "NEUTRAL",
+        "adjusted_score": 50.0,
+        "temp_factor": 0.0,
+        "explain": "技术分50.0 + 温度50.0(NEUTRAL+0.0) → HIGH",
+        "level_phase1": "HIGH",
+        "level_changed": false
+      }
+    },
+    {
+      "code": "300661.SZ",
+      "name": "圣邦股份",
+      "action": "WATCH",
+      "tech_score": 50.0,
+      "yesterday_pct": 0.0,
+      "kpl_data": {
+        "auction_rank": 999,
+        "auction_pct": 0.0,
+        "auction_volume": 0.0,
+        "limit_up_prob": 0.0
+      },
+      "risk_assessment": {
+        "level": "HIGH",
+        "regime": "NEUTRAL",
+        "adjusted_score": 50.0,
+        "temp_factor": 0.0,
+        "explain": "技术分50.0 + 温度50.0(NEUTRAL+0.0) → HIGH",
+        "level_phase1": "HIGH",
+        "level_changed": false
+      }
+    },
+    {
+      "code": "002916.SZ",
+      "name": "深南电路",
+      "action": "WATCH",
+      "tech_score": 50.0,
+      "yesterday_pct": 0.0,
+      "kpl_data": {
+        "auction_rank": 999,
+        "auction_pct": 0.0,
+        "auction_volume": 0.0,
+        "limit_up_prob": 0.0
+      },
+      "risk_assessment": {
+        "level": "HIGH",
+        "regime": "NEUTRAL",
+        "adjusted_score": 50.0,
+        "temp_factor": 0.0,
+        "explain": "技术分50.0 + 温度50.0(NEUTRAL+0.0) → HIGH",
+        "level_phase1": "HIGH",
+        "level_changed": false
+      }
+    },
+    {
+      "code": "688981.SH",
+      "name": "中芯国际",
+      "action": "WATCH",
+      "tech_score": 50.0,
+      "yesterday_pct": 0.0,
+      "kpl_data": {
+        "auction_rank": 999,
+        "auction_pct": 0.0,
+        "auction_volume": 0.0,
+        "limit_up_prob": 0.0
+      },
+      "risk_assessment": {
+        "level": "HIGH",
+        "regime": "NEUTRAL",
+        "adjusted_score": 50.0,
+        "temp_factor": 0.0,
+        "explain": "技术分50.0 + 温度50.0(NEUTRAL+0.0) → HIGH",
+        "level_phase1": "HIGH",
+        "level_changed": false
+      }
+    }
+  ],
+  "phase_diff": {
+    "promoted": [],
+    "demoted": [],
+    "new": [],
+    "removed": [],
+    "regime_change": ""
+  }
+}

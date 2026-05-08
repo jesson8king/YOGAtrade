@@ -1,0 +1,734 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+============================================================
+🧠 Yoga Brain V3.0 — AI决策引擎
+============================================================
+V2.1 → V3.0 升级:
+  阶段3: AI重排序 — AI分析后输出JSON决策，可淘汰/重排scanner选出的票
+  阶段4: 保存今日推荐记录，供收盘回测模块使用
+  阶段5: 配合9:35二次确认模块
+交易风格: 低吸不追高, T+1/T+2 出 3%+, 滚复利
+============================================================
+"""
+
+import os, glob, sys, time
+import pandas as pd
+import requests
+import json
+import tushare as ts
+from datetime import datetime, timedelta
+# V6.0: 情报读取器
+try:
+    import yoga_loader
+    INTEL_OK = True
+except ImportError:
+    INTEL_OK = False
+
+# ==========================================
+# 配置区
+# ==========================================
+SCT_KEY    = 'SCT312120TFpI5LhMo5M48mPt9dlC3xNH0'
+GEMINI_KEY = 'AIzaSyB0-m8b7DB_UozF4qbnadgEZRPwFBvUajk'
+DEEPSEEK_KEY = 'sk-efb8465efb9c4cb39028cbdfbb8b25cd'
+DEEPSEEK_URL = 'https://api.deepseek.com/chat/completions'
+
+TUSHARE_TOKEN = '3ead7fef37444171131558660d8f2a6d9dff1e24457dc2e2ceea7536b122'
+TUSHARE_URL   = 'http://lianghua.nanyangqiankun.top'
+
+OUTPUT_PATH = '/root/jaeger_base/output'
+BASE_PATH  = '/root/jaeger_base'
+TRACK_PATH  = '/root/jaeger_base/track'
+TOP_N = 5  # 给AI看5只，让AI自己挑最多3只推荐
+
+END_DATE      = datetime.now().strftime('%Y%m%d')
+START_3M      = (datetime.now() - timedelta(days=90)).strftime('%Y%m%d')
+
+
+def init_tushare():
+    pro = ts.pro_api(TUSHARE_TOKEN)
+    pro._DataApi__token = TUSHARE_TOKEN
+    pro._DataApi__http_url = TUSHARE_URL
+    return pro
+
+
+def is_trade_day(pro) -> bool:
+    """使用 Tushare trade_cal 查询今天是否为 A 股交易日（含法定假日/调休/周末）"""
+    today = datetime.now().strftime('%Y%m%d')
+    df = safe_fetch(pro.trade_cal, "交易日历",
+                    exchange='SSE', start_date=today, end_date=today,
+                    fields='cal_date,is_open')
+    if df.empty:
+        print("⚠️ 交易日历查询失败，跳过假日检测，继续运行")
+        return True  # 保守处理：查询失败时允许继续
+    return bool(df.iloc[0]['is_open'])
+
+
+def safe_fetch(func, desc, **kwargs):
+    for attempt in range(3):
+        try:
+            df = func(**kwargs)
+            if df is not None and not df.empty:
+                return df
+            return pd.DataFrame()
+        except Exception as e:
+            if attempt < 2:
+                time.sleep(2)
+            else:
+                print(f"  ❌ {desc}: {e}")
+                return pd.DataFrame()
+
+
+def read_env_data():
+    env_file = os.path.join(OUTPUT_PATH, 'env_today.txt')
+    env_info = {}
+    if os.path.exists(env_file):
+        try:
+            with open(env_file, 'r') as f:
+                for line in f:
+                    if '=' in line:
+                        key, val = line.strip().split('=', 1)
+                        env_info[key] = val
+            print(f"🌡️ 环境: {env_info.get('env_desc', '未知')}")
+        except:
+            pass
+
+    # -- intraday index tracking data injection --
+    try:
+        import json as _j
+        _base = os.path.dirname(OUTPUT_PATH) or "/root/jaeger_base"
+        regime_file = os.path.join(_base, "regime_today.json")
+        if os.path.exists(regime_file):
+            with open(regime_file, "r", encoding="utf-8") as rf:
+                regime_data = _j.load(rf)
+            live = regime_data.get("intraday_live", {})
+            if live:
+                env_info["live_score"]  = str(live.get("live_score", ""))
+                env_info["live_regime"] = str(live.get("live_regime", ""))
+                env_info["live_desc"]   = str(live.get("live_desc", ""))
+                idx_pcts = live.get("index_pcts", {})
+                idx_text = " | ".join(
+                    f"{k}:{v:+.2f}%" for k, v in sorted(idx_pcts.items())
+                )
+                env_info["index_realtime"] = idx_text
+                env_info["intraday_score"] = str(live.get("intraday_score", ""))
+                if live.get("live_score"):
+                    env_info["env_score"] = str(live["live_score"])
+                    live_desc = live.get("live_desc", "")
+                    live_s = live["live_score"]
+                    env_info["env_desc"] = f"{live_desc} intraday-fused {live_s} [{idx_text}]"
+                print(f"  intraday index: {idx_text} | fused score:{live.get('live_score','?')}")
+    except Exception:
+        pass
+
+    return env_info
+
+
+# ==========================================
+# 精选数据获取 (同V2.1)
+# ==========================================
+def fetch_stock_data(pro, ts_code):
+    data_parts = []
+
+    info = safe_fetch(pro.stock_basic, "基本信息",
+                      ts_code=ts_code,
+                      fields='ts_code,name,industry,market,list_date')
+    if not info.empty:
+        row = info.iloc[0]
+        data_parts.append(f"【基本信息】{row.get('name','')} | 行业:{row.get('industry','')} | 上市:{row.get('list_date','')}")
+    time.sleep(0.3)
+
+    daily = safe_fetch(pro.daily, "日线",
+                       ts_code=ts_code,
+                       start_date=(datetime.now() - timedelta(days=65)).strftime('%Y%m%d'),
+                       end_date=END_DATE)
+    if not daily.empty:
+        daily = daily.sort_values('trade_date').tail(30)
+        latest = daily.iloc[-1]
+        ma5 = daily.tail(5)['close'].mean()
+        ma10 = daily.tail(10)['close'].mean()
+        ma20 = daily.tail(20)['close'].mean()
+        high30 = daily['high'].max()
+        low30 = daily['low'].min()
+        pct_5d = (daily.iloc[-1]['close'] / daily.iloc[-5]['close'] - 1) * 100 if len(daily) >= 5 else 0
+
+        data_parts.append(
+            f"【近30日概览】收盘:{latest['close']:.2f} | "
+            f"MA5:{ma5:.2f} MA10:{ma10:.2f} MA20:{ma20:.2f} | "
+            f"30日高:{high30:.2f} 低:{low30:.2f} | 近5日涨幅:{pct_5d:.1f}%"
+        )
+        # 输出全部30日OHLCV供威科夫量价分析
+        klines = []
+        for _, r in daily.iterrows():
+            klines.append(f"  {r['trade_date']}: O{r['open']:.2f} H{r['high']:.2f} L{r['low']:.2f} C{r['close']:.2f} {r['pct_chg']:+.1f}% V{r['vol']:.0f}")
+        data_parts.append("【近30日K线(OHLCV)】\n" + "\n".join(klines))
+        if latest['pct_chg'] >= 9.5:
+            data_parts.append("【⚡昨日涨停】是")
+    time.sleep(0.3)
+
+    basic = safe_fetch(pro.daily_basic, "每日指标",
+                       ts_code=ts_code,
+                       start_date=(datetime.now() - timedelta(days=10)).strftime('%Y%m%d'),
+                       end_date=END_DATE,
+                       fields='ts_code,trade_date,pe_ttm,pb,total_mv,circ_mv,turnover_rate,volume_ratio')
+    if not basic.empty:
+        b = basic.sort_values('trade_date').iloc[-1]
+        data_parts.append(
+            f"【估值】PE:{b.get('pe_ttm','N/A')} PB:{b.get('pb','N/A')} "
+            f"总市值:{b.get('total_mv',0)/10000:.1f}亿 流通:{b.get('circ_mv',0)/10000:.1f}亿 "
+            f"换手:{b.get('turnover_rate','N/A')}%"
+        )
+    time.sleep(0.3)
+
+    flow = safe_fetch(pro.moneyflow, "资金流向",
+                      ts_code=ts_code,
+                      start_date=(datetime.now() - timedelta(days=20)).strftime('%Y%m%d'),
+                      end_date=END_DATE)
+    if not flow.empty:
+        flow = flow.sort_values('trade_date').tail(10)
+        if 'buy_elg_amount' in flow.columns and 'sell_elg_amount' in flow.columns:
+            flow['net_main'] = (flow.get('buy_elg_amount', 0) + flow.get('buy_lg_amount', 0) -
+                                flow.get('sell_elg_amount', 0) - flow.get('sell_lg_amount', 0))
+            net_10d = flow['net_main'].sum()
+            net_3d = flow.tail(3)['net_main'].sum()
+            data_parts.append(
+                f"【资金】10日主力净流入:{net_10d:.0f}万 | "
+                f"3日:{net_3d:.0f}万 | "
+                f"{'加速流入' if net_3d > net_10d * 0.5 else '流入放缓' if net_3d > 0 else '主力流出'}"
+            )
+    time.sleep(0.3)
+
+    concept = safe_fetch(pro.concept_detail, "概念板块",
+                         ts_code=ts_code, fields='concept_name')
+    if not concept.empty:
+        data_parts.append(f"【概念】{', '.join(concept['concept_name'].tolist()[:6])}")
+    time.sleep(0.3)
+
+    income = safe_fetch(pro.income, "利润表",
+                        ts_code=ts_code,
+                        fields='end_date,revenue,n_income_attr_p,basic_eps')
+    if not income.empty:
+        inc = income.sort_values('end_date', ascending=False).iloc[0]
+        data_parts.append(
+            f"【财务】{inc.get('end_date','')} 营收:{inc.get('revenue',0)/1e8:.1f}亿 "
+            f"净利:{inc.get('n_income_attr_p',0)/1e8:.2f}亿 EPS:{inc.get('basic_eps','N/A')}"
+        )
+    time.sleep(0.3)
+
+    hk = safe_fetch(pro.hk_hold, "北向持股",
+                    ts_code=ts_code, start_date=START_3M, end_date=END_DATE)
+    if not hk.empty:
+        hk = hk.sort_values('trade_date')
+        if len(hk) >= 2:
+            r_now = hk.iloc[-1].get('ratio', 0)
+            r_prev = hk.iloc[-5].get('ratio', 0) if len(hk) >= 5 else hk.iloc[0].get('ratio', 0)
+            data_parts.append(f"【北向】{r_now}% ({'增持' if r_now > r_prev else '减持'},前:{r_prev}%)")
+    time.sleep(0.3)
+
+    return "\n".join(data_parts)
+
+
+# ==========================================
+# Gemini 工具函数
+# ==========================================
+def get_gemini_models(tier="pro"):
+    """Brain 专用: 返回优先级排序的模型列表 (降级用)
+    tier='pro':  Pro优先 → Flash兜底 (用于核心分析)
+    tier='flash': 直接用Flash (用于文本生成等轻量任务)
+    """
+    list_url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_KEY}"
+    fallback = ["gemini-2.0-flash"]
+    try:
+        resp = requests.get(list_url, timeout=10)
+        if resp.status_code == 200:
+            models = [m['name'].replace('models/', '') for m in resp.json().get('models', [])
+                     if 'generateContent' in m.get('supportedGenerationMethods', [])]
+            if models:
+                # Flash模型 (轻量任务直接用)
+                flash = next((m for m in models if 'gemini-2.5-flash' in m and 'tts' not in m and 'lite' not in m and 'image' not in m), None)
+
+                if tier == "flash":
+                    # Flash tier: 只用Flash，不浪费Pro配额
+                    if flash:
+                        return [flash]
+                    return [models[0]]
+
+                # Pro tier: Pro优先，Flash兜底
+                priority = []
+                pro_3 = next((m for m in models if m.startswith('gemini-3') and 'pro' in m and 'image' not in m), None)
+                if pro_3:
+                    priority.append(pro_3)
+                pro_25 = next((m for m in models if 'gemini-2.5-pro' in m and 'tts' not in m), None)
+                if pro_25:
+                    priority.append(pro_25)
+                if flash:
+                    priority.append(flash)
+                if not priority:
+                    priority.append(models[0])
+                return priority
+    except:
+        pass
+    return fallback
+
+
+def call_qwen_brain(prompt, timeout=60) -> str | None:
+    """Qwen-Max 优先调用（稳定，无限流问题）"""
+    try:
+        from jaeger_core import call_qwen
+        result = call_qwen(prompt, timeout=timeout, module='Brain')
+        return result
+    except Exception as e:
+        print(f"⚠️ Qwen调用失败: {e}")
+        return None
+
+
+def call_gemini(prompt, timeout=60, tier="pro"):
+    """通用Gemini调用 (含429重试+模型降级)
+    tier='pro':  核心分析，Pro优先
+    tier='flash': 轻量任务，直接Flash
+    """
+    model_list = get_gemini_models(tier=tier)
+    tier_label = "🔬Pro" if tier == "pro" else "⚡Flash"
+    print(f"🤖 [{tier_label}] 模型队列: {' → '.join(model_list)}")
+
+    for model_idx, model in enumerate(model_list):
+        gen_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
+        max_retries = 2 if model_idx < len(model_list) - 1 else 3  # 非末位模型少重试，快速降级
+
+        for attempt in range(max_retries):
+            try:
+                resp = requests.post(gen_url, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=timeout)
+                if resp.status_code == 200:
+                    result = resp.json()
+                    if 'candidates' in result:
+                        if model_idx > 0:
+                            print(f"✅ 降级到 {model} 成功")
+                        return result['candidates'][0]['content']['parts'][0]['text']
+                elif resp.status_code == 429:
+                    wait = 5 * (2 ** attempt)
+                    print(f"⚠️ {model} 429限流，{wait}秒后重试 ({attempt+1}/{max_retries})...")
+                    time.sleep(wait)
+                    continue
+                else:
+                    print(f"❌ {model} HTTP {resp.status_code}")
+                    return None
+            except Exception as e:
+                print(f"❌ {model} 崩溃: {e}")
+                return None
+
+        # 当前模型重试耗尽，降级到下一个
+        if model_idx < len(model_list) - 1:
+            print(f"⚡ {model} 持续限流，降级到 {model_list[model_idx+1]}...")
+
+    # === Gemini 全部失败，降级到 DeepSeek ===
+    print(f"⚡ Gemini全部限流，切换到 DeepSeek...")
+    return call_deepseek(prompt, timeout)
+
+
+def call_deepseek(prompt, timeout=180):
+    """DeepSeek R1 备用AI调用 (最强推理模型)"""
+    print(f"🤖 DeepSeek模型: deepseek-reasoner (R1)")
+    headers = {
+        'Authorization': f'Bearer {DEEPSEEK_KEY}',
+        'Content-Type': 'application/json'
+    }
+    payload = {
+        'model': 'deepseek-reasoner',
+        'messages': [{'role': 'user', 'content': prompt}],
+        'max_tokens': 8192
+    }
+    for attempt in range(2):
+        try:
+            resp = requests.post(DEEPSEEK_URL, json=payload, headers=headers, timeout=timeout)
+            if resp.status_code == 200:
+                result = resp.json()
+                text = result['choices'][0]['message']['content']
+                print(f"✅ DeepSeek 响应成功")
+                return text
+            elif resp.status_code == 429:
+                wait = 10 * (attempt + 1)
+                print(f"⚠️ DeepSeek 429限流，{wait}秒后重试 ({attempt+1}/2)...")
+                time.sleep(wait)
+                continue
+            else:
+                print(f"❌ DeepSeek HTTP {resp.status_code}: {resp.text[:200]}")
+                return None
+        except Exception as e:
+            print(f"❌ DeepSeek 崩溃: {e}")
+            return None
+    print(f"❌ DeepSeek 也限流，AI完全离线")
+    return None
+
+
+# ==========================================
+# 阶段3: AI决策 — 威科夫(Wyckoff)结构分析
+# ==========================================
+def ai_decision(auction_summary, stock_data_list, env_info):
+    """
+    两步AI (Gemini 3 Pro + 威科夫体系):
+    1. 威科夫结构化分析 → JSON决策
+    2. 威科夫语气 → 微信推送
+    """
+    print(f"🤖 [阶段1] 威科夫结构分析...")
+
+    stock_sections = ""
+    for i, (name, data_text, extras) in enumerate(stock_data_list, 1):
+        zt_tag = "⚡昨涨停" if extras.get('is_prev_zt', False) else ""
+        stock_sections += (
+            f"\n--- 第{i}只: {name} | 系统分:{extras.get('composite_score','?')} {zt_tag}\n"
+            f"高开:{extras.get('pct_chg','?')}% | 金额:{extras.get('auction_amount_wan','?')}万 | "
+            f"换手:{extras.get('auction_turnover','?')}%\n"
+            f"{data_text}\n"
+        )
+
+    env_desc = env_info.get('env_desc', '未知')
+    # V6.1: 注入历史策略洞察
+    feedback_ctx = ""
+    try:
+        from yoga_analyzer import load_strategy_adj
+        sa = load_strategy_adj()
+        if sa and sa.get('insights'):
+            fb_lines = ["[历史战绩洞察]"]
+            fb_lines.append(f"样本{sa.get('sample_count',0)}笔 胜率{sa.get('overall_win_rate',0):.0f}%")
+            for s in sa['insights'][:5]:
+                fb_lines.append(f"- {s}")
+            feedback_ctx = "\n".join(fb_lines)
+    except:
+        pass
+
+    env_score = env_info.get('env_score', '50')
+
+    # V6.0: 情报上下文
+    intel_ctx = ""
+    if INTEL_OK:
+        try:
+            intel_ctx = yoga_loader.get_intel_context()
+            if intel_ctx:
+                print(f"📡 情报已加载 ({len(intel_ctx)}字)")
+        except:
+            pass
+
+    # --- 第1步: 威科夫结构化分析 JSON ---
+    json_prompt = f"""你现在是交易史上最伟大的人物理查德·D·威科夫（Richard D. Wyckoff）。
+请对以下候选股的行情数据进行大师级的专业读图和分析。
+
+## 交易目标
+低吸不追高，T+1或T+2确保获得3%+收益实现复利。偶尔可持仓不超过4天以提高胜率。
+
+## A股规则适应
+- 涨跌停板(10%/ST5%)可能导致价格行动扭曲(如假Spring或Climax被停板截断)
+- T+1规则: 避免追高，注重次日开盘确认
+- 散户主导市场: 成交量信号易波动，需过滤政策或情绪驱动的异常放量
+- 国家队护盘或监管政策可能制造人为"综合人"(Composite Man)行为
+
+## 大盘环境
+评分:{env_score}/100 | {env_desc}
+（外围环境不安全时，不应进场操作）
+
+## 候选股数据
+{stock_sections}
+
+## 分析要求
+对每只候选股，运用威科夫知识体系进行量价结构分析:
+1. 识别当前所处的威科夫价格周期与阶段(Phase A-E)，不要强行凑齐
+2. 标注关键威科夫事件(SC/AR/ST/Spring/Test/LPS/SOS/UTAD/LPSY等)及对应日期和价格
+3. 判断当前处于吸筹(Accumulation)、派发(Distribution)还是趋势(Markup/Markdown)
+4. 运用供求三大定律(供需/因果/努力vs结果)进行研判
+
+## 输出JSON (严格只输出JSON)
+{{
+  "market_ok": true或false,
+  "market_comment": "一句话环境研判",
+  "picks": [
+    {{
+      "ts_code": "代码",
+      "name": "名称",
+      "action": "BUY"或"WATCH"或"REJECT",
+      "confidence": 1-10,
+      "wyckoff_phase": "当前阶段如Phase C-Accumulation",
+      "key_events": ["SC@价格(日期)", "ST@价格(日期)"],
+      "structure_summary": "一句话结构判断",
+      "reason": "核心操作理由",
+      "entry_price": "建议买入价或区间",
+      "stop_loss": "止损价(关键支撑下方)",
+      "target": "目标价(威科夫计数法或通道投影)",
+      "risk_reward": "如1:3",
+      "hold_days": "T+1/T+2/T+3",
+      "position_pct": 仓位百分比如20,
+      "invalidation": "什么信号出现则推翻判断"
+    }}
+  ],
+  "best_pick": "最佳标的ts_code或null",
+  "total_position": 总仓位百分比
+}}
+
+{f"""## 情报参考
+{intel_ctx}
+
+战术价位须体现在entry_price/stop_loss中；基本面利好利空须影响confidence。
+""" if intel_ctx else ""}
+## 决策纪律
+- BUY最多2只，宁缺毋滥
+- 处于派发区(Distribution)或Markdown阶段 → REJECT
+- confidence低于6 → 不应该BUY
+- Spring未经Test确认 → 降低confidence
+- 大盘恐慌(env<30) → total_position不超过10
+- 没有好的威科夫结构就全部REJECT
+- 风险回报比至少1:3
+- 仓位风险控制在账户1-2%以内"""
+
+    json_result = call_qwen_brain(json_prompt, timeout=60) or call_deepseek(json_prompt, timeout=120)
+
+    decision = None
+    if json_result:
+        try:
+            # 清理可能的markdown标记
+            clean = json_result.strip()
+            if clean.startswith('```'):
+                clean = clean.split('\n', 1)[1] if '\n' in clean else clean[3:]
+            if clean.endswith('```'):
+                clean = clean[:-3]
+            clean = clean.strip()
+            decision = json.loads(clean)
+            print(f"✅ 威科夫分析完成")
+            print(f"   市场: {'适合操作' if decision.get('market_ok') else '不适合'}")
+            for p in decision.get('picks', []):
+                phase = p.get('wyckoff_phase', '?')
+                print(f"   {p.get('name','?')}: {p.get('action','?')} | {phase} | 信心:{p.get('confidence','?')}")
+        except json.JSONDecodeError as e:
+            print(f"⚠️ JSON解析失败: {e}")
+            print(f"   原始: {json_result[:200]}")
+
+    # --- 第2步: 威科夫语气微信推送 ---
+    print(f"🤖 [阶段2] 生成威科夫操盘笔记...")
+
+    if decision:
+        decision_text = json.dumps(decision, ensure_ascii=False, indent=2)
+    else:
+        decision_text = "AI结构化决策失败，以下为原始数据"
+
+    readable_prompt = f"""你是理查德·D·威科夫。基于以下分析结果，以威科夫的语气生成一段简洁的微信推送操盘笔记。
+
+分析结果:
+{decision_text}
+
+大盘环境: {env_desc} (评分:{env_score})
+盘中指数动态: {index_realtime}（盘中评分:{intraday_score} 融合评级:{live_regime}）
+
+格式要求:
+## 🌡️ 市场环境
+用威科夫视角一句话评估大盘供需状态
+
+## 📊 威科夫研判
+对每只股票:
+- [BUY/WATCH/REJECT] **股票名**: 阶段判断 | 关键事件 | 结构研判
+- 入场:{{entry_price}} | 止损:{{stop_loss}} | 目标:{{target}} | 风险回报:{{risk_reward}}
+- 持仓:{{hold_days}} | 推翻条件:{{invalidation}}
+
+## 🎯 今日操作
+- 是否操作 + 首选 + 仓位
+- 止损纪律
+- 复利目标: T+1/T+2 赚3%+
+
+风格: 像威科夫给弟子的操盘指导，冷静、精准、自信。不要废话。"""
+
+    readable_result = call_qwen_brain(readable_prompt, timeout=60) or call_deepseek(readable_prompt, timeout=120)
+
+    return decision, readable_result
+
+
+# ==========================================
+# 阶段4: 保存推荐记录 (供收盘回测)
+# ==========================================
+def save_track_record(decision, env_info):
+    """保存今日AI推荐记录，收盘后回测用"""
+    os.makedirs(TRACK_PATH, exist_ok=True)
+    today = datetime.now().strftime('%Y%m%d')
+    track_file = os.path.join(TRACK_PATH, f'pick_{today}.json')
+
+    # F01: 规范化decision中每个pick的数值字段（确保Backtest能正确读取）
+    if decision and decision.get('picks'):
+        for pick in decision['picks']:
+            # entry_price确保是数字（Brain可能给"10.5元附近"这样的字符串）
+            ep_raw = pick.get('entry_price', '')
+            if isinstance(ep_raw, str):
+                import re as _re
+                nums = _re.findall(r'[\d.]+', str(ep_raw))
+                # P01: 规范化decision中每个pick
+                pick['entry_price_num'] = float(nums[0]) if nums else 0
+            else:
+                pick['entry_price_num'] = float(ep_raw) if ep_raw else 0
+            # stop_loss同理
+            sl_raw = pick.get('stop_loss', '')
+            if isinstance(sl_raw, str):
+                import re as _re
+                nums = _re.findall(r'[\d.]+', str(sl_raw))
+                pick['stop_loss_num'] = float(nums[0]) if nums else 0
+            else:
+                pick['stop_loss_num'] = float(sl_raw) if sl_raw else 0
+
+    record = {
+        'date': today,
+        'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        'env_score': env_info.get('env_score', '?'),
+        'env_desc': env_info.get('env_desc', '?'),
+        'decision': decision,
+        'result': None  # 收盘后由回测模块填入
+    }
+
+    with open(track_file, 'w', encoding='utf-8') as f:
+        json.dump(record, f, ensure_ascii=False, indent=2)
+    print(f"📝 推荐记录已保存: {track_file}")
+    return track_file
+
+
+def push_wechat(title, content):
+    push_url = f"https://sctapi.ftqq.com/{SCT_KEY}.send"
+    try:
+        resp = requests.post(push_url, data={'title': title, 'desp': content}, timeout=15)
+        if resp.status_code == 200:
+            print("✅ 微信推送成功")
+        else:
+            print(f"⚠️ 推送返回: {resp.status_code}")
+    except Exception as e:
+        print(f"❌ 推送失败: {e}")
+
+
+# ==========================================
+# 主流程
+# ==========================================
+def run(force=False):
+    print("=" * 60)
+    print("🧠 [Yoga Brain V3.0] AI决策引擎")
+    print(f"⏰ {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    print("=" * 60)
+
+    # 0. 交易日检测（最优先，法定假日/周末直接退出）
+    pro = init_tushare()
+    if not force and not is_trade_day(pro):
+        today_str = datetime.now().strftime('%Y-%m-%d')
+        print(f"📅 今日 {today_str} 非交易日（法定假日/周末），跳过运行")
+        return  # 静默退出，不推送
+
+    # 1. 读取环境
+    env_info = read_env_data()
+    # BUG-8修复: env_score统一转int后比较
+    try:
+        _env_val = int(env_info.get('env_score', 50))
+    except (ValueError, TypeError):
+        _env_val = 50
+    if _env_val <= 15:
+        push_wechat("🚨 Yoga | 大盘恐慌，今日空仓", env_info.get('env_desc', '大盘极端弱势'))
+        return
+
+    # 2. 读取战报
+    files = glob.glob(f'{OUTPUT_PATH}/report_*.csv')
+    if not files:
+        print("❌ 未找到战报")
+        return
+    latest = max(files, key=os.path.getctime)
+    print(f"📄 战报: {os.path.basename(latest)}")
+
+    try:
+        df = pd.read_csv(latest)
+        if df.empty:
+            push_wechat("⚠️ Yoga | 今日无标的", "空仓观望")
+            return
+    except Exception as e:
+        print(f"❌ 读取失败: {e}")
+        return
+
+    # 给AI看TOP_N只(比推荐数多，让AI有淘汰空间)
+    top_stocks = df.head(TOP_N)
+    stock_count = len(top_stocks)
+    print(f"🎯 候选 {stock_count} 只 (AI将筛选):")
+
+    auction_cols = ['ts_code', 'name', 'pct_chg', 'auction_amount_wan',
+                    'auction_turnover', 'industry', 'is_prev_zt', 'composite_score']
+    avail_cols = [c for c in auction_cols if c in top_stocks.columns]
+    auction_summary = top_stocks[avail_cols].to_string(index=False)
+    print(auction_summary)
+
+    # 3. 下载数据
+    print(f"\n📡 初始化数据通道...")
+    # pro 已在步骤0初始化，此处直接复用
+
+    stock_data_list = []
+    for idx, row in top_stocks.iterrows():
+        ts_code = row['ts_code']
+        name = row.get('name', ts_code)
+        print(f"\n{'─' * 40}")
+        print(f"📥 [{idx+1}/{stock_count}] {name} ({ts_code})")
+
+        data_text = fetch_stock_data(pro, ts_code)
+        extras = {
+            'is_prev_zt': bool(row.get('is_prev_zt', False)),
+            'composite_score': round(float(row.get('composite_score', 0)), 1),
+            'pct_chg': round(float(row.get('pct_chg', 0)), 2),
+            'auction_amount_wan': round(float(row.get('auction_amount_wan', 0)), 0),
+            'auction_turnover': round(float(row.get('auction_turnover', 0)), 2),
+        }
+        stock_data_list.append((f"{name}({ts_code})", data_text, extras))
+        if idx < stock_count - 1:
+            time.sleep(1)
+
+    # 4. AI决策 (阶段3核心!)
+    print(f"\n{'=' * 60}")
+    print("🤖 [AI决策] 分析+重排序+淘汰...")
+    print(f"{'=' * 60}")
+
+    decision, readable = ai_decision(auction_summary, stock_data_list, env_info)
+
+    # P02: decision=None也保存
+    # 5. 保存追踪记录 (阶段4) — F02: 无论decision是否成功都保存，防Confirm崩溃
+    if not decision:
+        decision = {
+            'market_ok': False,
+            'market_comment': 'AI解析失败，今日空仓',
+            'picks': [],
+            'best_pick': None,
+            'total_position': 0
+        }
+    save_track_record(decision, env_info)
+
+    # 6. 推送
+    if readable:
+        print(f"\n{'─' * 50}")
+        print(readable)
+
+        # 从decision提取最佳标的名称
+        best_name = "无"
+        if decision and decision.get('best_pick'):
+            for p in decision.get('picks', []):
+                if p.get('ts_code') == decision['best_pick']:
+                    best_name = p.get('name', decision['best_pick'])
+                    break
+
+        buy_count = sum(1 for p in (decision or {}).get('picks', []) if p.get('action') == 'BUY')
+        env_tag = env_info.get('env_score', '?')
+        title = f"🧠 V3 | {'买' + best_name if buy_count > 0 else '今日空仓'} | 环境{env_tag}"
+        push_wechat(title, readable)
+    elif decision:
+        # JSON成功但可读文本失败，直接推JSON摘要
+        summary_lines = [f"大盘: {decision.get('market_comment', '?')}"]
+        for p in decision.get('picks', []):
+            summary_lines.append(f"{p.get('action','?')} {p.get('name','?')}: {p.get('reason','?')}")
+        summary_lines.append(f"总仓位: {decision.get('total_position', 0)}%")
+        push_wechat("🧠 V3 决策", "\n".join(summary_lines))
+    else:
+        push_wechat("⚠️ Yoga(AI离线)", f"战报:\n{auction_summary}")
+
+    print(f"\n{'=' * 60}")
+    print("✅ [Yoga Brain V3.0] 完成")
+    print(f"{'=' * 60}")
+
+
+if __name__ == "__main__":
+    import sys as _sys
+    _mode = ''
+    _force = '--force' in _sys.argv
+    for _arg in _sys.argv[1:]:
+        if _arg.startswith('--mode='):
+            _mode = _arg.split('=', 1)[1]
+    else:
+        run(force=_force)

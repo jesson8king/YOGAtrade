@@ -15,6 +15,8 @@ from typing import Callable, List, Optional, Sequence, Union
 
 
 BASE_PATH = os.environ.get("YOGA_BASE_PATH", os.path.dirname(os.path.abspath(__file__)))
+PROJECT_ROOT = os.path.dirname(BASE_PATH)
+PROJECT_VENV_PYTHON = os.path.join(PROJECT_ROOT, ".venv", "bin", "python")
 
 
 @dataclass
@@ -38,6 +40,15 @@ def _split_args(args: Union[str, Sequence[str], None]) -> List[str]:
 def _log(log: Optional[Callable[[str], None]], msg: str) -> None:
     if log:
         log(msg)
+
+
+def resolve_python_interpreter(requested_python: str, cwd: str = BASE_PATH) -> str:
+    """Prefer the project venv when caller requests a generic python executable."""
+    generic_names = {"python", "python3", os.path.basename(sys.executable)}
+    requested_name = os.path.basename(str(requested_python or ""))
+    if requested_name in generic_names and os.path.exists(PROJECT_VENV_PYTHON):
+        return PROJECT_VENV_PYTHON
+    return requested_python
 
 
 def _terminate_process_group(proc: subprocess.Popen, grace_seconds: float = 2.0) -> None:
@@ -81,6 +92,7 @@ def run_python_script(
 ) -> RunResult:
     """Run a Python script with missing-file checks and process-group timeout kill."""
     arg_list = _split_args(args)
+    python = resolve_python_interpreter(python, cwd)
     script_path = script if os.path.isabs(script) else os.path.join(cwd, script)
     if script.endswith(".py") and not os.path.exists(script_path):
         cmd = [python, script] + arg_list

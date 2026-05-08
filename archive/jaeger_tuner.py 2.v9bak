@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+============================================================
+🎛️ Jaeger Tuner V2 — 自适应参数调谐（加固版）
+============================================================
+加固改动：
+  1. 路径走 jaeger_core，消除硬编码
+  2. 输入文件全部用 safe_json_load（损坏不崩）
+  3. 输出文件用 safe_json_save（原子写入）
+  4. Tushare 调用用 safe_tushare_call
+  5. 参数调谐结果增加边界检查（避免调出极端值）
+  6. get_tuned_param / get_all_tuned 增加异常守卫
+============================================================
+"""
+
+import os
+import sys
+import json
+import glob
+import time
+import datetime
+
+try:
+    from jaeger_core import (
+        BASE_PATH, TRACK_PATH, log, log_error,
+        safe_json_save, safe_json_load, get_today_str,
+        push_wechat, safe_tushare_call
+    )
+    CORE_OK = True
+except ImportError:
+    CORE_OK = False
+    BASE_PATH  = os.environ.get('YOGA_BASE_PATH',
+                  '/root/jaeger_base' if os.path.isdir('/root/jaeger_base')
+                  else '/Users/guard-pig/.gemini/antigravity/YOGA_V7.0')
+    TRACK_PATH = os.path.join(BASE_PATH, 'track')
+    def log(msg, **kw): print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
+    def log_error(msg, exc=None, **kw): log(f"❌ {msg}" + (f": {exc}" if exc else ''))
+    def safe_json_save(f, d, **kw):
+        os.makedirs(os.path.dirname(f) or '.', exist_ok=True)
+        with open(f, 'w', encoding='utf-8') as fh: json.dump(d, fh, ensure_ascii=False, indent=2)
+        return True
+    def safe_json_load(f, d=None):
+        try:
+            with open(f, encoding='utf-8') as fh: return json.load(fh)
+        except Exception: return d
+    def get_today_str(): return datetime.datetime.now().strftime('%Y%m%d')
+    def push_wechat(t, c, **kw): pass
+    def safe_tushare_call(fn, desc='', max_retries=3, module='', **kw):
+        import tushare as ts, pandas as pd
+        for i in range(max_retries):
+            try:
+                df = getattr(ts.pro_api(), fn)(**kw)
+                return df if df is not None and not df.empty else pd.DataFrame()
+            except Exception as e:
+                if i == max_retries - 1: log(f"⚠️ {desc}: {e}")
+                time.sleep(2)
+        import pandas as pd; return pd.DataFrame()
+
+MODULE = 'Tuner'
+
+TUNED_FILE   = os.path.join(TRACK_PATH, 'tuned_params.json')
+REGIME_FILE  = os.path.join(BASE_PATH,  'regime_today.json')
+STATS_FILE   = os.path.join(TRACK_PATH, 'backtest_stats.json')
+ANALYZER_ADJ = os.path.join(TRACK_PATH, 'strategy_adj.json')
+
+# 参数调谐范围限制（防止调出极端值）
+PARAM_BOUNDS = {
+    'scanner': {
+        'W_ZT_RELAY': (3, 20), 'W_STRUCTURE': (15, 40), 'W_DIP_QUALITY': (10, 30),
+        'MIN_AMOUNT': (5, 50), 'MAX_OPEN_PCT': (1.5, 5.0),
+    },
+    'hunter': {
+        'MIN_PCT': (0.5, 3.0), 'MAX_PCT': (5.0, 9.5), 'MIN_AMOUNT': (2000, 10000),
+        'FUND_NET_PCT': (0.5, 5.0),
+    },
+    'dragon_return': {
+        'DRAGON_RISE_MIN': (20, 50), 'DRAGON_LIMIT_MIN': (1, 5),
+    },
+    'panic_dip': {
+        'PANIC_THRESHOLD': (0.8, 2.0), 'ALPHA_BETA_RATIO': (0.5, 0.9),
+    },
+    'ma_convergence': {
+        'MCI_THRESHOLD': 0.018, 'MCI_STRONG': 0.010,
+        'VOL_SHRINK_RATIO': 0.65, 'BREAKOUT_MA_PCT': 0.018,
+        'BREAKOUT_VOL_RATIO': 1.4, 'MIN_AVG_AMOUNT': 3000,
+    },
+    'margin_washout': {
+        'FWD5_THRESHOLD': -800, 'HOLD_MIN_PCT': -3.0,
+        'MAIN_NET_MIN': 500, 'VOL_SHRINK_RATIO': 0.90, 'MIN_ROE': 8.0,
+    },
+    'limit_propagation': {
+        'LEADER_SQS_MIN': 60, 'FOLLOWER_PCT_MAX': 5.0,
+        'CONFIRM_PCT_MIN': 3.0, 'CONFIRM_VOL_RATIO': 2.0,
+        'POOL_EXPIRE_DAYS': 3,
+    },
+    'hot_money': {
+        'ANALYSIS_DAYS': 30, 'SCS_RELAY_MIN': 60,
+        'MIN_APPEARANCES': 3, 'RELAY_WINDOW': 5,
+        'CONFIRM_NET_MIN': 300, 'CONFIRM_LDS_MIN': 58,
+    },
+
+}
+
+
+class Tuner:
+    """自适应参数调谐器（加固版）"""
+
+    def __init__(self):
+        tz_bj = datetime.timezone(datetime.timedelta(hours=8))
+        self.now_bj    = datetime.datetime.now(tz_bj)
+        self.today_str = self.now_bj.strftime('%Y%m%d')
+        self.stats        = {}
+        self.regime       = {}
+        self.analyzer_adj = {}
+
+    def load_inputs(self):
+        """加载所有输入数据，文件缺失/损坏不崩溃"""
+        # FIX-T2: 优先读 backtest_stats.json 的 per_strategy（由 jaeger_backtest 每日同步）
+        raw_stats = safe_json_load(STATS_FILE, {}) or {}
+        if 'per_strategy' in raw_stats:
+            # 新格式：直接使用 per_strategy，每条记录有真实 pnl 字段
+            self.stats = raw_stats['per_strategy']
+            log(f"  ✅ 读取 backtest_stats per_strategy: "
+                f"{sum(len(v) for v in self.stats.values())} 条历史记录", module=MODULE)
+        else:
+            # 兜底：文件不存在或是旧格式，stats 为空（_calc_win_rate 返回默认0.45）
+            self.stats = {}
+            log("  ⚠️ backtest_stats 未找到或格式旧，Tuner 使用默认胜率", module=MODULE)
+
+        # Regime
+        self.regime = safe_json_load(REGIME_FILE, {}) or {}
+        # Analyzer 调整建议
+        self.analyzer_adj = safe_json_load(ANALYZER_ADJ, {}) or {}
+        log(f"  📚 策略数: {len(self.stats)} | regime={self.regime.get('regime_type','?')} | adj={len(self.analyzer_adj)}", module=MODULE)
+
+    def _calc_win_rate(self, records: list) -> float:
+        if not records: return 0.45
+        wins = sum(1 for r in records if isinstance(r, dict) and
+                   float(r.get('pnl', r.get('actual_pnl', 0)) or 0) > 0)
+        return wins / len(records)
+
+    def _clamp(self, strategy: str, param: str, value: float) -> float:
+        bounds = PARAM_BOUNDS.get(strategy, {}).get(param)
+        if bounds:
+            value = max(bounds[0], min(bounds[1], value))
+        return value
+
+    def tune_strategy(self, strategy: str, params_spec: dict) -> dict:
+        """调谐单个策略的参数"""
+        records = self.stats.get(strategy, [])
+        win_rate = self._calc_win_rate(records)
+        regime_type = self.regime.get('regime_type', 'OSCILLATION')
+
+        tuned = {}
+        for param_name, default in params_spec.items():
+            # 基础值
+            val = default
+            # 体制调整
+            regime_adj = self._regime_adjustment(param_name, regime_type)
+            val = val * (1 + regime_adj) if isinstance(val, (int, float)) else val
+            # 胜率调整（胜率低→收紧条件，胜率高→放宽）
+            if win_rate < 0.35 and isinstance(val, (int, float)):
+                val *= 1.1  # 收紧
+            elif win_rate > 0.55 and isinstance(val, (int, float)):
+                val *= 0.95  # 适当放宽
+            # Analyzer 建议
+            adj_val = self.analyzer_adj.get(strategy, {}).get(param_name)
+            if adj_val is not None and isinstance(val, (int, float)):
+                val += float(adj_val)
+            # 边界保护
+            if isinstance(val, (int, float)):
+                val = self._clamp(strategy, param_name, val)
+                val = round(val, 4)
+            tuned[param_name] = val
+
+        return tuned
+
+    def _regime_adjustment(self, param_name: str, regime_type: str) -> float:
+        """体制对参数的调整比例"""
+        regime_map = {
+            'BULL_STRONG': {'MIN_AMOUNT': -0.2, 'FUND_NET_PCT': -0.2, 'MIN_PCT': -0.1},
+            'BULL_WEAK':   {'MIN_AMOUNT': -0.1},
+            'OSCILLATION': {},
+            'BEAR_WEAK':   {'MIN_AMOUNT':  0.2, 'FUND_NET_PCT':  0.3, 'MIN_PCT':  0.1},
+            'BEAR_STRONG': {'MIN_AMOUNT':  0.5, 'FUND_NET_PCT':  0.5},
+            'PANIC':       {'MIN_AMOUNT':  1.0, 'FUND_NET_PCT':  1.0},
+        }
+        return regime_map.get(regime_type, {}).get(param_name, 0.0)
+
+    def run(self) -> dict:
+        log("=" * 60, module=MODULE)
+        log(f"🎛️ [Tuner V2] 自适应参数调谐 | {self.today_str}", module=MODULE)
+        log("=" * 60, module=MODULE)
+
+        self.load_inputs()
+
+        params_specs = {
+            'scanner': {
+                'W_ZT_RELAY': 8, 'W_STRUCTURE': 25, 'W_DIP_QUALITY': 20,
+                'MIN_AMOUNT': 10, 'MAX_OPEN_PCT': 3.0,
+            },
+            'hunter': {
+                'MIN_PCT': 1.0, 'MAX_PCT': 7.0,
+                'MIN_AMOUNT': 5000, 'FUND_NET_PCT': 2.0,
+            },
+            'dragon_return': {
+                'DRAGON_RISE_MIN': 30.0, 'DRAGON_LIMIT_MIN': 2,
+            },
+            'panic_dip': {
+                'PANIC_THRESHOLD': 1.2, 'ALPHA_BETA_RATIO': 0.80,
+            },
+        }
+
+        report = {'date': self.today_str, 'regime': self.regime.get('regime_type', 'OSCILLATION'), 'strategies': {}}
+        for strategy, spec in params_specs.items():
+            try:
+                tuned = self.tune_strategy(strategy, spec)
+                report['strategies'][strategy] = tuned
+                log(f"  ✅ {strategy}: {tuned}", module=MODULE)
+            except Exception as e:
+                log(f"  ⚠️ {strategy} 调谐失败: {e}", module=MODULE)
+                report['strategies'][strategy] = spec  # 失败回退到默认
+
+        safe_json_save(TUNED_FILE, report)
+        log(f"\n  💾 调谐报告已保存: {TUNED_FILE}", module=MODULE)
+
+        # 推送摘要
+        lines = [f"• {s}: {len(p)}个参数已调谐" for s, p in report['strategies'].items()]
+        push_wechat("🎛️ 自适应调谐完成", "\n".join(lines) + f"\n体制: {report['regime']}", module=MODULE)
+        return report
+
+
+# ── 对外 API ──────────────────────────────────────────────
+
+def get_tuned_param(strategy: str, param_name: str, default=None):
+    """快捷获取调谐后的单个参数"""
+    try:
+        data = safe_json_load(TUNED_FILE, {}) or {}
+        return data.get('strategies', {}).get(strategy, {}).get(param_name, default)
+    except Exception:
+        return default
+
+
+def get_all_tuned(strategy: str) -> dict:
+    """获取某策略全部调谐参数"""
+    try:
+        data = safe_json_load(TUNED_FILE, {}) or {}
+        return data.get('strategies', {}).get(strategy, {})
+    except Exception:
+        return {}
+
+
+if __name__ == '__main__':
+    try:
+        Tuner().run()
+    except KeyboardInterrupt:
+        log("⏹️ 用户中断", module=MODULE)
+    except Exception as e:
+        log_error("Tuner 异常退出", e, MODULE)
+        import traceback; traceback.print_exc()
