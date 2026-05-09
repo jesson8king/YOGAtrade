@@ -21,13 +21,13 @@
 ============================================================
 """
 import csv
-import os, sys, time, datetime, json, signal, shlex
+import os, sys, time, datetime, json, signal, shlex, tempfile
 
 BASE_PATH = os.environ.get('YOGA_BASE_PATH', '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base')
 sys.path.insert(0, BASE_PATH)
 
 import yoga_state
-from yoga_runtime import run_python_script, resolve_python_interpreter
+from yoga_runtime import run_python_script, resolve_python_interpreter, task_status_is_ok
 from yoga_scheduler_specs import build_task_specs, make_task_id
 from yoga_scheduler_store import SchedulerStore
 
@@ -499,8 +499,38 @@ def _wait_for_dependency(method: str, executed_today: set, today: str, timeout_s
     return False
 
 
-def _run_task(engine_name: str, method: str) -> bool:
+def _run_task(engine_name: str, method: str) -> dict:
     """执行引擎任务（带超时保护）"""
+    def _finalize_result(result, target: str, kind: str) -> dict:
+        task_status = result.task_status or {}
+        status_name = str(task_status.get("status", "")).strip().lower()
+        ok = task_status_is_ok(task_status) if task_status else result.ok
+        message = str(task_status.get("message", "")).strip()
+
+        if result.timed_out:
+            _log(f"⏰ {kind}超时且已终止进程组: {target}", "ERROR")
+            return {"ok": False, "status": "failed", "exit_code": result.returncode, "error": f"timeout:{target}"}
+        if result.missing:
+            _log(f"❌ {kind}不存在: {result.missing}", "ERROR")
+            return {"ok": False, "status": "failed", "exit_code": result.returncode, "error": f"missing:{result.missing}"}
+        if not ok:
+            _log(f"❌ {kind}失败 (exit={result.returncode}): {target}", "ERROR")
+            return {
+                "ok": False,
+                "status": status_name or "failed",
+                "exit_code": result.returncode if result.returncode is not None else 1,
+                "error": message or f"failed:{target}",
+            }
+
+        if status_name in {"partial_success", "budget_completed", "skipped", "deferred"}:
+            _log(f"ℹ️ {target} 状态={status_name}: {message or 'non-blocking'}")
+        return {
+            "ok": True,
+            "status": status_name or "success",
+            "exit_code": result.returncode if result.returncode is not None else 0,
+            "error": message,
+        }
+
     engine_map = {
         "intel":  "yoga_engine_intel.py",
         "select": "yoga_engine_select.py",
@@ -511,38 +541,60 @@ def _run_task(engine_name: str, method: str) -> bool:
         parts = shlex.split(method)
         if not parts:
             _log("direct 任务为空", "ERROR")
-            return False
+            return {"ok": False, "status": "failed", "exit_code": 1, "error": "direct task empty"}
         script = parts[0]
         args = parts[1:]
         timeout = TASK_TIMEOUT.get(method, DEFAULT_TIMEOUT)
         arg_text = " ".join(args)
         runtime_python = resolve_python_interpreter("python3", BASE_PATH)
         _log(f"▶ 直接执行: {runtime_python} {script} {arg_text} (超时={timeout}s)")
-        result = run_python_script(script, args, timeout=timeout, cwd=BASE_PATH, python=runtime_python, log=lambda m: _log(m, "ERROR"))
-        if result.timed_out:
-            _log(f"⏰ 直接脚本超时({timeout}s)且已终止进程组: {script}", "ERROR")
-        elif result.missing:
-            _log(f"❌ 直接脚本不存在: {result.missing}", "ERROR")
-        elif not result.ok:
-            _log(f"❌ 直接脚本失败 (exit={result.returncode}): {script}", "ERROR")
-        return result.ok
+        status_fd, status_path = tempfile.mkstemp(prefix="yoga_sched_status_", suffix=".json")
+        os.close(status_fd)
+        try:
+            result = run_python_script(
+                script,
+                args,
+                timeout=timeout,
+                cwd=BASE_PATH,
+                python=runtime_python,
+                log=lambda m: _log(m, "ERROR"),
+                task_status_file=status_path,
+            )
+        finally:
+            if os.path.exists(status_path):
+                try:
+                    os.remove(status_path)
+                except OSError:
+                    pass
+        return _finalize_result(result, script, "直接脚本")
 
     script = engine_map.get(engine_name)
     if not script:
         _log(f"未知引擎: {engine_name}", "ERROR")
-        return False
+        return {"ok": False, "status": "failed", "exit_code": 1, "error": f"unknown engine:{engine_name}"}
 
     timeout = TASK_TIMEOUT.get(method, DEFAULT_TIMEOUT)
     runtime_python = resolve_python_interpreter(sys.executable, BASE_PATH)
     _log(f"▶ 执行: {runtime_python} {script} {method} (超时={timeout}s)")
-    result = run_python_script(script, [method], timeout=timeout, cwd=BASE_PATH, python=runtime_python, log=lambda m: _log(m, "ERROR"))
-    if result.timed_out:
-        _log(f"⏰ 任务超时({timeout}s)且已终止进程组: {engine_name}.{method}", "ERROR")
-    elif result.missing:
-        _log(f"❌ 引擎脚本不存在: {result.missing}", "ERROR")
-    elif not result.ok:
-        _log(f"❌ 任务失败 (exit={result.returncode}): {engine_name}.{method}", "ERROR")
-    return result.ok
+    status_fd, status_path = tempfile.mkstemp(prefix="yoga_sched_status_", suffix=".json")
+    os.close(status_fd)
+    try:
+        result = run_python_script(
+            script,
+            [method],
+            timeout=timeout,
+            cwd=BASE_PATH,
+            python=runtime_python,
+            log=lambda m: _log(m, "ERROR"),
+            task_status_file=status_path,
+        )
+    finally:
+        if os.path.exists(status_path):
+            try:
+                os.remove(status_path)
+            except OSError:
+                pass
+    return _finalize_result(result, f"{engine_name}.{method}", "任务")
 
 
 def _run_task_with_ledger(engine_name: str, method: str, task_name: str = "manual-run",
@@ -563,9 +615,19 @@ def _run_task_with_ledger(engine_name: str, method: str, task_name: str = "manua
         metadata={"manual": True, "timeout": TASK_TIMEOUT.get(method, DEFAULT_TIMEOUT)},
     )
     store.mark_started(date=today, task_key=task_key, started_at=_now_str())
-    ok = _run_task(engine_name, method)
-    store.mark_finished(date=today, task_key=task_key, ok=ok, finished_at=_now_str(), exit_code=0 if ok else 1)
-    return ok
+    task_result = _run_task(engine_name, method)
+    if task_result["status"] == "skipped":
+        store.mark_skipped(date=today, task_key=task_key, reason=task_result.get("error", "skipped"), finished_at=_now_str())
+    else:
+        store.mark_finished(
+            date=today,
+            task_key=task_key,
+            ok=task_result["ok"],
+            finished_at=_now_str(),
+            exit_code=task_result["exit_code"],
+            error=task_result.get("error", ""),
+        )
+    return task_result["ok"]
 
 
 # ============================================================
@@ -692,8 +754,24 @@ def run_scheduler():
 
                 _log(f"🔔 触发: [{sched_time}] {task_name}")
                 store.mark_started(date=today_str, task_key=task_key, started_at=_now_str())
-                ok = _run_task(engine, method)
-                store.mark_finished(date=today_str, task_key=task_key, ok=ok, finished_at=_now_str(), exit_code=0 if ok else 1)
+                task_result = _run_task(engine, method)
+                ok = task_result["ok"]
+                if task_result["status"] == "skipped":
+                    store.mark_skipped(
+                        date=today_str,
+                        task_key=task_key,
+                        reason=task_result.get("error", "skipped"),
+                        finished_at=_now_str(),
+                    )
+                else:
+                    store.mark_finished(
+                        date=today_str,
+                        task_key=task_key,
+                        ok=ok,
+                        finished_at=_now_str(),
+                        exit_code=task_result["exit_code"],
+                        error=task_result.get("error", ""),
+                    )
                 executed_today.add(task_key)
 
                 if not ok:
@@ -706,7 +784,8 @@ def run_scheduler():
                             import time as _t
                             _t.sleep(300)  # 等5分钟
                             _log(f"🔄 重试中: {tname}")
-                            ok2 = _run_task(eng, meth)
+                            retry_result = _run_task(eng, meth)
+                            ok2 = retry_result["ok"]
                             executed_today.add(rk)
                             if not ok2:
                                 _log(f"❌ 重试仍失败: {tname}", "ERROR")

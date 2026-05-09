@@ -25,6 +25,25 @@ class TestRuntimeScheduler(unittest.TestCase):
         self.assertEqual(result.returncode, 127)
         self.assertTrue(result.missing and result.missing.endswith("definitely_missing_yoga_script.py"))
 
+    def test_task_status_helpers_roundtrip(self):
+        from yoga_runtime import TASK_STATUS_ENV_VAR, load_task_status, task_status_is_ok, write_task_status
+
+        with tempfile.TemporaryDirectory(prefix="yoga_status_test_") as tmp:
+            status_path = os.path.join(tmp, "status.json")
+            old_value = os.environ.get(TASK_STATUS_ENV_VAR)
+            os.environ[TASK_STATUS_ENV_VAR] = status_path
+            try:
+                write_task_status("partial_success", "truth recorded with partial labels", rows=11)
+                payload = load_task_status(status_path)
+            finally:
+                if old_value is None:
+                    os.environ.pop(TASK_STATUS_ENV_VAR, None)
+                else:
+                    os.environ[TASK_STATUS_ENV_VAR] = old_value
+
+        self.assertEqual(payload["status"], "partial_success")
+        self.assertTrue(task_status_is_ok(payload))
+
     def test_scheduler_trading_day_uses_local_market_cache_and_overrides(self):
         import yoga_scheduler
 
@@ -48,18 +67,43 @@ class TestRuntimeScheduler(unittest.TestCase):
                 timed_out = False
                 missing = None
                 returncode = 0
+                task_status = None
 
             return Result()
 
         orig_runner = yoga_scheduler.run_python_script
         yoga_scheduler.run_python_script = fake_run_python_script
         try:
-            self.assertTrue(yoga_scheduler._run_task("direct", "kpl_intraday_tracker.py verify"))
+            result = yoga_scheduler._run_task("direct", "kpl_intraday_tracker.py verify")
         finally:
             yoga_scheduler.run_python_script = orig_runner
 
+        self.assertTrue(result["ok"])
         self.assertEqual(calls[0][0], "kpl_intraday_tracker.py")
         self.assertEqual(calls[0][1], ["verify"])
+
+    def test_scheduler_run_task_accepts_non_blocking_task_status(self):
+        import yoga_scheduler
+
+        def fake_run_python_script(script, args=None, **kwargs):
+            class Result:
+                ok = False
+                timed_out = False
+                missing = None
+                returncode = 1
+                task_status = {"status": "deferred", "message": "bridge unavailable"}
+
+            return Result()
+
+        orig_runner = yoga_scheduler.run_python_script
+        yoga_scheduler.run_python_script = fake_run_python_script
+        try:
+            result = yoga_scheduler._run_task("intel", "distill-cross")
+        finally:
+            yoga_scheduler.run_python_script = orig_runner
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["status"], "deferred")
 
     def test_dependency_requires_executed_task_and_fresh_artifacts(self):
         import yoga_scheduler

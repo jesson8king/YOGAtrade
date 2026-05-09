@@ -36,6 +36,7 @@ import glob
 import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
+from yoga_runtime import write_task_status
 
 BASE = os.environ.get(
     "YOGA_BASE_PATH",
@@ -329,32 +330,52 @@ def predict_from_shadow(ts_code: str, date: Optional[str] = None) -> Dict[str, A
 
 
 def main(argv: List[str]) -> int:
-    if len(argv) < 2:
-        print(__doc__)
-        return 1
-    cmd = argv[1]
-    if cmd == "train":
-        min_s = MIN_SAMPLES_DEFAULT
-        min_auc = MIN_PROMOTION_AUC
-        if "--min-samples" in argv:
-            min_s = int(argv[argv.index("--min-samples") + 1])
-        if "--min-promotion-auc" in argv:
-            min_auc = float(argv[argv.index("--min-promotion-auc") + 1])
-        r = train(min_samples=min_s, min_promotion_auc=min_auc)
-        print(json.dumps(r, ensure_ascii=False, indent=2))
-        return 0
-    if cmd == "status":
-        status()
-        return 0
-    if cmd == "predict":
-        if len(argv) < 3:
-            print("usage: predict <ts_code> [date]")
+    try:
+        if len(argv) < 2:
+            print(__doc__)
+            write_task_status("failed", "missing command")
             return 1
-        date = argv[3] if len(argv) > 3 else None
-        print(json.dumps(predict_from_shadow(argv[2], date), ensure_ascii=False, indent=2))
-        return 0
-    print(__doc__)
-    return 1
+        cmd = argv[1]
+        if cmd == "train":
+            min_s = MIN_SAMPLES_DEFAULT
+            min_auc = MIN_PROMOTION_AUC
+            if "--min-samples" in argv:
+                min_s = int(argv[argv.index("--min-samples") + 1])
+            if "--min-promotion-auc" in argv:
+                min_auc = float(argv[argv.index("--min-promotion-auc") + 1])
+            result = train(min_samples=min_s, min_promotion_auc=min_auc)
+            promoted = bool(((result.get("promotion") or {}).get("promoted")))
+            trained = bool(result.get("trained"))
+            if trained and promoted:
+                write_task_status("success", "xgb trainer promoted model", result=result)
+            elif trained:
+                write_task_status("partial_success", "xgb trainer produced candidate_only model", result=result)
+            else:
+                write_task_status("skipped", "xgb trainer skipped due to insufficient data", result=result)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        if cmd == "status":
+            result = status()
+            write_task_status("success", "xgb status generated", result=result)
+            return 0
+        if cmd == "predict":
+            if len(argv) < 3:
+                write_task_status("failed", "missing ts_code for predict")
+                print("usage: predict <ts_code> [date]")
+                return 1
+            date = argv[3] if len(argv) > 3 else None
+            result = predict_from_shadow(argv[2], date)
+            status_name = "failed" if result.get("error") else "success"
+            write_task_status(status_name, "xgb predict completed", result=result)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0 if status_name == "success" else 1
+        print(__doc__)
+        write_task_status("failed", f"unknown command: {cmd}")
+        return 1
+    except Exception as exc:
+        _log(f"❌ xgb_trainer main 异常: {exc}")
+        write_task_status("failed", f"xgb_trainer exception: {exc}")
+        return 1
 
 
 if __name__ == "__main__":

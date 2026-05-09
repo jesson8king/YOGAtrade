@@ -14,13 +14,18 @@
 职责: 回答"大盘环境如何？有什么情报？" → 写入 yoga_state
 ============================================================
 """
-import os, time, sys, datetime
+import os, time, sys, datetime, tempfile
 
 BASE_PATH = os.environ.get('YOGA_BASE_PATH', '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base')
 sys.path.insert(0, BASE_PATH)
 
 import yoga_state
-from yoga_runtime import resolve_python_interpreter, run_python_script
+from yoga_runtime import (
+    resolve_python_interpreter,
+    run_python_script,
+    task_status_is_ok,
+    write_task_status,
+)
 
 def _log(msg):
     print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] 📡 [Intel] {msg}", flush=True)
@@ -28,14 +33,32 @@ def _log(msg):
 
 def _run(script, args="", timeout=300):
     """Run child module with reliable missing-script, timeout and exit-code handling."""
-    result = run_python_script(script, args, timeout=timeout, cwd=BASE_PATH, python=sys.executable, log=_log)
+    status_fd, status_path = tempfile.mkstemp(prefix="yoga_task_status_", suffix=".json")
+    os.close(status_fd)
+    try:
+        result = run_python_script(
+            script,
+            args,
+            timeout=timeout,
+            cwd=BASE_PATH,
+            python=sys.executable,
+            log=_log,
+            task_status_file=status_path,
+        )
+    finally:
+        if os.path.exists(status_path):
+            try:
+                os.remove(status_path)
+            except OSError:
+                pass
+    ok = task_status_is_ok(result.task_status) if result.task_status else result.ok
     if result.timed_out:
         _log(f"❌ {script} 超时({timeout}s)，已终止进程组")
     elif result.missing:
         _log(f"❌ 缺少脚本: {result.missing}")
-    elif not result.ok:
+    elif not ok:
         _log(f"❌ {script} 失败 exit={result.returncode}")
-    return result.ok
+    return ok
 
 
 # ============================================================
@@ -927,10 +950,26 @@ def run_signal_enrich():
     _log("💎 V23 信号富化...")
     try:
         from yoga_feature_enricher import run_enrichment
-        run_enrichment()
-        _log("✅ 信号富化完成")
+        result = run_enrichment()
+        if isinstance(result, dict):
+            status_name = str(result.get("status", "success"))
+            message = (
+                f"signal enrich status={status_name} "
+                f"processed={result.get('processed', 0)} remaining={result.get('remaining', 0)}"
+            )
+            write_task_status(status_name, message, result=result)
+            if status_name == "budget_completed":
+                _log("✅ 信号富化本轮预算完成，等待下轮续跑")
+            elif status_name == "skipped":
+                _log("✅ 无新增信号需要富化")
+            else:
+                _log("✅ 信号富化完成")
+        else:
+            write_task_status("skipped", "signal enrich skipped with no new signals")
+            _log("✅ 无新增信号需要富化")
         return True
     except Exception as e:
+        write_task_status("failed", f"signal enrich failed: {e}")
         _log(f"⚠️ 信号富化失败: {e}")
         return False
 

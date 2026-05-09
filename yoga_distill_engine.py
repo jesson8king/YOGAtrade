@@ -18,8 +18,9 @@ API通道: Antigravity Tools 127.0.0.1:8045
   纠偏用 Sonnet 4.6 (成本低) + 交叉验证用 3模型
   终审用 Opus 4.6
 """
-import os, sys, json, glob, re
+import os, sys, json, glob, re, socket
 from datetime import datetime, timedelta
+from yoga_runtime import write_task_status
 
 BASE_PATH = os.environ.get('YOGA_BASE_PATH',
     '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base')
@@ -126,6 +127,14 @@ def _parse_json_response(raw):
     return None
 
 
+def _bridge_available(host='127.0.0.1', port=8045, timeout=1.0):
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
 # ============================================================
 #  Phase 1: 每日纠偏
 # ============================================================
@@ -176,6 +185,7 @@ def run_correction(date_str=None):
 
     if os.path.exists(out_file):
         _log(f"纠偏文件已存在: {d}")
+        write_task_status('skipped', f'distill correction already exists: {d}', date=d)
         return True
 
     # 加载两个决策
@@ -186,15 +196,20 @@ def run_correction(date_str=None):
 
     if not main_brain or not opus_brain:
         _log(f"❌ 缺少决策文件 (main={'有' if main_brain else '无'}, opus={'有' if opus_brain else '无'})")
+        write_task_status('failed', f'distill correction missing input files: {d}', date=d)
         return False
 
     # 判断主文件是否已经由终审文件接管(无需纠偏)
     main_engine = main_brain.get('engine', '')
     if 'final-review' in str(main_engine).lower() or 'opus' in str(main_engine).lower():
         _log("主文件已由终审引擎接管，使用历史主Brain数据或跳过")
-        # 尝试找到 DeepSeek 的原始决策
-        # 如果没有，说明当天全部由Opus控制，无需纠偏
-        return False
+        write_task_status('skipped', f'distill correction skipped because main brain already final-reviewed: {d}', date=d)
+        return {
+            'ok': True,
+            'task_status': 'skipped',
+            'reason': 'main brain already final-reviewed',
+            'date': d,
+        }
 
     ds_decision = main_brain.get('decision', {})
     opus_decision = opus_brain.get('decision', {})
@@ -210,6 +225,7 @@ def run_correction(date_str=None):
 
     if not raw:
         _log("❌ 纠偏API调用失败")
+        write_task_status('failed', f'distill correction api failed: {d}', date=d)
         return False
 
     correction = _parse_json_response(raw)
@@ -236,6 +252,7 @@ def run_correction(date_str=None):
     for dv in divs:
         _log(f"  ⚡ {dv.get('stock','?')}: DS={dv.get('ds_action','?')} vs Opus={dv.get('opus_action','?')} [{dv.get('divergence_type','?')}]")
 
+    write_task_status('success', f'distill correction completed: {d}', date=d, divergences=len(divs))
     return True
 
 
@@ -250,14 +267,31 @@ def run_cross_validation(date_str=None):
 
     if os.path.exists(out_file):
         _log(f"交叉验证已存在: {d}")
+        write_task_status('skipped', f'distill cross already exists: {d}', date=d)
         return True
+
+    if not _bridge_available():
+        _log("⚠️ 交叉验证 bridge 不可达(127.0.0.1:8045)，本轮延后")
+        write_task_status('deferred', f'distill cross bridge unavailable: {d}', date=d, bridge='127.0.0.1:8045')
+        return {
+            'ok': True,
+            'task_status': 'deferred',
+            'reason': 'bridge unavailable',
+            'date': d,
+        }
 
     # 加载候选池
     pipe = _load_json(f'{TRACK_PATH}/pipeline_report_{d}.json')
     candidates = pipe.get('candidates', [])
     if not candidates:
         _log("❌ 无候选数据")
-        return False
+        write_task_status('skipped', f'distill cross skipped because no candidates: {d}', date=d)
+        return {
+            'ok': True,
+            'task_status': 'skipped',
+            'reason': 'no candidates',
+            'date': d,
+        }
 
     # 构建精简上下文
     stock_list = []
@@ -290,6 +324,7 @@ def run_cross_validation(date_str=None):
 
     if len(results) < 2:
         _log(f"❌ 交叉验证失败，只有{len(results)}个模型响应")
+        write_task_status('failed', f'distill cross insufficient model responses: {d}', date=d, models_responded=list(results.keys()))
         return False
 
     # 计算共识
@@ -305,6 +340,7 @@ def run_cross_validation(date_str=None):
 
     _save_json(out_file, output)
     _log(f"✅ 交叉验证完成: {len(results)}模型, {len(consensus.get('high_confidence',[]))}只高信心")
+    write_task_status('success', f'distill cross completed: {d}', date=d, models_responded=list(results.keys()))
     return True
 
 
