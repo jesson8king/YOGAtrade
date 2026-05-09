@@ -189,6 +189,7 @@ def _snapshot_payload_from_stock(snap: "StockMicroSnapshot") -> Dict[str, Any]:
         "seal_minutes_to_close": snap.seal_minutes_to_close,
         "close": snap.close,
         "pct_chg": snap.pct_chg,
+        "volume_ratio": snap.volume_ratio,
         "is_prev_zt": snap.is_prev_zt,
     }
 
@@ -210,6 +211,7 @@ def _apply_snapshot_payload(snap: "StockMicroSnapshot", payload: Dict[str, Any])
         "seal_minutes_to_close",
         "close",
         "pct_chg",
+        "volume_ratio",
         "is_prev_zt",
     ):
         if field_name not in payload:
@@ -332,6 +334,7 @@ class StockMicroSnapshot:
     # 基础价格信息
     close: Optional[float] = None
     pct_chg: Optional[float] = None
+    volume_ratio: Optional[float] = None
     is_prev_zt: bool = False
     snapshot_source: str = ""
     snapshot_collected_at: str = ""
@@ -362,6 +365,7 @@ class StockMicroSnapshot:
             seal_minutes_to_close=extras.get("seal_minutes_to_close"),
             close=extras.get("close"),
             pct_chg=extras.get("pct_chg"),
+            volume_ratio=extras.get("volume_ratio"),
             is_prev_zt=bool(extras.get("is_prev_zt", False)),
         )
 
@@ -497,6 +501,66 @@ class LUPMCalculator:
         })
         return spi, detail
 
+    def compute_spi_proxy(
+        self,
+        pct_chg: Optional[float],
+        turnover_day: Optional[float],
+        hist_mean: Optional[float],
+        volume_ratio: Optional[float],
+        fcr_score: float,
+    ) -> Tuple[float, Dict[str, Any]]:
+        """
+        对未封板但强势的票给一个晚间预判版 SPI。
+        只在近涨停/高量比/高换手加速时启用，避免把普通票伪装成高质量。
+        """
+        detail: Dict[str, Any] = {"available": False, "proxy": True, "mode": "none"}
+
+        pct_ready = pct_chg is not None and pct_chg >= 7.0
+        vol_ready = volume_ratio is not None and volume_ratio >= 1.8
+        turnover_ready = (
+            turnover_day is not None
+            and hist_mean is not None
+            and hist_mean > 0
+            and turnover_day / hist_mean >= 1.6
+        )
+        fcr_ready = fcr_score >= 0.25
+
+        strong_signals = sum(1 for flag in (pct_ready, vol_ready, turnover_ready, fcr_ready) if flag)
+        if strong_signals < 2:
+            detail["reason"] = "not_limit_up_no_proxy_signal"
+            return 0.0, detail
+
+        pct_factor = 0.0
+        if pct_chg is not None:
+            pct_factor = max(0.0, min(1.0, (pct_chg - 5.0) / 5.0))
+
+        turnover_factor = 0.0
+        if turnover_day is not None and hist_mean is not None and hist_mean > 0:
+            turnover_factor = max(0.0, min(1.0, (turnover_day / hist_mean - 1.0) / 2.0))
+
+        volume_factor = 0.0
+        if volume_ratio is not None:
+            volume_factor = max(0.0, min(1.0, (volume_ratio - 1.0) / 2.0))
+
+        proxy_score = (
+            0.35 * max(0.0, min(1.0, fcr_score))
+            + 0.25 * pct_factor
+            + 0.20 * turnover_factor
+            + 0.20 * volume_factor
+        ) * 2.0
+        proxy_score = max(0.0, proxy_score)
+
+        detail.update({
+            "available": True,
+            "mode": "near_limit",
+            "pct_factor": round(pct_factor, 3),
+            "turnover_factor": round(turnover_factor, 3),
+            "volume_factor": round(volume_factor, 3),
+            "strong_signals": strong_signals,
+            "spi_proxy": round(proxy_score, 3),
+        })
+        return proxy_score, detail
+
     # ─── 综合: 封板概率 ─────────────────────────────────
 
     def compute_limit_up_prob(
@@ -572,6 +636,16 @@ class LUPMCalculator:
             snap.vol_5min_pre_seal,
             snap.open_count_today,
         )
+        if not spi_d.get("available", False) and not snap.is_limit_up:
+            spi, spi_d = self.compute_spi_proxy(
+                snap.pct_chg,
+                snap.turnover_rate_day,
+                snap.turnover_rate_hist_mean,
+                snap.volume_ratio,
+                fcr,
+            )
+        if spi_d.get("available", False) and "mode" not in spi_d:
+            spi_d["mode"] = "limit_up"
 
         prob = self.compute_limit_up_prob(tar, fcr, spi)
         ov_score, ov_d = self.compute_overnight_score(
@@ -580,12 +654,21 @@ class LUPMCalculator:
             snap.is_limit_up,
         )
 
-        avail = [
-            tar_d.get("available", False),
-            fcr_d.get("available", False),
-            spi_d.get("available", False),
-        ]
-        data_quality = round(sum(1 for x in avail if x) / 3.0, 2)
+        quality_mode = "full_limit_up" if snap.is_limit_up else "swing_non_limit"
+        if snap.is_limit_up or spi_d.get("mode") == "near_limit":
+            avail = [
+                tar_d.get("available", False),
+                fcr_d.get("available", False),
+                spi_d.get("available", False),
+            ]
+            quality_denominator = 3.0
+        else:
+            avail = [
+                tar_d.get("available", False),
+                fcr_d.get("available", False),
+            ]
+            quality_denominator = 2.0
+        data_quality = round(sum(1 for x in avail if x) / quality_denominator, 2)
 
         raw_score = prob * 100
         lupm_score = raw_score * data_quality + 50.0 * (1.0 - data_quality)
@@ -608,6 +691,7 @@ class LUPMCalculator:
                     "source": snap.snapshot_source,
                     "collected_at": snap.snapshot_collected_at,
                 },
+                "quality_mode": quality_mode,
             },
             data_quality=data_quality,
         )
@@ -842,6 +926,8 @@ def apply_lupm_to_candidates(candidates: List[Dict[str, Any]]) -> List[Dict[str,
             c["lupm_data_quality"] = report.data_quality
             c["lupm_snapshot_source"] = report.components.get("snapshot", {}).get("source", "")
             c["lupm_snapshot_collected_at"] = report.components.get("snapshot", {}).get("collected_at", "")
+            c["lupm_quality_mode"] = report.components.get("quality_mode", "")
+            c["lupm_spi_mode"] = report.components.get("spi", {}).get("mode", "none")
             c["lupm_factor_availability"] = {
                 "tar": bool(report.components.get("tar", {}).get("available", False)),
                 "fcr": bool(report.components.get("fcr", {}).get("available", False)),

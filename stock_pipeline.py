@@ -22,6 +22,7 @@
 import os
 import sys
 import json
+import math
 import datetime
 import argparse
 from functools import lru_cache
@@ -267,6 +268,119 @@ def _enrich_identities(items: List[Dict]) -> List[Dict]:
     return [_enrich_identity(i) for i in (items or [])]
 
 
+def _extract_market_fields(source: Dict) -> Dict:
+    fields = {}
+    for key in (
+        'pct_chg',
+        'turnover_rate',
+        'volume_ratio',
+        'auction_amount_wan',
+        'auction_volume',
+        'close',
+        'circ_mv',
+        'float_share_volume',
+        'seal_buy_qty',
+        'vol_5min_pre_seal',
+        'open_count_today',
+        'is_limit_up',
+        'seal_minutes_to_close',
+    ):
+        if key in source and source.get(key) is not None:
+            fields[key] = source.get(key)
+    return fields
+
+
+def _normalize_numeric(value):
+    try:
+        if value is None:
+            return None
+        numeric = float(value)
+        if math.isnan(numeric):
+            return None
+        return numeric
+    except (TypeError, ValueError):
+        return None
+
+
+@lru_cache(maxsize=1)
+def _get_data_hub():
+    from jaeger_data_hub import DataHub
+    return DataHub()
+
+
+@lru_cache(maxsize=1)
+def _load_market_lookup() -> Dict[str, Dict[str, float]]:
+    lookup: Dict[str, Dict[str, float]] = {}
+    try:
+        hub = _get_data_hub()
+        merged = hub.get_merged()
+        if merged is None or merged.empty:
+            return lookup
+        for _, row in merged.iterrows():
+            ts_code = _normalize_ts_code(row.get('ts_code', ''))
+            code = _normalize_code(ts_code)
+            if not code:
+                continue
+            lookup[code] = {
+                'pct_chg': _normalize_numeric(row.get('pct_chg')),
+                'turnover_rate': _normalize_numeric(row.get('turnover_rate')),
+                'volume_ratio': _normalize_numeric(row.get('volume_ratio')),
+                'close': _normalize_numeric(row.get('close')),
+                'circ_mv': _normalize_numeric(row.get('circ_mv')),
+                'float_share_volume': (
+                    float(row.get('float_share') or 0) * 10_000
+                    if row.get('float_share') is not None else None
+                ),
+            }
+    except Exception as e:
+        log(f"市场快照缓存读取失败: {e}")
+    return lookup
+
+
+def _enrich_market_snapshot(item: Dict) -> Dict:
+    code = _normalize_code(item.get('code') or item.get('ts_code') or '')
+    if not code:
+        return item
+    market = _load_market_lookup().get(code, {})
+    for key, value in market.items():
+        if item.get(key) is None and value is not None:
+            item[key] = value
+    if item.get('volume_ratio') is None:
+        volume_ratio = _estimate_volume_ratio(item.get('ts_code') or _code_to_ts_code(code))
+        if volume_ratio is not None:
+            item['volume_ratio'] = volume_ratio
+    return item
+
+
+def _enrich_market_snapshots(items: List[Dict]) -> List[Dict]:
+    return [_enrich_market_snapshot(i) for i in (items or [])]
+
+
+@lru_cache(maxsize=512)
+def _estimate_volume_ratio(ts_code: str):
+    normalized = _normalize_ts_code(ts_code)
+    if not normalized:
+        return None
+    try:
+        hub = _get_data_hub()
+        df = hub.get_stock_daily(normalized, days=6)
+        if df is None or df.empty or len(df) < 2 or 'vol' not in df.columns:
+            return None
+        volumes = [float(v) for v in df['vol'].tolist() if v is not None]
+        if len(volumes) < 2:
+            return None
+        latest = volumes[-1]
+        prev = volumes[:-1][-5:]
+        if not prev:
+            return None
+        baseline = sum(prev) / len(prev)
+        if baseline <= 0:
+            return None
+        return round(latest / baseline, 4)
+    except Exception:
+        return None
+
+
 # ============================================================
 #  1. 收集三大来源
 # ============================================================
@@ -330,6 +444,7 @@ def collect_strategy_candidates() -> List[Dict]:
                         'target': c.get('target', 0),
                         'reason': c.get('reason', ''),
                         'scan_date': date_str,
+                        **_extract_market_fields(c),
                     })
             found_any = True
 
@@ -353,6 +468,7 @@ def collect_strategy_candidates() -> List[Dict]:
                         'target': c.get('target_1', c.get('target', 0)),
                         'reason': c.get('ai_reason', c.get('reason', '')),
                         'scan_date': date_str,
+                        **_extract_market_fields(c),
                     })
             found_any = True
 
@@ -378,6 +494,7 @@ def collect_strategy_candidates() -> List[Dict]:
                             'target': c.get('target1', c.get('target', 0)),
                             'reason': c.get('reason', ''),
                             'scan_date': date_str,
+                            **_extract_market_fields(c),
                         })
                 found_any = True
 
@@ -403,6 +520,7 @@ def collect_strategy_candidates() -> List[Dict]:
                         'target': c.get('target', 0),
                         'reason': c.get('reason', ''),
                         'scan_date': date_str,
+                        **_extract_market_fields(c),
                     })
             found_any = True
 
@@ -437,6 +555,7 @@ def collect_strategy_candidates() -> List[Dict]:
                     'narrative_bonus': c.get('score', 0),
                     'reason': f"叙事主线:{c.get('from_line', '')} 持续性:{c.get('sustainability', '?')}/10",
                     'scan_date': today,
+                    **_extract_market_fields(c),
                 })
 
     log(f"📦 策略候选汇聚: S1={sum(1 for r in result if r['source']=='trend_rider')} "
@@ -465,6 +584,7 @@ def collect_watchlist() -> List[Dict]:
                 'stop_loss': w.get('stop_loss', 0),
                 'target': w.get('target', 0),
                 'trend_score': w.get('trend_score', 0),
+                **_extract_market_fields(w),
             })
     return result
 
@@ -507,9 +627,9 @@ def collect_all_sources() -> Dict[str, List[Dict]]:
         log(f"⚠️ 联动候选加载失败: {_e}")
 
     return {
-        'positions': _enrich_identities(positions),
-        'candidates': _enrich_identities(candidates + linkage_candidates),
-        'watchlist': _enrich_identities(watchlist),
+        'positions': _enrich_market_snapshots(_enrich_identities(positions)),
+        'candidates': _enrich_market_snapshots(_enrich_identities(candidates + linkage_candidates)),
+        'watchlist': _enrich_market_snapshots(_enrich_identities(watchlist)),
     }
 
 
@@ -2141,6 +2261,8 @@ def _run_pipeline_inner(min_score: float = 0,
                 "lupm_data_quality": t.get("lupm_data_quality"),
                 "lupm_snapshot_source": t.get("lupm_snapshot_source", ""),
                 "lupm_snapshot_collected_at": t.get("lupm_snapshot_collected_at", ""),
+                "lupm_quality_mode": t.get("lupm_quality_mode", ""),
+                "lupm_spi_mode": t.get("lupm_spi_mode", "none"),
                 "lupm_factor_availability": t.get("lupm_factor_availability", {}),
                 "lupm_factor_reasons": t.get("lupm_factor_reasons", {}),
                 "l2_risk_label": t.get("l2_risk_label", ""),
