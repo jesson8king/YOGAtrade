@@ -979,6 +979,99 @@ def run_schema_guard():
     return _run("yoga_track_schema_guard.py", timeout=90)
 
 
+def run_sbvb_shadow():
+    """SBVB: post-close shadow-only signal log."""
+    from datetime import datetime
+    from yoga_sector_bottom_volume_break import run_shadow
+
+    now = datetime.now()
+    target_date = now.strftime("%Y%m%d")
+    is_weekday = now.weekday() < 5
+    payload = run_shadow(target_date if is_weekday else "", True, strict_date=is_weekday)
+    counters = payload.get("counters", {})
+    print(
+        "[sbvb-shadow] "
+        f"date={payload.get('date')} "
+        f"candidates={counters.get('candidate_count', 0)} "
+        f"near_misses={counters.get('near_miss_count', 0)} "
+        f"output={payload.get('output_path', '')}"
+    )
+    return True
+
+
+def run_sbvb_replay():
+    """SBVB: replay shadow candidates once future daily bars exist."""
+    from yoga_sector_bottom_volume_break import run_replay
+
+    payload = run_replay("", True)
+    print(
+        "[sbvb-replay] "
+        f"date={payload.get('date')} "
+        f"ready={payload.get('ready_count', 0)} "
+        f"partial={payload.get('partial_count', 0)} "
+        f"pending={payload.get('pending_count', 0)} "
+        f"output={payload.get('output_path', '')}"
+    )
+    return True
+
+
+def run_catalyst_shadow():
+    """Catalyst hunter selected-rule shadow observations."""
+    from yoga_catalyst_hunter_shadow import run_shadow
+
+    payload = run_shadow("", True, 15)
+    summary = payload.get("summary", {})
+    print(
+        "[catalyst-shadow] "
+        f"date={payload.get('date')} "
+        f"ready={summary.get('shadow_ready_count', 0)} "
+        f"filtered={summary.get('filtered_count', 0)} "
+        f"proxy={summary.get('proxy_observe_count', 0)} "
+        f"output={payload.get('output_path', '')}"
+    )
+    return True
+
+
+def run_catalyst_t1t2_replay():
+    """Catalyst hunter T+1/T+2 target replay."""
+    from yoga_catalyst_t1t2_replay import build_replay, write_json_atomic
+
+    payload = build_replay()
+    track_path = os.path.join(BASE_PATH, "track")
+    out_path = os.path.join(track_path, "catalyst_t1t2_replay_latest.json")
+    write_json_atomic(out_path, payload)
+    payload["output_path"] = out_path
+    shadow = (payload.get("summary") or {}).get("activity_pullback_shadow", {})
+    print(
+        "[catalyst-t1t2-replay] "
+        f"ready={shadow.get('ready_count', 0)} "
+        f"hit3_t2={shadow.get('hit_3pct_t2_rate')} "
+        f"stop3_t2={shadow.get('stop_3pct_t2_rate')} "
+        f"output={out_path}"
+    )
+    return True
+
+
+def run_catalyst_walk_forward():
+    """Catalyst hunter walk-forward acceptance monitor."""
+    from yoga_catalyst_walk_forward import build_report, write_json_atomic
+
+    payload = build_report()
+    track_path = os.path.join(BASE_PATH, "track")
+    out_path = os.path.join(track_path, "catalyst_walk_forward_latest.json")
+    write_json_atomic(out_path, payload)
+    payload["output_path"] = out_path
+    summary = payload.get("summary", {})
+    print(
+        "[catalyst-walk-forward] "
+        f"decision={payload.get('operation_decision')} "
+        f"ready={summary.get('ready_count', 0)} "
+        f"live_dates={summary.get('live_date_count', 0)} "
+        f"output={out_path}"
+    )
+    return True
+
+
 if __name__ == '__main__':
     import sys
     cmds = {
@@ -1043,6 +1136,11 @@ if __name__ == '__main__':
         'pattern-scan': lambda: __import__('yoga_pattern_scanner').scan(),  # V22: 全A股模式扫描
         'confluence': lambda: __import__('yoga_confluence').run_confluence(),  # V22: 三河汇流
         'shadow-trade': lambda: __import__('yoga_shadow_trade').scan_shadow_signals(),  # V22: 龙虎榜跟单
+        'sbvb-shadow': run_sbvb_shadow,  # SBVB: 板块底部倍量 shadow-only
+        'sbvb-replay': run_sbvb_replay,  # SBVB: T+1/T+3/T+5 shadow replay
+        'catalyst-shadow': run_catalyst_shadow,  # Catalyst: selected-rule shadow-only
+        'catalyst-t1t2-replay': run_catalyst_t1t2_replay,  # Catalyst: T+1/T+2 target replay
+        'catalyst-walk-forward': run_catalyst_walk_forward,  # Catalyst: live shadow acceptance
         # V23: 高阶蒸馏
         'distill-correct': lambda: __import__('yoga_distill_engine').run_correction(),
         'distill-cross': lambda: __import__('yoga_distill_engine').run_cross_validation(),

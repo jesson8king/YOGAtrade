@@ -158,6 +158,9 @@ SCHEDULE = [
     ("17:00", "盘后数据刷新",    "intel",  "data"),
     ("17:18", "叙事选股挖掘",    "intel",  "narrative-mine"),  # V14.4: 预判→候选股(三层受益链)
     ("17:23", "信号验证写回",    "intel",  "pick-result"),  # V14.3++: 回填pick.json result      # Tushare 17:00后才有当日数据
+    ("17:29", "SBVB真值回放",     "intel",  "sbvb-replay"),       # SBVB: shadow T+1/T+3/T+5 回放
+    ("17:31", "催化T1T2回放",     "intel",  "catalyst-t1t2-replay"),  # Catalyst: T+1/T+2 shadow replay
+    ("17:33", "催化前向验收",     "intel",  "catalyst-walk-forward"),  # Catalyst: walk-forward acceptance
     ("17:30", "S1 趋势骑手",     "select", "strategy-s1"), # jaeger_trend_rider.py
     # [V17.1 停用] S2龙回头 震荡市长期零产出，暂停调度
     # ("18:00", "S2 龙回头",       "select", "strategy-s2"), # jaeger_dragon_return.py
@@ -185,6 +188,8 @@ SCHEDULE = [
     ("19:18", "市场叙事推演",    "intel",  "narrative"), # V12.6: AI全局逻辑推演
     ("19:22", "逻辑线选股(P9)",  "select", "logic-screen"),      # V13.1 P9: 收盘后选股
     ("19:27", "资金合力检测(P12)", "intel",  "capital-convergence"),  # V13.1 P12
+    ("19:31", "SBVB影子扫描",     "intel",  "sbvb-shadow"),       # SBVB: shadow-only 板块底部倍量
+    ("19:33", "催化影子扫描",     "intel",  "catalyst-shadow"),    # Catalyst: selected-rule shadow-only
     ("19:35", "消息雷达(晚)",    "intel",  "news"),
     ("19:55", "信号追踪(P5.1)", "intel",  "signal-track"),
     ("17:12", "绩效回写(V17.3)", "intel",  "performance"),   # V17.3-P0: 信号T+1/T+3收益自动追踪
@@ -379,6 +384,8 @@ TASK_TIMEOUT = {
     "backtest-hub": 120,       # V20.2 回测聚合引擎
     "pattern-scan": 60,        # V22 全A股模式扫描(~26s)
     "shadow-trade": 120,       # V22 龙虎榜跟单
+    "sbvb-shadow": 180,        # SBVB shadow-only 扫描
+    "sbvb-replay": 120,        # SBVB shadow 真值回放
     "confluence": 120,         # V22 三河汇流（读多源候选，偶发I/O抖动）
     "distill-correct": 300,    # V23 蒸馏纠偏 5min
     "distill-cross": 300,      # V23 交叉验证 5min
@@ -395,6 +402,7 @@ DEFAULT_TIMEOUT = 300   # 默认 5min
 # V14.3++ P2: 任务依赖关系（前置任务必须在当天已完成才触发后续任务）
 TASK_DEPS = {
     "narrative": "evening",       # 叙事推演 依赖 盘后情报编译
+    "sbvb-shadow": "evening",      # SBVB 依赖当日 sector_rotation
     "brain-eve": "pipeline",      # Brain决策 依赖 选股管线
     "opus-brain": "pipeline",      # V22.1: 晚场终审 依赖 管线
     "confluence": "pipeline",      # V22: 汇合引擎 依赖 管线(河流3)
@@ -415,7 +423,7 @@ NEEDS_MARKET_DATA = {
     'kline-render', 'evening-report', 'prediction-verify',
     'training-compile', 'capital-convergence',
     'logic-screen', 'narrative',
-    'pattern-scan', 'shadow-trade', 'confluence',
+    'pattern-scan', 'shadow-trade', 'sbvb-shadow', 'sbvb-replay', 'confluence',
     'auction-veto', 'signal-enrich',
 }
 

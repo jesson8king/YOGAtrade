@@ -50,6 +50,8 @@ from datetime import datetime, date
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
+from yoga_operating_posture import action_outputs_blocked
+
 BASE_PATH = os.environ.get(
     "YOGA_BASE_PATH",
     "/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base",
@@ -271,6 +273,16 @@ class YogaAIGate:
     def evaluate(self, scores: CandidateScores) -> GateVerdict:
         """对单只候选股做门禁判定"""
         cfg = self.config
+        context = {
+            "ts_code": scores.ts_code,
+            "name": scores.name,
+            "scenario": scores.scenario,
+            "prefilter_score": scores.prefilter_score,
+            "consensus_score": scores.consensus_score,
+            "confluence_count": scores.confluence_count,
+            "math_bear_score": scores.math_bear_score,
+            "kpl_score": scores.kpl_score,
+        }
 
         # 1) 强否(优先级最高,提前止损)
         if scores.math_bear_score >= cfg["auto_reject_bear"]:
@@ -280,6 +292,7 @@ class YogaAIGate:
                 reason=f"math_bear={scores.math_bear_score} >= {cfg['auto_reject_bear']}",
                 action="REJECT",
                 conf=2,
+                context=context,
             )
         if scores.prefilter_score <= cfg["auto_reject_score"]:
             return self._verdict(
@@ -288,6 +301,7 @@ class YogaAIGate:
                 reason=f"prefilter_score {scores.prefilter_score:.1f} <= {cfg['auto_reject_score']}",
                 action="REJECT",
                 conf=3,
+                context=context,
             )
 
         # 2) 强买
@@ -299,6 +313,17 @@ class YogaAIGate:
         if is_strong_pass:
             # 即使强买也用 AI 做最终复核? 这里采取"复核但不阻塞"的策略:
             # 直接放行,但日志中标记可异步交叉验证
+            if action_outputs_blocked():
+                return self._verdict(
+                    GateDecision.AI_BALANCED,
+                    composite=scores.prefilter_score,
+                    reason=(
+                        "research_posture_blocks_auto_pass: "
+                        f"pref={scores.prefilter_score:.0f} "
+                        f"cons={scores.consensus_score:.2f} confluence={scores.confluence_count}"
+                    ),
+                    context=context,
+                )
             return self._verdict(
                 GateDecision.AUTO_PASS,
                 composite=scores.prefilter_score,
@@ -308,6 +333,7 @@ class YogaAIGate:
                 ),
                 action="BUY",
                 conf=8,
+                context=context,
             )
 
         # 3) 计算综合分(用于路由分流)
@@ -353,6 +379,7 @@ class YogaAIGate:
                         target,
                         composite=composite,
                         reason=f"budget_downgrade: {target_role}→{next_role}",
+                        context=context,
                     )
             # 全部预算耗尽
             self.budget.record_block()
@@ -362,12 +389,14 @@ class YogaAIGate:
                 reason="all_models_exhausted",
                 action="WATCH",
                 conf=4,
+                context=context,
             )
 
         return self._verdict(
             target,
             composite=composite,
             reason=f"composite={composite:.1f} disagreement={disagreement:.2f}",
+            context=context,
         )
 
     # ─── 工具 ──────────────────────────────────────────────
@@ -397,6 +426,7 @@ class YogaAIGate:
         reason: str,
         action: Optional[str] = None,
         conf: Optional[int] = None,
+        context: Optional[Dict[str, Any]] = None,
     ) -> GateVerdict:
         v = GateVerdict(
             decision=decision,
@@ -405,12 +435,17 @@ class YogaAIGate:
             suggested_action=action,
             suggested_confidence=conf,
         )
-        self._today_decisions.append({
+        row = {
             "ts": v.timestamp,
             "decision": v.decision.value,
             "composite": v.composite_score,
             "reason": v.reason,
-        })
+            "suggested_action": v.suggested_action,
+            "suggested_confidence": v.suggested_confidence,
+        }
+        if context:
+            row.update(context)
+        self._today_decisions.append(row)
         return v
 
     # ─── 调用记录 ──────────────────────────────────────────

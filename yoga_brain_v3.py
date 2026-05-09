@@ -21,6 +21,7 @@ from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from yoga_quant_models import sector_lifecycle_judge
 from yoga_data_contracts import attach_data_freshness, build_daily_freshness, build_empty_freshness
+from yoga_operating_posture import action_outputs_blocked
 
 # [V32] LUPM 接入
 try:
@@ -3340,10 +3341,12 @@ def save_investment_signals(decision, env_info):
     today = datetime.now().strftime('%Y%m%d')
     signals = []
 
+    research_only = action_outputs_blocked()
     for i, pick in enumerate(decision.get('picks', []), 1):
         ts_code = pick.get('ts_code', '')
         name = pick.get('name', ts_code)
-        action = pick.get('action', 'UNKNOWN')
+        raw_action = str(pick.get('action', 'UNKNOWN') or 'UNKNOWN').upper()
+        action = 'RESEARCH_ONLY' if research_only and raw_action in ('BUY', 'WATCH') else raw_action
 
         # 构建 InvestmentSignal
         signal = {
@@ -3356,6 +3359,7 @@ def save_investment_signals(decision, env_info):
             'ts_code': ts_code,
             'name': name,
             'action': action,
+            'raw_action': raw_action,
             'confidence': int(pick.get('confidence', 0) or 0),
 
             # P4.2 标准化情绪评分
@@ -3409,6 +3413,7 @@ def save_investment_signals(decision, env_info):
                 'recall_path_count': pick.get('recall_path_count'),
                 'source': pick.get('source', ''),
                 'trade_style': pick.get('trade_style', ''),
+                'research_only_block': research_only and raw_action in ('BUY', 'WATCH'),
             },
 
             # 信号生命周期（P5 Signal Tracker 预留）
@@ -3430,6 +3435,8 @@ def save_investment_signals(decision, env_info):
         'data_freshness': env_info.get('data_freshness', {}),
         'stale_flags': env_info.get('stale_flags', []),
         'signals': signals,
+        'operating_posture': 'research_mode_until_strategy_audits_pass' if research_only else 'operation_allowed',
+        'must_not_operate_from_yoga_outputs': bool(research_only),
     }
 
     try:
@@ -3442,6 +3449,9 @@ def save_investment_signals(decision, env_info):
 
 def push_wechat(title, content):
     # V14.3: 统一使用 jaeger_core 的推送（从 config.json 读取最新 key）
+    if action_outputs_blocked() and ("V3" in str(title) or "决策" in str(title) or "买" in str(title)):
+        print(f"🧊 [POSTURE] Brain push suppressed in research-only mode: {title}")
+        return
     from jaeger_core import push_wechat as _core_push
     _core_push(title, content, module="Brain")
 
