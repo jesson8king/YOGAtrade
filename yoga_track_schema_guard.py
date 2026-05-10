@@ -545,7 +545,16 @@ def validate() -> Dict[str, Any]:
             miss = _has_keys(obj, keys)
             if obj.get("date") not in (None, today):
                 miss.append("date_mismatch")
-            empty_paths = [".".join(path) for path in non_empty_paths if _count_path(obj, path) == 0]
+            strict_confluence = (
+                fname.startswith("confluence_")
+                and obj.get("selection_mode") == "strict_multi_river_no_fallback"
+            )
+            active_non_empty_paths = [
+                path
+                for path in non_empty_paths
+                if not (strict_confluence and path == ["candidates"])
+            ]
+            empty_paths = [".".join(path) for path in active_non_empty_paths if _count_path(obj, path) == 0]
             if empty_paths:
                 warns.append(f"{fname} empty runtime lists: {','.join(empty_paths)}")
             ok = len(miss) == 0

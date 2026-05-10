@@ -63,6 +63,7 @@ class WeightProvider:
     SAFETY_BOUNDS = (0.2, 2.0)               # 进化权重的硬上下界
     STALE_HOURS   = 72                       # 超过 72h 未更新视为陈旧
     TRANSITION_DAYS = 5                      # 新值上线 5 日内做平滑过渡
+    STATIC_NEUTRAL_IDS = {"pattern_scanner", "shadow_trade", "pipeline", "pipeline.default"}
 
     def __init__(self, weights_path="track/strategy_weights.json"):
         # 默认找 BASE/data 目录
@@ -89,8 +90,10 @@ class WeightProvider:
             return None
 
     def _validate(self, data):
-        """schema 校验：必须有 version/generated_at/strategies"""
-        if not all(k in data for k in ("schema_version", "generated_at", "strategies")):
+        """schema 校验：支持 evolution schema 与当前 backtest_hub schema"""
+        if "generated_at" not in data:
+            return False
+        if "strategies" not in data and "weights" not in data:
             return False
         # 时效性
         age_h = (time.time() - _parse_ts(data["generated_at"])) / 3600
@@ -101,6 +104,29 @@ class WeightProvider:
                 pass
             return False
         return True
+
+    def _is_static_neutral(self, strategy_id: str) -> bool:
+        if strategy_id in self.STATIC_NEUTRAL_IDS:
+            return True
+        return strategy_id.startswith("pattern.") or strategy_id.startswith("shadow.")
+
+    def _strategy_entry(self, data, strategy_id: str):
+        if "strategies" in data:
+            return data["strategies"].get(strategy_id)
+        weights = data.get("weights", {})
+        if strategy_id not in weights:
+            return None
+        detail = data.get("details", {}).get(strategy_id, {})
+        return {
+            "weight": weights.get(strategy_id, 1.0),
+            "weight_prev": weights.get(strategy_id, 1.0),
+            "last_change_at": data.get("generated_at", ""),
+            "ewma_state": {
+                "signal_track": {
+                    "N_eff": detail.get("sample", 0),
+                }
+            },
+        }
 
     def get(self, strategy_id: str) -> WeightResolution:
         data = self._load()
@@ -114,8 +140,14 @@ class WeightProvider:
                 blend_ratio=0.0, reason="weights file unavailable or stale"
             )
 
-        stg = data["strategies"].get(strategy_id)
+        stg = self._strategy_entry(data, strategy_id)
         if stg is None:
+            if self._is_static_neutral(strategy_id):
+                return WeightResolution(
+                    value=fallback, source="static_neutral",
+                    confidence=0.7, raw_evolution=fallback, raw_fallback=fallback,
+                    blend_ratio=0.0, reason=f"{strategy_id} has no trained weight; use neutral contract weight"
+                )
             return WeightResolution(
                 value=fallback, source="fallback_partial",
                 confidence=0.6, raw_evolution=fallback, raw_fallback=fallback,

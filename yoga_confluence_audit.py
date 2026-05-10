@@ -13,6 +13,7 @@ import glob
 import json
 import math
 import os
+import re
 from datetime import datetime
 from typing import Any, Dict, List, Sequence, Tuple
 
@@ -93,7 +94,7 @@ def replay_item(item: Dict[str, Any], signal_date: str, daily: pd.DataFrame, buc
         "rivers": [str(river) for river in rivers],
         "final_score": finite_float(item.get("final_score"), 0.0),
         "trust_label": str(weight_audit.get("trust_label", "")),
-        "has_fallback_weight": bool(weight_audit.get("has_fallback", False)) or "fallback" in str(weight_audit.get("trust_label", "")),
+        "has_fallback_weight": bool(weight_audit.get("has_fallback", False)),
         "entry_contract": "T+1_open",
     }
     if not code:
@@ -131,7 +132,7 @@ def replay_item(item: Dict[str, Any], signal_date: str, daily: pd.DataFrame, buc
 def confluence_files() -> List[str]:
     files = []
     for path in sorted(glob.glob(os.path.join(TRACK_PATH, "confluence_*.json"))):
-        if os.path.basename(path) == "confluence_today.json":
+        if not re.fullmatch(r"confluence_\d{8}\.json", os.path.basename(path)):
             continue
         files.append(path)
     return files
@@ -162,6 +163,9 @@ def collect_rows(daily: pd.DataFrame) -> Tuple[List[Dict[str, Any]], List[Dict[s
         candidates = data.get("candidates", [])
         if not isinstance(candidates, list):
             candidates = []
+        research_candidates = data.get("research_candidates", [])
+        if not isinstance(research_candidates, list):
+            research_candidates = []
         confluence_rows = []
         for item in candidates:
             if not isinstance(item, dict):
@@ -175,17 +179,29 @@ def collect_rows(daily: pd.DataFrame) -> Tuple[List[Dict[str, Any]], List[Dict[s
         control_rows = collect_pipeline_top_for_date(date_str, daily, confluence_codes)
         for replay in control_rows:
             replay["source_file"] = os.path.basename(path)
+            replay["selection_mode"] = str(data.get("selection_mode", ""))
             rows.append(replay)
+        selection_mode = str(data.get("selection_mode", ""))
+        historical_active_contract_violations = active_contract_violation_count(confluence_rows)
+        strict_active_contract_violations = (
+            historical_active_contract_violations
+            if selection_mode == "strict_multi_river_no_fallback"
+            else 0
+        )
         day_reports.append(
             {
                 "date": date_str,
                 "source_file": os.path.basename(path),
-                "selection_mode": str(data.get("selection_mode", "")),
+                "selection_mode": selection_mode,
                 "candidate_count": len(candidates),
+                "research_count": len(research_candidates),
                 "control_count": len(control_rows),
                 "single_river_count": sum(1 for row in confluence_rows if row.get("river_count") == 1),
                 "multi_river_count": sum(1 for row in confluence_rows if int(row.get("river_count", 0) or 0) >= 2),
                 "fallback_weight_count": sum(1 for row in confluence_rows if row.get("has_fallback_weight")),
+                "historical_active_contract_violations": historical_active_contract_violations,
+                "strict_active_contract_violations": strict_active_contract_violations,
+                "active_contract_violations": historical_active_contract_violations,
             }
         )
     return rows, day_reports
@@ -239,6 +255,14 @@ def river_count_bucket(row: Dict[str, Any]) -> str:
 
 def fallback_bucket(row: Dict[str, Any]) -> str:
     return "fallback_weight" if row.get("has_fallback_weight") else "non_fallback_or_unknown"
+
+
+def active_contract_violation_count(rows: List[Dict[str, Any]]) -> int:
+    return sum(
+        1
+        for row in rows
+        if int(row.get("river_count", 0) or 0) < 2 or row.get("has_fallback_weight")
+    )
 
 
 def mann_whitney_two_sided_p_value(left: List[float], right: List[float]) -> float | None:
@@ -308,6 +332,17 @@ def build_audit(write_output: bool) -> Dict[str, Any]:
     daily = load_daily_history()
     rows, day_reports = collect_rows(daily)
     conf_rows = [row for row in rows if row.get("bucket") == "confluence_candidate"]
+    strict_conf_rows = [
+        row
+        for row in conf_rows
+        if row.get("selection_mode") == "strict_multi_river_no_fallback"
+    ]
+    strict_source_files = {str(row.get("source_file", "")) for row in strict_conf_rows}
+    strict_rows = [
+        row
+        for row in rows
+        if str(row.get("source_file", "")) in strict_source_files
+    ]
     control_rows = [row for row in rows if row.get("bucket") == "pipeline_top_excluding_confluence"]
     comparison = confluence_vs_pipeline(rows)
     multi_ready = [
@@ -317,10 +352,15 @@ def build_audit(write_output: bool) -> Dict[str, Any]:
     ]
     single_count = sum(1 for row in conf_rows if int(row.get("river_count", 0) or 0) == 1)
     fallback_count = sum(1 for row in conf_rows if row.get("has_fallback_weight"))
-    reject_reasons = [
-        "Confluence candidates are mostly single-river, so the module is not acting as true multi-source confluence.",
-        "Fallback weight usage is high and must be blocked or isolated before promotion.",
-    ]
+    active_contract_violations = active_contract_violation_count(conf_rows)
+    strict_active_contract_violations = active_contract_violation_count(strict_conf_rows)
+    reject_reasons = []
+    if single_count > 0:
+        reject_reasons.append(
+            "Active Confluence candidates include single-river rows, so the module is not acting as true multi-source confluence."
+        )
+    if fallback_count > 0:
+        reject_reasons.append("Active Confluence candidates include fallback weights; isolate them before promotion.")
     if len(multi_ready) < 20:
         reject_reasons.append("Multi-river ready sample is too small for promotion-grade evidence.")
     if comparison.get("p_value") is None or finite_float(comparison.get("p_value"), 1.0) >= 0.1:
@@ -341,12 +381,22 @@ def build_audit(write_output: bool) -> Dict[str, Any]:
             "single_river_count": single_count,
             "multi_river_count": sum(1 for row in conf_rows if int(row.get("river_count", 0) or 0) >= 2),
             "fallback_weight_count": fallback_count,
+            "active_contract_violations": active_contract_violations,
+        },
+        "strict_structure_summary": {
+            "candidate_count": len(strict_conf_rows),
+            "single_river_count": sum(1 for row in strict_conf_rows if int(row.get("river_count", 0) or 0) == 1),
+            "multi_river_count": sum(1 for row in strict_conf_rows if int(row.get("river_count", 0) or 0) >= 2),
+            "fallback_weight_count": sum(1 for row in strict_conf_rows if row.get("has_fallback_weight")),
+            "active_contract_violations": strict_active_contract_violations,
         },
         "day_reports": day_reports,
         "summary": {
             "confluence_candidates": summarize_group("confluence_candidates", conf_rows),
+            "strict_confluence_candidates": summarize_group("strict_confluence_candidates", strict_conf_rows),
             "pipeline_top_excluding_confluence": summarize_group("pipeline_top_excluding_confluence", control_rows),
             "confluence_vs_pipeline": comparison,
+            "strict_confluence_vs_pipeline": confluence_vs_pipeline(strict_rows),
             "by_river_count": derived_bucket_summaries(rows, "river_count_bucket"),
             "by_fallback": derived_bucket_summaries(rows, "fallback_bucket"),
         },
@@ -368,6 +418,7 @@ def main(argv: Sequence[str]) -> int:
             {
                 "promotion_decision": payload["promotion_decision"],
                 "structure_summary": payload["structure_summary"],
+                "strict_structure_summary": payload["strict_structure_summary"],
                 "summary": payload["summary"],
                 "output_path": payload.get("output_path", ""),
             },

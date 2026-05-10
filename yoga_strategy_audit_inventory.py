@@ -117,6 +117,8 @@ def artifact_summary() -> Dict[str, Any]:
             "file_count": count_files("confluence_*.json"),
             "latest_date": str(confluence.get("date", "")),
             "candidate_count": len(confluence.get("candidates", [])),
+            "active_count": int(confluence.get("active_count", len(confluence.get("candidates", []))) or 0),
+            "research_count": int(confluence.get("research_count", 0) or 0),
             "selection_mode": str(confluence.get("selection_mode", "")),
         },
         "ai_gate": {
@@ -146,6 +148,7 @@ def artifact_summary() -> Dict[str, Any]:
             "latest_file": confluence_audit_path if os.path.exists(confluence_audit_path) else "",
             "promotion_decision": str(confluence_audit.get("promotion_decision", "")),
             "structure_summary": confluence_audit.get("structure_summary", {}),
+            "strict_structure_summary": confluence_audit.get("strict_structure_summary", {}),
             "confluence_vs_pipeline": ((confluence_audit.get("summary") or {}).get("confluence_vs_pipeline", {})),
         },
         "catalyst_hunter_audit": {

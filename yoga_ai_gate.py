@@ -523,7 +523,7 @@ def candidate_from_brain_pick(pick: Dict[str, Any]) -> CandidateScores:
         name=pick.get("name", ""),
         prefilter_score=float(pick.get("composite_score", pick.get("inst_score", 50)) or 50),
         consensus_score=float(pick.get("consensus", {}).get("score", 0.5) if isinstance(pick.get("consensus"), dict) else 0.5),
-        confluence_count=int(pick.get("river_count", 0) or 0),
+        confluence_count=int(pick.get("river_count", 0) or 0) if pick.get("confluence_verified") is True else 0,
         math_bear_score=int(pick.get("bear_score", bear) or bear),
         kpl_score=float(pick.get("kpl_score", 0) or 0),
         ai_signal_score=None,

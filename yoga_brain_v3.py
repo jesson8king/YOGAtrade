@@ -3463,6 +3463,39 @@ def push_wechat(title, content):
 # ============================================================
 # 晚场决策：读取 stock_pipeline 的 Top10 + 策略候选
 # ============================================================
+def _verified_confluence_candidates(confluence):
+    if confluence.get('selection_mode') != 'strict_multi_river_no_fallback':
+        return [], f"selection_mode={confluence.get('selection_mode', '')}"
+    candidates = confluence.get('candidates', [])
+    if not isinstance(candidates, list):
+        return [], 'candidates_not_list'
+
+    verified = []
+    rejected = 0
+    for cc in candidates:
+        if not isinstance(cc, dict):
+            rejected += 1
+            continue
+        rivers = cc.get('rivers', [])
+        if not isinstance(rivers, list):
+            rivers = []
+        river_count = int(cc.get('river_count', len(rivers)) or 0)
+        weight_audit = cc.get('weight_audit', {})
+        if not isinstance(weight_audit, dict):
+            weight_audit = {}
+        eligibility = cc.get('eligibility', {})
+        if not isinstance(eligibility, dict):
+            eligibility = {}
+        has_fallback = bool(weight_audit.get('has_fallback', False))
+        if river_count >= 2 and not has_fallback and eligibility.get('active', False):
+            verified.append(cc)
+        else:
+            rejected += 1
+    if not verified:
+        return [], f"no_verified_candidates rejected={rejected}"
+    return verified, ''
+
+
 def run_evening(force=False):
     """
     晚场 AI 决策 (22:00)
@@ -3501,7 +3534,7 @@ def run_evening(force=False):
         try:
             with open(confluence_file, 'r', encoding='utf-8') as _cf:
                 _confluence = json.load(_cf)
-            _conf_candidates = _confluence.get('candidates', [])
+            _conf_candidates, _conf_reject_reason = _verified_confluence_candidates(_confluence)
             if _conf_candidates:
                 # 将 confluence 候选转为 pipeline top_picks 格式
                 _v22_picks = []
@@ -3510,10 +3543,14 @@ def run_evening(force=False):
                         'code': cc['ts_code'].split('.')[0],
                         'ts_code': cc['ts_code'],
                         'name': cc.get('name', cc['ts_code']),
-                        'source': f"V22-confluence({cc['river_count']}河)",
+                        'source': f"V22-confluence-verified({cc['river_count']}河)",
                         'inst_score': cc.get('final_score', 0),
                         'factor_score': cc.get('final_score', 0),
                         'factor_signal': ' + '.join(cc.get('rivers', [])),
+                        'river_count': int(cc.get('river_count', 0) or 0),
+                        'confluence_score': cc.get('final_score', 0),
+                        'confluence_selection_mode': _confluence.get('selection_mode', ''),
+                        'confluence_verified': True,
                     }
                     # 注入模式匹配详情
                     _pat = cc.get('details', {}).get('pattern', {})
@@ -3536,6 +3573,8 @@ def run_evening(force=False):
                 print(f"🌊 [V22] 三河汇流模式: {len(_v22_picks)}只精选候选 (原18只→精选{len(_v22_picks)}只)")
                 for _vp in _v22_picks:
                     print(f"   ⚡ {_vp['name']} ({_vp['ts_code']}) | {_vp.get('theory_summary','')}")
+            else:
+                print(f"⚠️ [V22] confluence 不满足强信号契约: {_conf_reject_reason}，回退Pipeline")
         except Exception as _cfe:
             print(f"⚠️ [V22] confluence 读取失败: {_cfe}")
 
