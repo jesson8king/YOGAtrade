@@ -100,6 +100,8 @@ try:
 except ImportError:
     INTEL_OK = False
 
+from yoga_hunter_v2_shadow_writer import write_tail_candidate_snapshots
+
 try:
     import pandas as pd
     import numpy as np
@@ -627,11 +629,15 @@ class JaegerHunterV10:
             df['kline_score']   = 0
             df['kline_summary'] = '5mK线不可用'
             df['kline_break_up'] = False
+            df['kline_trend'] = 'unknown'
+            df['kline_vol_ratio'] = None
             return df
 
         kline_scores   = []
         kline_summaries = []
         kline_break_ups = []
+        kline_trends = []
+        kline_vol_ratios = []
 
         for _, row in df.iterrows():
             code = str(row.get('code', ''))
@@ -639,13 +645,19 @@ class JaegerHunterV10:
             k_score = info.get('score', 0)
             k_summary = info.get('summary', '')
             k_break = info.get('break_up', False)
+            k_trend = info.get('trend', 'unknown')
+            k_vol_ratio = info.get('vol_ratio')
             kline_scores.append(k_score)
             kline_summaries.append(k_summary)
             kline_break_ups.append(k_break)
+            kline_trends.append(k_trend)
+            kline_vol_ratios.append(k_vol_ratio)
 
         df['kline_score']    = kline_scores
         df['kline_summary']  = kline_summaries
         df['kline_break_up'] = kline_break_ups
+        df['kline_trend'] = kline_trends
+        df['kline_vol_ratio'] = kline_vol_ratios
         df['score']          = df['score'] + df['kline_score']
 
         # break_up 额外奖励：优先排序
@@ -858,6 +870,7 @@ class JaegerHunterV10:
             log("❌ [DataGuard] 无有效候选进入AI环节", module=MODULE)
             return
         log(f"🛡️ [DataGuard] 校验完成: {len(valid_picks)} 只", module=MODULE)
+        write_tail_candidate_snapshots(self.today_str, [s.to_dict() for s in valid_picks], env_score)
 
         # 12. AI裁决（V10：prompt注入K线摘要）
         import datetime as _dt

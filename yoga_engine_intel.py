@@ -17,6 +17,8 @@
 import os, time, sys, datetime, tempfile
 
 BASE_PATH = os.environ.get('YOGA_BASE_PATH', '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base')
+ENABLE_NARRATIVE_MINING = False
+ENABLE_GLOBAL_LINKAGE = False
 sys.path.insert(0, BASE_PATH)
 
 import yoga_state
@@ -153,12 +155,14 @@ def compile_morning():
         except Exception as e:
             _log(f"[V26] KPL编译失败(降级): {e}")
 
-    # 全球联动检测
-    try:
-        _log("全球联动信号检测...")
-        _run("jaeger_global_linkage.py", timeout=180)
-    except Exception as e:
-        _log(f"联动检测失败: {e}")
+    if ENABLE_GLOBAL_LINKAGE:
+        try:
+            _log("全球联动信号检测...")
+            _run("jaeger_global_linkage.py", timeout=180)
+        except Exception as e:
+            _log(f"联动检测失败: {e}")
+    else:
+        _log("全球联动策略已停用，跳过联动检测")
 
     # Feed 编译
     try:
@@ -271,9 +275,12 @@ def compile_evening():
     ok = _run("jaeger_news_radar.py", timeout=900) and ok
     ok = _run("jaeger_datasource_doctor.py", "--push", timeout=300) and ok
 
-    # 修复4: 盘后追加联动检测（日间新闻触发）
-    _log("全球联动信号更新(盘后)...")
-    ok = _run("jaeger_global_linkage.py", timeout=180) and ok
+    if ENABLE_GLOBAL_LINKAGE:
+        # 修复4: 盘后追加联动检测（日间新闻触发）
+        _log("全球联动信号更新(盘后)...")
+        ok = _run("jaeger_global_linkage.py", timeout=180) and ok
+    else:
+        _log("全球联动策略已停用，跳过盘后联动更新")
 
     # V21: 决策日志自动回测
     try:
@@ -470,6 +477,9 @@ def run_pick_result():
 
 def run_narrative_mine():
     """V14.4 叙事选股: 从消息预判中挖掘候选股"""
+    if not ENABLE_NARRATIVE_MINING:
+        _log("叙事选股策略已停用，跳过挖掘")
+        return True
     _log("🔮 叙事选股挖掘...")
     ok = _run("jaeger_narrative_miner.py", timeout=300)
     if ok:
@@ -623,6 +633,9 @@ def run_emotion_phase():
 
 def run_linkage():
     """全球联动信号检测"""
+    if not ENABLE_GLOBAL_LINKAGE:
+        _log("全球联动策略已停用，跳过检测")
+        return True
     _log("全球联动信号检测...")
     return _run("jaeger_global_linkage.py", timeout=180)
 

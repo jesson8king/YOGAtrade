@@ -29,6 +29,10 @@ sys.path.insert(0, BASE_PATH)
 from jaeger_core import (
     log, log_error, push_wechat, safe_json_load, safe_json_save, get_today_str
 )
+from yoga_hunter_v2_shadow_writer import (
+    write_intraday_discovery_snapshots,
+    write_intraday_pool_snapshots,
+)
 
 MODULE = "IntraHunter"
 TRACK_PATH = os.path.join(BASE_PATH, "track")
@@ -939,6 +943,7 @@ def run_cycle(date_str=None, test_mode=False):
             "sectors": [d["sector_name"] for d in new_discoveries]
         })
         safe_json_save(_discoveries_file(today), disc_data)
+        write_intraday_discovery_snapshots(today, new_discoveries)
 
         # ── L2 个股筛选 ──
         basic = _load_basic_cache()
@@ -953,6 +958,7 @@ def run_cycle(date_str=None, test_mode=False):
         )
 
         if candidates:
+            write_intraday_pool_snapshots(today, candidates)
             # ── 加入L3回踩池 ──
             layer3_add_to_pool(candidates)
 

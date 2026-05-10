@@ -156,12 +156,12 @@ SCHEDULE = [
     ("07:48", "rsync盘前同步",     "intel",  "rsync-vps"),          # V18.1
     ("15:10", "rsync收盘同步",     "intel",  "rsync-vps"),          # V18.1
     ("17:00", "盘后数据刷新",    "intel",  "data"),
-    ("17:18", "叙事选股挖掘",    "intel",  "narrative-mine"),  # V14.4: 预判→候选股(三层受益链)
+    # ("17:18", "叙事选股挖掘",    "intel",  "narrative-mine"),  # 停用: narrative_mining 策略下线
     ("17:23", "信号验证写回",    "intel",  "pick-result"),  # V14.3++: 回填pick.json result      # Tushare 17:00后才有当日数据
     ("17:29", "SBVB真值回放",     "intel",  "sbvb-replay"),       # SBVB: shadow T+1/T+3/T+5 回放
     ("17:31", "催化T1T2回放",     "intel",  "catalyst-t1t2-replay"),  # Catalyst: T+1/T+2 shadow replay
     ("17:33", "催化前向验收",     "intel",  "catalyst-walk-forward"),  # Catalyst: walk-forward acceptance
-    ("17:30", "S1 趋势骑手",     "select", "strategy-s1"), # jaeger_trend_rider.py
+    # ("17:30", "S1 趋势骑手",     "select", "strategy-s1"), # 停用: trend_rider 高胜率可行性不足
     # [V17.1 停用] S2龙回头 震荡市长期零产出，暂停调度
     # ("18:00", "S2 龙回头",       "select", "strategy-s2"), # jaeger_dragon_return.py
     ("18:20", "情绪阶段判断",    "intel",  "emotion"),  # V12.6: 涨停/连板数 → market_regime.json emotion_phase
@@ -416,7 +416,7 @@ TASK_DEP_ARTIFACTS = {
 }
 
 NEEDS_MARKET_DATA = {
-    'strategy-s1', 'strategy-s2', 'strategy-s6',
+    'strategy-s2', 'strategy-s6',
     'data', 'emotion', 'volatility', 'evening',
     'finbert', 'pick-result', 'performance',
     'paper-trading', 'signal-track', 'evolution',

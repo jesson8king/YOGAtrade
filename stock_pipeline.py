@@ -33,6 +33,9 @@ from yoga_data_contracts import attach_data_freshness, build_daily_freshness, bu
 # 路径
 BASE_PATH  = os.environ.get('YOGA_BASE_PATH', '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base')
 TRACK_PATH = os.path.join(BASE_PATH, 'track')
+ENABLE_TREND_RIDER_SOURCE = False
+ENABLE_NARRATIVE_MINING_SOURCE = False
+ENABLE_GLOBAL_LINKAGE_SOURCE = False
 
 # 导入评分模块
 sys.path.insert(0, BASE_PATH)
@@ -134,7 +137,7 @@ def _build_candidate_pool_freshness(candidates: List[Dict], now_value: datetime.
 
     return build_empty_freshness(
         now_value,
-        ['hunter_candidates', 'trend_rider', 'dragon_return', 'global_linkage'],
+        ['hunter_candidates', 'dragon_return'],
     )
 
 
@@ -448,29 +451,30 @@ def collect_strategy_candidates() -> List[Dict]:
                     })
             found_any = True
 
-        # --- S1 TrendRider ---
-        data = safe_json_load(os.path.join(TRACK_PATH, f'trend_rider_{date_str}.json'), None)
-        if data and data.get('candidates'):
-            for c in data['candidates']:
-                code = _normalize_code(c.get('ts_code', c.get('code', '')))
-                if code and code not in seen_codes:
-                    seen_codes.add(code)
-                    result.append({
-                        'code': code,
-                        'ts_code': _normalize_ts_code(c.get('ts_code') or code),
-                        'name': c.get('name', ''),
-                        'industry': c.get('industry', ''),
-                        'source': 'trend_rider',
-                        'entry_zone': [c.get('entry_zone', [None, None])[0] or 0,
-                                       c.get('entry_zone', [None, None])[1] or 0]
-                                       if isinstance(c.get('entry_zone'), list) else [],
-                        'stop_loss': c.get('stop_loss', 0),
-                        'target': c.get('target_1', c.get('target', 0)),
-                        'reason': c.get('ai_reason', c.get('reason', '')),
-                        'scan_date': date_str,
-                        **_extract_market_fields(c),
-                    })
-            found_any = True
+        if ENABLE_TREND_RIDER_SOURCE:
+            # --- S1 TrendRider ---
+            data = safe_json_load(os.path.join(TRACK_PATH, f'trend_rider_{date_str}.json'), None)
+            if data and data.get('candidates'):
+                for c in data['candidates']:
+                    code = _normalize_code(c.get('ts_code', c.get('code', '')))
+                    if code and code not in seen_codes:
+                        seen_codes.add(code)
+                        result.append({
+                            'code': code,
+                            'ts_code': _normalize_ts_code(c.get('ts_code') or code),
+                            'name': c.get('name', ''),
+                            'industry': c.get('industry', ''),
+                            'source': 'trend_rider',
+                            'entry_zone': [c.get('entry_zone', [None, None])[0] or 0,
+                                           c.get('entry_zone', [None, None])[1] or 0]
+                                           if isinstance(c.get('entry_zone'), list) else [],
+                            'stop_loss': c.get('stop_loss', 0),
+                            'target': c.get('target_1', c.get('target', 0)),
+                            'reason': c.get('ai_reason', c.get('reason', '')),
+                            'scan_date': date_str,
+                            **_extract_market_fields(c),
+                        })
+                found_any = True
 
         # --- S2 DragonReturn ---
         # V12.6: 混沌期/退潮/allow_dragon=False → 跳过连板候选
@@ -527,36 +531,37 @@ def collect_strategy_candidates() -> List[Dict]:
         if found_any:
             break  # 找到当天/近日数据就停
 
-    # --- V12.6 叙事挖掘候选（从真主线板块挖掘的低位补涨） ---
-    # V32.3: 重新接入，但只放行有持续性、低风险、可成交的结构化候选。
-    today = datetime.datetime.now().strftime('%Y%m%d')
-    nr_data = safe_json_load(os.path.join(TRACK_PATH, f'narrative_candidates_{today}.json'), None)
-    if nr_data and nr_data.get('candidates'):
-        for c in nr_data['candidates'][:12]:
-            code = _normalize_code(c.get('ts_code', c.get('code', '')))
-            sustainability = float(c.get('sustainability', 0) or 0)
-            risk_level = str(c.get('risk_level', '') or '').lower()
-            avg_amount = float(c.get('avg_amount', 0) or 0)
-            if sustainability < 6 or risk_level in ('high', '高') or avg_amount < 100_000_000:
-                continue
-            if code and code not in seen_codes:
-                seen_codes.add(code)
-                result.append({
-                    'code': code,
-                    'ts_code': _normalize_ts_code(c.get('ts_code') or code),
-                    'name': c.get('name', ''),
-                    'industry': c.get('industry', ''),
-                    'source': 'narrative_mining',
-                    'trade_style': 'swing',
-                    'sector': c.get('from_sector', ''),
-                    'sector_chg': c.get('change_pct', 0),
-                    'is_sector_leader': False,
-                    'narrative_layer': c.get('layer', 0),
-                    'narrative_bonus': c.get('score', 0),
-                    'reason': f"叙事主线:{c.get('from_line', '')} 持续性:{c.get('sustainability', '?')}/10",
-                    'scan_date': today,
-                    **_extract_market_fields(c),
-                })
+    if ENABLE_NARRATIVE_MINING_SOURCE:
+        # --- V12.6 叙事挖掘候选（从真主线板块挖掘的低位补涨） ---
+        # V32.3: 重新接入，但只放行有持续性、低风险、可成交的结构化候选。
+        today = datetime.datetime.now().strftime('%Y%m%d')
+        nr_data = safe_json_load(os.path.join(TRACK_PATH, f'narrative_candidates_{today}.json'), None)
+        if nr_data and nr_data.get('candidates'):
+            for c in nr_data['candidates'][:12]:
+                code = _normalize_code(c.get('ts_code', c.get('code', '')))
+                sustainability = float(c.get('sustainability', 0) or 0)
+                risk_level = str(c.get('risk_level', '') or '').lower()
+                avg_amount = float(c.get('avg_amount', 0) or 0)
+                if sustainability < 6 or risk_level in ('high', '高') or avg_amount < 100_000_000:
+                    continue
+                if code and code not in seen_codes:
+                    seen_codes.add(code)
+                    result.append({
+                        'code': code,
+                        'ts_code': _normalize_ts_code(c.get('ts_code') or code),
+                        'name': c.get('name', ''),
+                        'industry': c.get('industry', ''),
+                        'source': 'narrative_mining',
+                        'trade_style': 'swing',
+                        'sector': c.get('from_sector', ''),
+                        'sector_chg': c.get('change_pct', 0),
+                        'is_sector_leader': False,
+                        'narrative_layer': c.get('layer', 0),
+                        'narrative_bonus': c.get('score', 0),
+                        'reason': f"叙事主线:{c.get('from_line', '')} 持续性:{c.get('sustainability', '?')}/10",
+                        'scan_date': today,
+                        **_extract_market_fields(c),
+                    })
 
     log(f"📦 策略候选汇聚: S1={sum(1 for r in result if r['source']=='trend_rider')} "
         f"S2={sum(1 for r in result if r['source']=='dragon_return')} "
@@ -601,30 +606,31 @@ def collect_all_sources() -> Dict[str, List[Dict]]:
 
     # P2: 注入全球联动候选
     linkage_candidates = []
-    try:
-        _lk_file = os.path.join(TRACK_PATH, f'global_linkage_{_today()}.json')
-        _lk_data = safe_json_load(_lk_file, {})
-        for _sig in _lk_data.get('triggered_signals', []):
-            _impact = _sig.get('impact_type', '')
-            if _impact == 'negative':
-                continue  # 利空板块不注入
-            for _sector, _stocks in _sig.get('affected_stocks', {}).items():
-                for _s in _stocks[:3]:
-                    _code = _normalize_code(_s.get('ts_code', _s.get('code', '')))
-                    if _code:
-                        linkage_candidates.append({
-                            'code': _code,
-                            'ts_code': _normalize_ts_code(_s.get('ts_code') or _code),
-                            'name': _s.get('name', ''),
-                            'industry': _s.get('industry', _sector),
-                            'source': 'global_linkage',
-                            'trade_style': 'swing',
-                            'reason': f"联动: {_sig.get('label','')} → {_sector}",
-                        })
-        if linkage_candidates:
-            log(f"🌐 联动候选注入: {len(linkage_candidates)}只")
-    except Exception as _e:
-        log(f"⚠️ 联动候选加载失败: {_e}")
+    if ENABLE_GLOBAL_LINKAGE_SOURCE:
+        try:
+            _lk_file = os.path.join(TRACK_PATH, f'global_linkage_{_today()}.json')
+            _lk_data = safe_json_load(_lk_file, {})
+            for _sig in _lk_data.get('triggered_signals', []):
+                _impact = _sig.get('impact_type', '')
+                if _impact == 'negative':
+                    continue  # 利空板块不注入
+                for _sector, _stocks in _sig.get('affected_stocks', {}).items():
+                    for _s in _stocks[:3]:
+                        _code = _normalize_code(_s.get('ts_code', _s.get('code', '')))
+                        if _code:
+                            linkage_candidates.append({
+                                'code': _code,
+                                'ts_code': _normalize_ts_code(_s.get('ts_code') or _code),
+                                'name': _s.get('name', ''),
+                                'industry': _s.get('industry', _sector),
+                                'source': 'global_linkage',
+                                'trade_style': 'swing',
+                                'reason': f"联动: {_sig.get('label','')} → {_sector}",
+                            })
+            if linkage_candidates:
+                log(f"🌐 联动候选注入: {len(linkage_candidates)}只")
+        except Exception as _e:
+            log(f"⚠️ 联动候选加载失败: {_e}")
 
     return {
         'positions': _enrich_market_snapshots(_enrich_identities(positions)),
