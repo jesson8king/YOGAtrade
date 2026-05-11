@@ -32,6 +32,7 @@
 请先阅读：
 
 - `track/yoga_kpl_tushare_data_port_design_20260511.md`
+- `track/kpl_interface_status_20260511.md`
 
 这份文档里已经定了这些关键方向：
 
@@ -80,6 +81,7 @@
 
 你如果需要对齐本地事实，优先看这些：
 
+- `track/kpl_interface_status_20260511.md`
 - `track/kpl_full_monitor_assessment.json`
 - `track/kpl_consumer_alignment_latest.json`
 - `track/kpl_interface_inventory_latest.json`
