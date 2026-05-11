@@ -310,6 +310,40 @@ def _get_historical_metrics() -> dict:
         
     return hist
 
+
+def _extract_money_effect_history_stats(data: dict) -> dict:
+    """从 GetMoneyDate 历史接口提取最小统计字段。"""
+    rows = data.get('ZY', []) if isinstance(data, dict) else []
+    if not isinstance(rows, list) or not rows:
+        return {}
+
+    cgl_series = []
+    yll_series = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            cgl_series.append(float(row.get('CGL', 0) or 0))
+        except (TypeError, ValueError):
+            pass
+        try:
+            yll_series.append(float(row.get('YLL', 0) or 0))
+        except (TypeError, ValueError):
+            pass
+
+    if not cgl_series and not yll_series:
+        return {}
+
+    latest = rows[0] if isinstance(rows[0], dict) else {}
+    return {
+        'count': len(rows),
+        'latest_day': latest.get('Day'),
+        'latest_cgl': cgl_series[0] if cgl_series else None,
+        'latest_yll': yll_series[0] if yll_series else None,
+        'avg_cgl': round(sum(cgl_series) / len(cgl_series), 2) if cgl_series else None,
+        'avg_yll': round(sum(yll_series) / len(yll_series), 2) if yll_series else None,
+    }
+
 def _predict_emotion_transition(
     zt_count: int,
     lianban_height: int,
@@ -452,6 +486,13 @@ def run(today_str: str = None) -> dict:
                         stats['kpl_money_effect'] = me
                 except Exception:
                     pass
+                try:
+                    me_hist = kpl.get_money_effect_history(30)
+                    me_hist_stats = _extract_money_effect_history_stats(me_hist)
+                    if me_hist_stats:
+                        stats['kpl_money_effect_hist'] = me_hist_stats
+                except Exception:
+                    pass
                 if 'limit_up' in em:
                     stats['kpl_limit_up'] = em['limit_up']
                     stats['kpl_limit_down'] = em.get('limit_down', 0)
@@ -562,6 +603,12 @@ def run(today_str: str = None) -> dict:
             'kpl_overheat':           stats.get('kpl_overheat', False),
             'kpl_icepoint_divergence': stats.get('kpl_icepoint_divergence', False),
             'kpl_emotion_tip':        stats.get('kpl_emotion_tip'),
+            'kpl_money_effect_hist_count': stats.get('kpl_money_effect_hist', {}).get('count'),
+            'kpl_money_effect_hist_day': stats.get('kpl_money_effect_hist', {}).get('latest_day'),
+            'kpl_money_effect_hist_cgl': stats.get('kpl_money_effect_hist', {}).get('latest_cgl'),
+            'kpl_money_effect_hist_yll': stats.get('kpl_money_effect_hist', {}).get('latest_yll'),
+            'kpl_money_effect_hist_avg_cgl': stats.get('kpl_money_effect_hist', {}).get('avg_cgl'),
+            'kpl_money_effect_hist_avg_yll': stats.get('kpl_money_effect_hist', {}).get('avg_yll'),
         },
         'policy_note': policy['note'],
         'kpl_metrics': kpl_metrics,  # [V15.0] 开盘啦实时指标
@@ -643,6 +690,15 @@ def _log_result(result: dict):
     if kpl:
         log(f"  🔗 KPL | 封板率: {kpl.get('seal_rate','?')}% | "
             f"涨停: {kpl.get('zt_count','?')} | 跌停: {kpl.get('dt_count','?')}", module=MODULE)
+    hist = result.get('stats', {})
+    if hist.get('kpl_money_effect_hist_count'):
+        log(
+            f"  📚 KPL赚钱效应历史 | {hist.get('kpl_money_effect_hist_day')} "
+            f"CGL={hist.get('kpl_money_effect_hist_cgl','?')} "
+            f"YLL={hist.get('kpl_money_effect_hist_yll','?')} "
+            f"avgCGL={hist.get('kpl_money_effect_hist_avg_cgl','?')}",
+            module=MODULE
+        )
 def _default_result(today: str, phase: str, reason: str) -> dict:
     policy = PHASE_POLICY.get(phase, PHASE_POLICY['混沌期'])
     return {

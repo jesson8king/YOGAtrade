@@ -1,25 +1,25 @@
 {
-  "detect_date": "20260508",
-  "detect_time": "20:14:06",
-  "regime_score": 79,
+  "detect_date": "20260511",
+  "detect_time": "20:12:18",
+  "regime_score": 72,
   "regime_type": "BULL_WEAK",
   "regime": "BULL_WEAK",
-  "score": 79,
+  "score": 72,
   "dimensions": {
-    "index_trend": 20,
-    "breadth_trend": 15,
-    "volume_trend": 8,
-    "volatility": 15,
+    "index_trend": 9,
+    "breadth_trend": 18,
+    "volume_trend": 12,
+    "volatility": 12,
     "sector_rotation": 8,
     "fund_flow": 13
   },
   "dimension_details": {
-    "index_trend": "上证:100(斜率+2.7%) | 深成:100(斜率+5.7%) | 创业板:100(斜率+7.1%)",
+    "index_trend": "",
     "breadth_trend": "均比69% 趋势↓",
-    "volume_trend": "量比1.18x",
-    "volatility": "ATR%:0.8% 收膨比:0.95",
-    "sector_rotation": "集中度22% 热点:汽车配件/元器件",
-    "fund_flow": "融资9221亿(+1.1%近5日) | 量价4/5日偏多"
+    "volume_trend": "量比1.23x",
+    "volatility": "ATR%:0.8% 收膨比:1.03",
+    "sector_rotation": "集中度28% 热点:半导体/元器件",
+    "fund_flow": "融资9274亿(+0.6%近5日) | 量价4/5日偏多"
   },
   "adaptive_params": {
     "hunter_max_picks": 2,
@@ -35,5 +35,5 @@
   },
   "substate": "",
   "substate_desc": "BULL_WEAK",
-  "updated_by_state": "2026-05-08 23:10:51"
+  "updated_by_state": "2026-05-11 23:10:35"
 }

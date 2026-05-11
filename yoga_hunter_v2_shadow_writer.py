@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Mapping, Sequence
 
 BASE_PATH: str = os.path.dirname(os.path.abspath(__file__))
 TRACK_PATH: str = os.path.join(BASE_PATH, "track")
+INTRADAY_HUNTER_PATH: str = os.path.join(TRACK_PATH, "intraday_hunter")
 SCHEMA_VERSION: str = "hunter_v2_shadow_snapshot_v1"
 SIGNAL_TIME_FIELDS: List[str] = [
     "intraday_discovery_time",
@@ -94,6 +95,101 @@ def normalize_code(code: Any) -> str:
     return f"{clean}.SZ"
 
 
+def finite_float(value: Any) -> float | None:
+    try:
+        result: float = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(result):
+        return None
+    return result
+
+
+def calculate_upper_shadow_ratio(row: Mapping[str, Any]) -> float | None:
+    high: float | None = finite_float(row.get("high"))
+    low: float | None = finite_float(row.get("low"))
+    open_price: float | None = finite_float(row.get("open"))
+    close_price: float | None = finite_float(row.get("price") or row.get("close"))
+    if high is None or low is None or open_price is None or close_price is None:
+        return None
+    price_range: float = high - low
+    if price_range <= 0:
+        return 0.0
+    upper_shadow: float = high - max(open_price, close_price)
+    return round(max(upper_shadow, 0.0) / price_range, 4)
+
+
+def calculate_vwap_position(row: Mapping[str, Any]) -> str:
+    price: float | None = finite_float(row.get("price") or row.get("close"))
+    vwap: float | None = finite_float(row.get("vwap"))
+    if price is not None and vwap is not None and vwap > 0:
+        if price >= vwap:
+            return "above_vwap"
+        return "below_vwap"
+    high: float | None = finite_float(row.get("high"))
+    low: float | None = finite_float(row.get("low"))
+    if price is None or high is None or low is None or high <= low:
+        return ""
+    midpoint: float = (high + low) / 2
+    if price >= midpoint:
+        return "above_intraday_midpoint_proxy"
+    return "below_intraday_midpoint_proxy"
+
+
+def load_intraday_discoveries(date_text: str) -> List[Dict[str, Any]]:
+    path: str = os.path.join(INTRADAY_HUNTER_PATH, f"discoveries_{date_text}.json")
+    payload: Dict[str, Any] = load_json_or_empty(path)
+    discoveries: List[Dict[str, Any]] = []
+    for item in payload.get("discoveries", []):
+        if isinstance(item, dict):
+            discoveries.append(item)
+    return discoveries
+
+
+def normalize_sector_name(value: Any) -> str:
+    text: str = str(value or "").strip()
+    return text.replace("概念", "").replace("板块", "")
+
+
+def time_sort_key(value: Any) -> str:
+    text: str = str(value or "").strip()
+    if len(text) >= 5:
+        return text
+    return ""
+
+
+def discovery_matches_sector(discovery: Mapping[str, Any], sector: str, tail_confirm_time: Any) -> bool:
+    sector_name: str = str(discovery.get("sector_name", ""))
+    if not normalize_sector_name(sector) or normalize_sector_name(sector) != normalize_sector_name(sector_name):
+        return False
+    discovery_time: str = time_sort_key(discovery.get("discovered_at"))
+    tail_time: str = time_sort_key(tail_confirm_time)
+    if discovery_time and tail_time and discovery_time > tail_time:
+        return False
+    return True
+
+
+def enrich_intraday_discovery_fields(row: Dict[str, Any], discoveries: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    sector: str = str(row.get("sector", ""))
+    if not sector:
+        return row
+    tail_confirm_time: Any = row.get("tail_confirm_time")
+    matches: List[Mapping[str, Any]] = [
+        item for item in discoveries if discovery_matches_sector(item, sector, tail_confirm_time)
+    ]
+    if not matches:
+        return row
+    best: Mapping[str, Any] = sorted(matches, key=lambda item: float(item.get("score") or 0), reverse=True)[0]
+    if not non_empty(row.get("intraday_discovery_time")):
+        row["intraday_discovery_time"] = best.get("discovered_at")
+    if not non_empty(row.get("sector_anomaly_count")):
+        row["sector_anomaly_count"] = len(matches)
+    if not non_empty(row.get("sector_strength_score")):
+        row["sector_strength_score"] = best.get("score")
+    row["sector_match_status"] = "matched_same_day_discovery"
+    return row
+
+
 def missing_fields(row: Mapping[str, Any]) -> List[str]:
     required_fields: List[str] = ["trade_date", "ts_code", "name", "sector", *SIGNAL_TIME_FIELDS]
     missing: List[str] = []
@@ -145,10 +241,12 @@ def upsert_shadow_rows(date_text: str, new_rows: Sequence[Mapping[str, Any]]) ->
     for row in payload.get("rows", []):
         if isinstance(row, dict):
             rows_by_key[row_key(row)] = row
+    discoveries: List[Dict[str, Any]] = load_intraday_discoveries(date_text)
     for source_row in new_rows:
         row: Dict[str, Any] = dict(source_row)
         row["trade_date"] = str(row.get("trade_date") or date_text)
         row["ts_code"] = normalize_code(row.get("ts_code") or row.get("code"))
+        row = enrich_intraday_discovery_fields(row, discoveries)
         row["veto_reasons"] = missing_fields(row)
         row["shadow_status"] = shadow_status(row)
         row["entry_contract"] = "T+1_open_or_predeclared_low_buy_zone"
@@ -258,11 +356,11 @@ def write_tail_candidate_snapshots(
                 "sector_anomaly_count": candidate.get("sector_anomaly_count"),
                 "sector_strength_score": candidate.get("sector_heat"),
                 "stock_relative_strength": candidate.get("score"),
-                "vwap_position": candidate.get("vwap_position"),
+                "vwap_position": candidate.get("vwap_position") or calculate_vwap_position(candidate),
                 "late_volume_ratio": candidate.get("kline_vol_ratio"),
                 "five_min_momentum": candidate.get("kline_trend"),
                 "tail_return_pct": candidate.get("pct_chg"),
-                "upper_shadow_ratio": candidate.get("upper_shadow_ratio"),
+                "upper_shadow_ratio": candidate.get("upper_shadow_ratio") or calculate_upper_shadow_ratio(candidate),
                 "fund_flow_score": candidate.get("main_pct"),
                 "large_order_acceptance": candidate.get("main_net"),
                 "index_tail_risk": env_score,
@@ -273,6 +371,11 @@ def write_tail_candidate_snapshots(
                     "name": candidate.get("name"),
                     "industry": candidate.get("industry"),
                     "price": candidate.get("price"),
+                    "open": candidate.get("open"),
+                    "high": candidate.get("high"),
+                    "low": candidate.get("low"),
+                    "pre_close": candidate.get("pre_close"),
+                    "volume": candidate.get("volume"),
                     "pct_chg": candidate.get("pct_chg"),
                     "turnover_rate": candidate.get("turnover_rate"),
                     "amount": candidate.get("amount"),
@@ -283,6 +386,7 @@ def write_tail_candidate_snapshots(
                     "kline_score": candidate.get("kline_score"),
                     "kline_summary": candidate.get("kline_summary"),
                     "kline_break_up": candidate.get("kline_break_up"),
+                    "vwap_position_method": "vwap_or_intraday_midpoint_proxy",
                 },
             }
         )

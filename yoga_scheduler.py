@@ -101,9 +101,12 @@ SCHEDULE = [
     ("09:20", "竞价快照预热",    "select", "auction-warmup"),  # V12.8: 封单基线快照（供09:25对比趋势）
     ("09:25", "竞价扫描",        "select", "scan"),      # 竞价数据 → 异动预警
     ("09:24", "叙事确认(竞价)",  "intel",  "narrative-confirm"),  # V14.1: 竞价叙事确认
+    ("09:24", "DaBanList探针",    "direct", "kpl_dabanlist_smoke.py"),
     ("09:26", "次日确认",        "intel",  "nextday-confirm"),   # V14.1: 昨日龙头次日确认
     ("09:26", "KPL竞价裁决",       "intel",  "kpl-auction-judge"),    # V17.0: 与brain同slot但列表靠前确保先执行
+    ("09:26", "DaBanList探针",    "direct", "kpl_dabanlist_smoke.py"),
     ("09:27", "AI决策(早)",      "select", "brain"),    # V17.3fix: 等KPL裁决完成后再跑brain
+    ("09:28", "DaBanList探针",    "direct", "kpl_dabanlist_smoke.py"),
 
     # ─────────────────────────────────────────────────────────
     # ── 盘中监控 (09:30 - 15:00) ──
@@ -359,6 +362,7 @@ TASK_TIMEOUT = {
     "kpl-auction-warmup": 60,    # V15.0
     "kpl-auction-snapshot": 120,  # V15.0
     "kpl-auction-judge": 120,     # V17.0
+    "kpl_dabanlist_smoke.py": 60,
     "kpl-collector-start": 60,   # V15.0（仅启动）
     "kpl-collector-stop": 120,   # V15.0
     "hunter-cycle": 180,     # V16.0

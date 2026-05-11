@@ -898,8 +898,40 @@ def get_macro_context() -> dict:
     return ctx
 
 
+def summarize_stock_main_monitor(main_monitor: dict) -> str:
+    """将主力监控明细压缩为一行观察摘要，供日志和 AI prompt 使用。"""
+    rows = main_monitor.get('List', []) if isinstance(main_monitor, dict) else []
+    if not isinstance(rows, list) or not rows:
+        return '（主力监控暂无有效数据）'
+
+    prices = []
+    amounts = []
+    for row in rows[:20]:
+        if not isinstance(row, list) or len(row) < 5:
+            continue
+        try:
+            amounts.append(float(row[3]))
+        except (TypeError, ValueError):
+            pass
+        try:
+            prices.append(float(row[4]))
+        except (TypeError, ValueError):
+            pass
+
+    if not amounts and not prices:
+        return '（主力监控结构存在，但可解析字段不足）'
+
+    total_amount = sum(amounts) / 10000 if amounts else 0
+    min_price = min(prices) if prices else 0
+    max_price = max(prices) if prices else 0
+    return (
+        f"主力监控近{min(len(rows), 20)}笔 | 金额{total_amount:.0f}万 | "
+        f"价格区间{min_price:.2f}-{max_price:.2f}"
+    )
+
+
 def run_ai_reasoning(ts_code: str, target: dict, trigger: str,
-                     realtime: dict, macro: dict, flow_tracker=None):
+                     realtime: dict, macro: dict, flow_tracker=None, main_monitor_text: str = ''):
     """调用大模型，生成操盘建议并推送企微（全维度上下文注入）"""
 
     nature = "⚔️ 今日进攻目标" if target.get('is_attack') else "🛡️ 核心防守底仓"
@@ -1028,6 +1060,9 @@ def run_ai_reasoning(ts_code: str, target: dict, trigger: str,
 
 【L2微观资金流速（多时间窗口切片）】：
 {flow_report}
+
+【主力监控补充】：
+{main_monitor_text or '（主力监控未注入）'}
 
 你的任务：用不超过90个字，给我下达操盘判断。
 必须包含：①定性（洗盘/出货/抢筹/假突破？看穿资金流的真实意图）②战术指令（清仓/减仓/加仓/持有观望/挂单止盈？）③一句话逻辑。
@@ -1486,6 +1521,13 @@ def sentry_loop():
                     # 2. 获取 KPL 红球微观资金
                     query_code = ts_code.split('.')[0]
                     redball = kpl.get_red_ball(query_code)
+                    main_monitor_text = ''
+                    try:
+                        main_monitor = kpl.get_stock_main_monitor(query_code)
+                        if main_monitor:
+                            main_monitor_text = summarize_stock_main_monitor(main_monitor)
+                    except Exception as _mm_err:
+                        logger.debug(f"主力监控摘要跳过 {ts_code}: {_mm_err}")
 
                     # 3. 更新滑窗
                     tracker.update(ts_code, redball, realtime)
@@ -1524,7 +1566,8 @@ def sentry_loop():
                             continue
 
                         run_ai_reasoning(ts_code, info, trigger, realtime, macro,
-                                         flow_tracker=tracker)
+                                         flow_tracker=tracker,
+                                         main_monitor_text=main_monitor_text)
                         ALERT_COOLDOWN[ts_code] = time.time()
 
                 except Exception as e:
