@@ -270,6 +270,66 @@ class KaipanlaClient:
                 converted.append([code, name, "", 0, text])
         return {"list": converted, "_degraded": True, "_note": note}
 
+    def _has_effective_rows(self, rows: list[Any]) -> bool:
+        for row in rows:
+            if isinstance(row, list):
+                values = [str(value).strip() for value in row if value is not None and str(value).strip()]
+                if values and not all(value == "kaipanla.com" for value in values):
+                    return True
+            elif isinstance(row, dict):
+                values = [str(value).strip() for value in row.values() if value is not None and str(value).strip()]
+                if values and not all(value == "kaipanla.com" for value in values):
+                    return True
+        return False
+
+    def _derive_zhaban_from_realtime_mainline(self) -> Optional[dict]:
+        converted: list[list[Any]] = []
+        seen_codes: set[str] = set()
+
+        morning = self.get_morning_bidding_list()
+        morning_rows = morning.get("info", []) if isinstance(morning, dict) else []
+        if isinstance(morning_rows, list):
+            for item in morning_rows:
+                if not isinstance(item, list) or len(item) < 2:
+                    continue
+                code = str(item[0]) if item[0] else ""
+                if not code or code in seen_codes:
+                    continue
+                name = str(item[1]) if len(item) > 1 and item[1] else code
+                latest_pct = item[3] if len(item) > 3 else item[2] if len(item) > 2 else 0
+                sector = item[11] if len(item) > 11 else ""
+                board_label = item[16] if len(item) > 16 else "竞价强势"
+                converted.append([code, name, "auction", 0, latest_pct, sector, board_label, "MorningBiddingList"])
+                seen_codes.add(code)
+
+        limitup = self.get_limitup_performance()
+        limitup_rows = limitup.get("info", []) if isinstance(limitup, dict) else []
+        if isinstance(limitup_rows, list):
+            for group in limitup_rows:
+                if not isinstance(group, list):
+                    continue
+                for item in group:
+                    if not isinstance(item, list) or len(item) < 2:
+                        continue
+                    code = str(item[0]) if item[0] else ""
+                    if not code or code in seen_codes:
+                        continue
+                    name = str(item[1]) if len(item) > 1 and item[1] else code
+                    broken_at = item[4] if len(item) > 4 else ""
+                    latest_pct = item[22] if len(item) > 22 else item[21] if len(item) > 21 else 0
+                    sector = item[12] if len(item) > 12 else item[5] if len(item) > 5 else ""
+                    reason = item[5] if len(item) > 5 else "涨停表现"
+                    converted.append([code, name, broken_at, 0, latest_pct, sector, reason, "DailyLimitPerformance"])
+                    seen_codes.add(code)
+
+        if not converted:
+            return None
+        return {
+            "list": converted,
+            "_degraded": True,
+            "_note": "derived_from_morning_bidding_and_limitup_performance",
+        }
+
     def _rate_limit(self):
         """请求频率控制"""
         interval = self._cfg.get("request_interval_ms", 200) / 1000.0
@@ -1022,8 +1082,14 @@ class KaipanlaClient:
             cache_key="zhaban",
             cache_ttl=25
         )
-        if data or not self._is_blacklisted("get_zhaban_realtime"):
+        rows = data.get("list", []) if isinstance(data, dict) else []
+        if isinstance(rows, list) and self._has_effective_rows(rows):
             return data
+        if data and not isinstance(rows, list):
+            return data
+        degraded = self._derive_zhaban_from_realtime_mainline()
+        if degraded:
+            return degraded
         return self._degraded_events_from_radar(("炸板", "开板"), "derived_from_radar")
 
     def get_big_retreat(self) -> Optional[dict]:
@@ -1213,13 +1279,16 @@ class KaipanlaClient:
         [V25.1] 早盘竞价列表
         返回: 竞价阶段个股排名
         """
-        return self._request(HOST_REALTIME, {
+        return self._request(HOST_L2, {
+            "Order": "1",
             "a": "MorningBiddingList",
             "st": "60",
-            "apiv": "w33",
             "c": "HomeDingPan",
             "Index": "0",
-        }, cache_key="morning_bidding", cache_ttl=300)
+            "PidType": "0",
+            "apiv": "w41",
+            "Type": "4",
+        }, cache_key="morning_bidding_l2", cache_ttl=300)
 
     # ================================================================
     #           V25.1: 板块深度数据（覆盖率 25% → 60%）
