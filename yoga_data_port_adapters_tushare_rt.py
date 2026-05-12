@@ -31,6 +31,8 @@ TRACK_PATH = BASE_PATH / "track"
 VALID_FREQS = ("1MIN", "5MIN", "15MIN", "30MIN", "60MIN")
 SOURCE_FAMILY = "tushare_rt_min"
 ATOMIC_FAMILY = "minute_price_volume"
+CLOCK_SKEW_TOLERANCE_SECONDS = 60
+LIVE_LAG_TOLERANCE_SECONDS = 180
 
 
 class MinuteBar(TypedDict):
@@ -153,11 +155,18 @@ def classify_freshness(latest_time: str, generated_at: dt.datetime) -> str:
         return "empty"
     if latest_dt.date() != generated_at.date():
         return "stale"
+    market_close_start = generated_at.replace(hour=14, minute=55, second=0, microsecond=0)
     close_dt = generated_at.replace(hour=15, minute=0, second=0, microsecond=0)
-    if latest_dt >= close_dt and generated_at > close_dt:
+    if generated_at >= close_dt and latest_dt >= market_close_start:
         return "same_day_closed"
+    lunch_start = generated_at.replace(hour=11, minute=30, second=0, microsecond=0)
+    lunch_end = generated_at.replace(hour=13, minute=0, second=0, microsecond=0)
+    if lunch_start <= generated_at < lunch_end and latest_dt >= lunch_start:
+        return "lunch_break"
     lag_seconds = (generated_at - latest_dt).total_seconds()
-    if 0 <= lag_seconds <= 180:
+    if lag_seconds < 0 and abs(lag_seconds) <= CLOCK_SKEW_TOLERANCE_SECONDS:
+        return "clock_skew_or_live"
+    if 0 <= lag_seconds <= LIVE_LAG_TOLERANCE_SECONDS:
         return "live"
     return "same_day_lagged"
 
@@ -221,7 +230,12 @@ def call_api(pro: Any, api: str, params: dict[str, str], generated_at: dt.dateti
 def build_summary(rt_min_summary: SourceSummary, rt_min_daily_summary: SourceSummary, latest_bars: list[MinuteBar], daily_bars: list[MinuteBar]) -> dict[str, Any]:
     return {
         "capability_id": "minute_price_volume_now",
-        "read_only_port_ready": bool(rt_min_summary["ok"]) and bool(rt_min_daily_summary["ok"]) and bool(latest_bars),
+        "read_only_port_ready": (
+            bool(rt_min_summary["ok"])
+            and bool(rt_min_daily_summary["ok"])
+            and bool(latest_bars)
+            and bool(daily_bars)
+        ),
         "latest_bar_count": len(latest_bars),
         "daily_bar_count": len(daily_bars),
         "latest_time": rt_min_summary["latest_time"],
@@ -331,6 +345,8 @@ def main(argv: Sequence[str]) -> int:
         module=MODULE,
     )
     print(output_path)
+    if not bool(summary["read_only_port_ready"]):
+        return 2
     return 0
 
 
