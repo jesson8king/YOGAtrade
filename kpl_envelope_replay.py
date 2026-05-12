@@ -13,10 +13,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from types import TracebackType
+from typing import Any, Dict, List, Tuple, Type
 
 from kpl_permission_envelope import KplPermissionEnvelopeStore
 
@@ -27,6 +29,55 @@ BASE_PATH = Path(os.environ.get("YOGA_BASE_PATH", os.path.dirname(os.path.abspat
 TRACK_PATH = BASE_PATH / "track"
 LOG_PATH = BASE_PATH / "logs"
 MONITOR_JSONL_PATH = LOG_PATH / "kpl_full_monitor.jsonl"
+
+
+class NetworkConnectGuard:
+    def __init__(self):
+        self.network_connect_attempts = 0
+        self._original_socket = socket.socket
+        self._original_create_connection = socket.create_connection
+
+    def __enter__(self) -> "NetworkConnectGuard":
+        original_socket = self._original_socket
+
+        class GuardedSocket:
+            def __init__(inner_self, *args: Any, **kwargs: Any):
+                inner_self._socket = original_socket(*args, **kwargs)
+
+            def connect(inner_self, address: Any) -> None:
+                self.network_connect_attempts += 1
+                raise RuntimeError(f"network connect blocked during KPL envelope replay: {address}")
+
+            def __enter__(inner_self) -> "GuardedSocket":
+                return inner_self
+
+            def __exit__(
+                inner_self,
+                exc_type: Type[BaseException] | None,
+                exc_value: BaseException | None,
+                traceback: TracebackType | None,
+            ) -> None:
+                inner_self._socket.close()
+
+            def __getattr__(inner_self, name: str) -> Any:
+                return getattr(inner_self._socket, name)
+
+        def blocked_create_connection(address: Any, *args: Any, **kwargs: Any) -> socket.socket:
+            self.network_connect_attempts += 1
+            raise RuntimeError(f"network create_connection blocked during KPL envelope replay: {address}")
+
+        socket.socket = GuardedSocket
+        socket.create_connection = blocked_create_connection
+        return self
+
+    def __exit__(
+        self,
+        exc_type: Type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        socket.socket = self._original_socket
+        socket.create_connection = self._original_create_connection
 
 
 def today_compact() -> str:
@@ -91,76 +142,98 @@ def increment_count(counts: JsonDict, key: str) -> None:
     counts[key] = int(counts.get(key, 0)) + 1
 
 
-def build_replay(report_date: str, report_path: Path, monitor_path: Path) -> JsonDict:
-    report = read_json(report_path)
-    store = KplPermissionEnvelopeStore(report_path)
-    entries = load_monitor_entries(monitor_path)
-    permission_counts: JsonDict = {"P0": 0, "P1": 0, "P2": 0, "P3": 0, "UNKNOWN": 0}
-    replay_entries: List[JsonDict] = []
-    report_permissions = report.get("permissions", [])
-    monitor_only_capabilities = [
-        str(item.get("capability", ""))
-        for item in report_permissions
-        if isinstance(item, dict) and bool(item.get("monitor_only", False))
-    ]
-    total_samples = 0
-    p3_component_samples = 0
-    degraded_samples = 0
-    unknown_samples = 0
-    unknown_capabilities: set[str] = set()
+def build_runtime_guard(imported_before: bool, imported_after: bool, network_connect_attempts: int) -> JsonDict:
+    guard_passed = not imported_before and not imported_after and network_connect_attempts == 0
+    return {
+        "kaipanla_client_imported_before": imported_before,
+        "kaipanla_client_imported_after": imported_after,
+        "kaipanla_client_not_loaded_during_replay": not imported_before and not imported_after,
+        "network_connect_attempts": network_connect_attempts,
+        "network_connect_not_attempted": network_connect_attempts == 0,
+        "read_only_guard_passed": guard_passed,
+    }
 
-    for entry in entries:
-        results = entry.get("results", {})
-        if not isinstance(results, dict):
-            continue
-        cycle_items: List[JsonDict] = []
-        cycle_permission_counts: JsonDict = {"P0": 0, "P1": 0, "P2": 0, "P3": 0, "UNKNOWN": 0}
-        for capability, sample in sorted(results.items()):
-            if not isinstance(sample, dict):
+
+def build_replay(report_date: str, report_path: Path, monitor_path: Path) -> JsonDict:
+    imported_before = "kaipanla_client" in sys.modules
+    with NetworkConnectGuard() as network_guard:
+        report = read_json(report_path)
+        store = KplPermissionEnvelopeStore(report_path)
+        entries = load_monitor_entries(monitor_path)
+        permission_counts: JsonDict = {"P0": 0, "P1": 0, "P2": 0, "P3": 0, "UNKNOWN": 0}
+        replay_entries: List[JsonDict] = []
+        report_permissions = report.get("permissions", [])
+        monitor_only_capabilities = [
+            str(item.get("capability", ""))
+            for item in report_permissions
+            if isinstance(item, dict) and bool(item.get("monitor_only", False))
+        ]
+        total_samples = 0
+        p3_component_samples = 0
+        degraded_samples = 0
+        unknown_samples = 0
+        unknown_capabilities: set[str] = set()
+
+        for entry in entries:
+            results = entry.get("results", {})
+            if not isinstance(results, dict):
                 continue
-            envelope = store.envelope_for(str(capability)).to_dict()
-            permission = str(envelope.get("permission", "UNKNOWN"))
-            if permission not in permission_counts:
-                permission = "UNKNOWN"
-            increment_count(permission_counts, permission)
-            increment_count(cycle_permission_counts, permission)
-            total_samples += 1
-            if bool(envelope.get("p3_component_eligible", False)):
-                p3_component_samples += 1
-            if bool(envelope.get("degraded", False)):
-                degraded_samples += 1
-            if permission == "UNKNOWN":
-                unknown_samples += 1
-                unknown_capabilities.add(str(capability))
-            cycle_items.append(
+            cycle_items: List[JsonDict] = []
+            cycle_permission_counts: JsonDict = {"P0": 0, "P1": 0, "P2": 0, "P3": 0, "UNKNOWN": 0}
+            for capability, sample in sorted(results.items()):
+                if not isinstance(sample, dict):
+                    continue
+                envelope = store.envelope_for(str(capability)).to_dict()
+                permission = str(envelope.get("permission", "UNKNOWN"))
+                if permission not in permission_counts:
+                    permission = "UNKNOWN"
+                increment_count(permission_counts, permission)
+                increment_count(cycle_permission_counts, permission)
+                total_samples += 1
+                if bool(envelope.get("p3_component_eligible", False)):
+                    p3_component_samples += 1
+                if bool(envelope.get("degraded", False)):
+                    degraded_samples += 1
+                if permission == "UNKNOWN":
+                    unknown_samples += 1
+                    unknown_capabilities.add(str(capability))
+                cycle_items.append(
+                    {
+                        "capability": str(capability),
+                        "monitor_sample": {
+                            "ok": bool(sample.get("ok", False)),
+                            "hint": str(sample.get("hint", "")),
+                            "ms": sample.get("ms"),
+                            "family": sample.get("family"),
+                            "transport": sample.get("transport"),
+                        },
+                        "data_permission": envelope,
+                    }
+                )
+            replay_entries.append(
                 {
-                    "capability": str(capability),
-                    "monitor_sample": {
-                        "ok": bool(sample.get("ok", False)),
-                        "hint": str(sample.get("hint", "")),
-                        "ms": sample.get("ms"),
-                        "family": sample.get("family"),
-                        "transport": sample.get("transport"),
-                    },
-                    "data_permission": envelope,
+                    "ts": str(entry.get("ts", "")),
+                    "cycle": entry.get("cycle"),
+                    "permission_counts": cycle_permission_counts,
+                    "items": cycle_items,
                 }
             )
-        replay_entries.append(
-            {
-                "ts": str(entry.get("ts", "")),
-                "cycle": entry.get("cycle"),
-                "permission_counts": cycle_permission_counts,
-                "items": cycle_items,
-            }
-        )
 
+        imported_after = "kaipanla_client" in sys.modules
+    runtime_guard = build_runtime_guard(
+        imported_before,
+        imported_after,
+        network_guard.network_connect_attempts,
+    )
+    guard_passed = bool(runtime_guard["read_only_guard_passed"])
     return {
         "schema_version": 1,
         "generated_at": now_iso(),
         "report_date": report_date,
         "mode": "monitor_jsonl_replay",
-        "production_behavior_changed": False,
-        "real_kpl_called": False,
+        "production_behavior_changed": not guard_passed,
+        "real_kpl_called": not guard_passed,
+        "runtime_guard": runtime_guard,
         "source_files": {
             "permission_report": str(report_path),
             "monitor_jsonl": str(monitor_path),
@@ -191,8 +264,9 @@ def run_replay(report_date: str, report_path: Path, monitor_path: Path) -> int:
             {
                 "output_path": str(output_path),
                 "summary": payload["summary"],
-                "production_behavior_changed": False,
-                "real_kpl_called": False,
+                "production_behavior_changed": payload["production_behavior_changed"],
+                "real_kpl_called": payload["real_kpl_called"],
+                "runtime_guard": payload["runtime_guard"],
             },
             ensure_ascii=False,
             indent=2,

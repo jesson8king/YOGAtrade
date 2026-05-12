@@ -26,6 +26,15 @@ P3_COMPONENT_CONDITIONS: Tuple[str, ...] = (
     "source != kpl_socket_shadow",
 )
 
+PENDING_CLASSIFICATION_CAPABILITIES: Tuple[str, ...] = (
+    "get_comprehensive_strength",
+    "get_l2_big_orders",
+    "get_lianban_distribution",
+    "get_limitup_performance",
+    "get_money_effect",
+    "get_zhangfu_detail",
+)
+
 DATA_PORT_CAPABILITIES: Tuple[PortCapabilitySpec, ...] = (
     PortCapabilitySpec(
         capability_id="market_emotion_now",
@@ -192,6 +201,10 @@ def get_port_capability_by_family(family: str) -> PortCapabilitySpec:
     raise KeyError(f"missing port capability for family: {family}")
 
 
+def list_pending_classification_capabilities() -> List[str]:
+    return list(PENDING_CLASSIFICATION_CAPABILITIES)
+
+
 def validate_registry() -> List[str]:
     errors: List[str] = []
     seen_ids: set[str] = set()
@@ -204,4 +217,6 @@ def validate_registry() -> List[str]:
         errors.append("family=other must map to unclassified_quarantine")
     if FAMILY_TO_PORT_CAPABILITY.get("other") != "unclassified_quarantine":
         errors.append("family=other must not map into a business capability")
+    if len(set(PENDING_CLASSIFICATION_CAPABILITIES)) != len(PENDING_CLASSIFICATION_CAPABILITIES):
+        errors.append("pending classification capabilities must be unique")
     return errors

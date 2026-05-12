@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
-from yoga_data_port_registry import get_port_capability_by_family
+from yoga_data_port_registry import get_port_capability_by_family, list_pending_classification_capabilities
 from yoga_data_port_types import JsonDict, validate_atomic_permission_item
 
 
@@ -72,18 +73,53 @@ def group_permission_items_by_port_capability(report: JsonDict) -> Dict[str, Lis
 
 def validate_report_against_data_port(report: JsonDict) -> List[str]:
     errors: List[str] = []
+    pending_capabilities = set(list_pending_classification_capabilities())
     for item in iter_permission_items(report):
         errors.extend(validate_atomic_permission_item(item))
+        capability = str(item.get("capability", ""))
         family = str(item.get("family", ""))
         permission = str(item.get("permission", "UNKNOWN"))
         capability_id = get_port_capability_by_family(family).capability_id
+        p3_component_eligible = bool(item.get("p3_component_eligible", False))
         if family == "other" and capability_id != "unclassified_quarantine":
-            errors.append(f"{item.get('capability')}: family=other escaped quarantine")
+            errors.append(f"{capability}: family=other escaped quarantine")
         if family == "socket" and permission != "P0":
-            errors.append(f"{item.get('capability')}: socket must stay P0")
+            errors.append(f"{capability}: socket must stay P0")
         if str(item.get("transport", "")) == "http_raw" and permission != "P0":
-            errors.append(f"{item.get('capability')}: raw transport must stay P0")
+            errors.append(f"{capability}: raw transport must stay P0")
+        if capability in pending_capabilities and family != "other":
+            errors.append(f"{capability}: pending classification capability must stay family=other")
+        if capability in pending_capabilities and p3_component_eligible and capability_id != "unclassified_quarantine":
+            errors.append(f"{capability}: pending classification P3 component must stay quarantined")
     return errors
+
+
+def summarize_port_p3_components(report: JsonDict) -> JsonDict:
+    port_component_counts: JsonDict = {}
+    quarantined_components: List[str] = []
+    for item in iter_permission_items(report):
+        if not bool(item.get("p3_component_eligible", False)):
+            continue
+        family = str(item.get("family", ""))
+        capability_id = get_port_capability_by_family(family).capability_id
+        if capability_id == "unclassified_quarantine":
+            quarantined_components.append(str(item.get("capability", "")))
+            continue
+        port_component_counts[capability_id] = int(port_component_counts.get(capability_id, 0)) + 1
+    return {
+        "effective_p3_component_count": sum(int(value) for value in port_component_counts.values()),
+        "effective_p3_component_counts": dict(sorted(port_component_counts.items())),
+        "quarantined_p3_component_count": len(quarantined_components),
+        "quarantined_p3_components": sorted(quarantined_components),
+        "pending_classification_capabilities": list_pending_classification_capabilities(),
+    }
+
+
+def build_runtime_guard() -> JsonDict:
+    return {
+        "kaipanla_client_imported": "kaipanla_client" in sys.modules,
+        "kaipanla_client_not_loaded": "kaipanla_client" not in sys.modules,
+    }
 
 
 def validate_replay_against_data_port(replay: JsonDict) -> List[str]:
@@ -101,6 +137,16 @@ def validate_replay_against_data_port(replay: JsonDict) -> List[str]:
     unknown_capabilities = summary.get("unknown_capabilities", [])
     if unknown_capabilities != []:
         errors.append("replay unknown_capabilities must be empty")
+    runtime_guard = replay.get("runtime_guard", {})
+    if not isinstance(runtime_guard, dict):
+        errors.append("replay runtime_guard must be an object")
+    else:
+        if not bool(runtime_guard.get("kaipanla_client_not_loaded_during_replay", False)):
+            errors.append("replay must prove kaipanla_client was not loaded")
+        if not bool(runtime_guard.get("network_connect_not_attempted", False)):
+            errors.append("replay must prove network connect was not attempted")
+        if not bool(runtime_guard.get("read_only_guard_passed", False)):
+            errors.append("replay read-only guard must pass")
     return errors
 
 
@@ -108,8 +154,11 @@ def build_data_port_status(report_date: str) -> JsonDict:
     report = load_permission_report(report_date)
     replay = load_envelope_replay(report_date)
     grouped = group_permission_items_by_port_capability(report)
+    p3_component_summary = summarize_port_p3_components(report)
     report_errors = validate_report_against_data_port(report)
     replay_errors = validate_replay_against_data_port(replay)
+    runtime_guard = build_runtime_guard()
+    guard_passed = bool(runtime_guard["kaipanla_client_not_loaded"])
     return {
         "schema_version": 1,
         "report_date": report_date,
@@ -122,7 +171,9 @@ def build_data_port_status(report_date: str) -> JsonDict:
         "port_capability_counts": {
             capability_id: len(items) for capability_id, items in sorted(grouped.items())
         },
+        "port_p3_component_summary": p3_component_summary,
         "errors": report_errors + replay_errors,
-        "production_behavior_changed": False,
-        "real_kpl_called": False,
+        "production_behavior_changed": not guard_passed,
+        "real_kpl_called": not guard_passed,
+        "runtime_guard": runtime_guard,
     }
