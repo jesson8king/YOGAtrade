@@ -32,6 +32,7 @@ MONITOR_JSONL_PATH = LOG_PATH / "kpl_full_monitor.jsonl"
 HARD_CONTAMINATION_REASONS = (
     "whole_row_ok_ratio_below_0_5",
 )
+SOCKET_CONTAMINATION_PREFIX = "socket_failure_hint:"
 
 WINDOWS: Tuple[Tuple[str, time, time], ...] = (
     ("auction_open", time(9, 15, 0), time(9, 25, 0)),
@@ -217,6 +218,10 @@ def should_exclude_entry(reasons: List[str]) -> bool:
     return False
 
 
+def http_only_contamination_reasons(reasons: List[str]) -> List[str]:
+    return [reason for reason in reasons if not reason.startswith(SOCKET_CONTAMINATION_PREFIX)]
+
+
 def increment_count(counts: JsonDict, key: str) -> None:
     counts[key] = int(counts.get(key, 0)) + 1
 
@@ -262,6 +267,8 @@ def build_cycle(entry: JsonDict, store: KplPermissionEnvelopeStore, reasons: Lis
         "cycle": entry.get("cycle"),
         "entry_contaminated": bool(reasons),
         "contamination_reasons": reasons,
+        "http_only_entry_contaminated": bool(http_only_contamination_reasons(reasons)),
+        "http_only_contamination_reasons": http_only_contamination_reasons(reasons),
         "window": window_match_for_ts(str(entry.get("ts", ""))),
         "ok_stats": entry_ok_stats(entry),
         "permission_counts": permission_counts,
@@ -277,6 +284,8 @@ def build_excluded_entry(entry: JsonDict, reasons: List[str]) -> JsonDict:
         "cycle": entry.get("cycle"),
         "entry_contaminated": True,
         "contamination_reasons": reasons,
+        "http_only_entry_contaminated": bool(http_only_contamination_reasons(reasons)),
+        "http_only_contamination_reasons": http_only_contamination_reasons(reasons),
         "window": window_match_for_ts(str(entry.get("ts", ""))),
         "ok_stats": entry_ok_stats(entry),
     }
@@ -285,9 +294,13 @@ def build_excluded_entry(entry: JsonDict, reasons: List[str]) -> JsonDict:
 def summarize_cycles(cycles: List[JsonDict], excluded_entries: List[JsonDict], raw_intraday_count: int) -> JsonDict:
     permission_counts: JsonDict = {"P0": 0, "P1": 0, "P2": 0, "P3": 0, "UNKNOWN": 0}
     window_match_counts: JsonDict = {}
+    http_only_evidence_window_match_counts: JsonDict = {}
     total_samples = 0
     p3_component_samples = 0
     quarantined_components: set[str] = set()
+    in_window_count = 0
+    in_window_http_only_evidence_count = 0
+    in_window_http_only_evidence_timestamps: List[str] = []
     for cycle in cycles:
         cycle_counts = cycle.get("permission_counts", {})
         if isinstance(cycle_counts, dict):
@@ -298,6 +311,13 @@ def summarize_cycles(cycles: List[JsonDict], excluded_entries: List[JsonDict], r
         if isinstance(window, dict):
             window_match = str(window.get("window_match", "unknown"))
             increment_count(window_match_counts, window_match)
+            if window_match == "in_window":
+                in_window_count += 1
+                if not bool(cycle.get("http_only_entry_contaminated", True)):
+                    in_window_http_only_evidence_count += 1
+                    in_window_http_only_evidence_timestamps.append(str(cycle.get("ts", "")))
+            if not bool(cycle.get("http_only_entry_contaminated", True)):
+                increment_count(http_only_evidence_window_match_counts, window_match)
         component_counts = cycle.get("port_p3_component_counts", {})
         if isinstance(component_counts, dict):
             p3_component_samples += sum(int(value) for value in component_counts.values())
@@ -317,6 +337,12 @@ def summarize_cycles(cycles: List[JsonDict], excluded_entries: List[JsonDict], r
         "quarantined_p3_component_count": len(quarantined_components),
         "quarantined_p3_components": sorted(quarantined_components),
         "window_match_counts": dict(sorted(window_match_counts.items())),
+        "http_only_evidence_window_match_counts": dict(sorted(http_only_evidence_window_match_counts.items())),
+        "http_only_fields_are_evidence_only": True,
+        "http_only_fields_promotion_use_allowed": False,
+        "in_window_count": in_window_count,
+        "in_window_http_only_evidence_count": in_window_http_only_evidence_count,
+        "in_window_http_only_evidence_timestamps": in_window_http_only_evidence_timestamps,
         "pending_classification_capabilities": list_pending_classification_capabilities(),
     }
 
@@ -376,12 +402,17 @@ def build_baseline(report_date: str, report_path: Path, monitor_path: Path) -> J
             "Use this artifact as an entry-level intraday monitor baseline only; "
             "do not use permission_report_summary rate or sample-count fields as intraday P3 anchors."
         ),
+        "http_only_fields_promotion_use_allowed": False,
         "filters": {
             "date_filter": report_date,
             "contaminated_rules": [
                 "any sample hint contains exc:",
                 "whole-row ok ratio < 0.5",
                 "socket login notice or connection error marks entry_contaminated",
+            ],
+            "http_only_evidence_rules": [
+                "socket_failure_hint reasons are ignored only for http_only_entry_contaminated",
+                "http_only fields are evidence-only and must not be used as socket baseline",
             ],
         },
         "permission_report_summary": report.get("summary", {}),
