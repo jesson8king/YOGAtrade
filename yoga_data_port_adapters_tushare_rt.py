@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
 import os
 import sys
 import time
@@ -239,6 +240,7 @@ def build_report(ts_codes: list[str], freq: str) -> AdapterReport:
     generated_at = generated_at_dt.isoformat(timespec="seconds")
     report_date = generated_at_dt.strftime("%Y%m%d")
     output_path = TRACK_PATH / f"tushare_minute_price_volume_port_{report_date}.json"
+    audit_path = TRACK_PATH / f"tushare_minute_price_volume_port_{report_date}.jsonl"
     capability = get_port_capability_by_family(ATOMIC_FAMILY)
     pro = get_tushare_pro()
 
@@ -274,8 +276,34 @@ def build_report(ts_codes: list[str], freq: str) -> AdapterReport:
         "latest_bars": latest_bars,
         "daily_bars": daily_bars,
         "summary": build_summary(rt_min_summary, rt_min_daily_summary, latest_bars, daily_bars),
-        "outputs": {"report_json": str(output_path)},
+        "outputs": {
+            "report_json": str(output_path),
+            "audit_jsonl": str(audit_path),
+        },
     }
+
+
+def append_audit_row(report: AdapterReport) -> None:
+    audit_path = report["outputs"]["audit_jsonl"]
+    row = {
+        "generated_at": report["generated_at"],
+        "generated_at_epoch": report["generated_at_epoch"],
+        "capability_id": report["capability"]["capability_id"],
+        "source_family": report["source_family"],
+        "atomic_family": report["atomic_family"],
+        "ts_codes": report["ts_codes"],
+        "freq": report["freq"],
+        "evidence_only": report["evidence_only"],
+        "production_behavior_changed": report["production_behavior_changed"],
+        "promotion_use_allowed": report["promotion_use_allowed"],
+        "rt_min_summary": report["rt_min_summary"],
+        "rt_min_daily_summary": report["rt_min_daily_summary"],
+        "summary": report["summary"],
+        "report_json": report["outputs"]["report_json"],
+    }
+    Path(audit_path).parent.mkdir(parents=True, exist_ok=True)
+    with open(audit_path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
 
 
 def save_report(report: AdapterReport) -> str:
@@ -283,6 +311,7 @@ def save_report(report: AdapterReport) -> str:
     ok = safe_json_save(output_path, report, atomic=True)
     if not ok:
         raise RuntimeError(f"failed to save Tushare minute price/volume port report: {output_path}")
+    append_audit_row(report)
     return output_path
 
 

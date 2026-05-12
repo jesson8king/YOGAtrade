@@ -251,6 +251,9 @@ SCHEDULE = [
     # [V23.1精简] Copilot盯盘: 4次→2次 (10:30+14:00足够)
     ("10:30", "Copilot盯盘摘要",  "intel",  "copilot-summary"),    # V20.0
     ("14:00", "Copilot盯盘摘要",  "intel",  "copilot-summary"),    # V20.0
+    ("10:33", "Tushare分钟价量审计", "direct", "yoga_data_port_adapters_tushare_rt.py build --ts-code 600000.SH,000001.SZ --freq 1MIN"),
+    ("14:33", "Tushare分钟价量审计", "direct", "yoga_data_port_adapters_tushare_rt.py build --ts-code 600000.SH,000001.SZ --freq 1MIN"),
+    ("15:02", "Tushare分钟价量审计", "direct", "yoga_data_port_adapters_tushare_rt.py build --ts-code 600000.SH,000001.SZ --freq 1MIN"),
     ("17:15", "预测验证(V20)",   "intel",  "prediction-verify"),  # V20.0 Phase3
     # [V23.1删除] Copilot收盘复盘 — 与晚间战报重复
     ("23:00", "训练数据编译(V20)",  "intel",  "training-compile"),   # V20: 等投喂文件就位后编译
