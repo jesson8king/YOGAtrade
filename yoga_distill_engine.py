@@ -405,11 +405,23 @@ def run_verify(date_str=None):
 
     if os.path.exists(verify_file):
         _log(f"验证文件已存在: {d}")
-        return True
+        write_task_status('skipped', f'distill verify skipped because verified file already exists: {d}', date=d)
+        return {
+            'ok': True,
+            'task_status': 'skipped',
+            'reason': 'verified file already exists',
+            'date': d,
+        }
 
     if not os.path.exists(corr_file):
         _log(f"无纠偏文件: {d}")
-        return False
+        write_task_status('skipped', f'distill verify skipped because correction file is missing: {d}', date=d)
+        return {
+            'ok': True,
+            'task_status': 'skipped',
+            'reason': 'correction file missing',
+            'date': d,
+        }
 
     corr = _load_json(corr_file)
     correction = corr.get('correction', {})
@@ -417,7 +429,13 @@ def run_verify(date_str=None):
 
     if not divergences:
         _log(f"无分歧数据: {d}")
-        return False
+        write_task_status('skipped', f'distill verify skipped because no divergences exist: {d}', date=d)
+        return {
+            'ok': True,
+            'task_status': 'skipped',
+            'reason': 'no divergences',
+            'date': d,
+        }
 
     # 加载 pick result (包含T+3真实收益)
     pick = _load_json(f'{TRACK_PATH}/pick_{d}.json')
