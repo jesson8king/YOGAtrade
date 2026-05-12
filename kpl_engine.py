@@ -582,6 +582,7 @@ class _SocketState:
     reconnect_count: int = 0
     started_at: Optional[float] = None
     err_count: int = 0
+    last_error: Optional[str] = None
 
 
 class KPLEmotionSocket:
@@ -699,6 +700,7 @@ class KPLEmotionSocket:
                 self._main_recv_loop()
             except Exception as e:
                 self._state.err_count += 1
+                self._state.last_error = str(e)
                 logger.warning(f"Socket 异常: {e},{backoff:.1f}s 后重连")
                 self._on_disconnect()
             if self._stop_evt.is_set():
@@ -762,12 +764,25 @@ class KPLEmotionSocket:
             if pkt is None:
                 continue
             pkt_type, body = pkt
+            notice = self._decode_socket_text(body)
+            if self._is_socket_error_notice(notice):
+                self._state.logged_in = False
+                self._state.last_error = f"login_rejected:{notice}"
+                raise RuntimeError(f"login rejected by socket server: {notice}")
             if pkt_type in (PKT_TYPE_LOGIN, 0x60):
                 self._state.logged_in = True
+                self._state.last_error = None
                 logger.info("✅ login response received")
                 return
             self._dispatch_packet(pkt_type, body)
         raise RuntimeError("login response timeout")
+
+    def _decode_socket_text(self, body: bytes) -> str:
+        return body.decode("utf-8", errors="ignore").replace("\x00", "").strip()
+
+    def _is_socket_error_notice(self, text: str) -> bool:
+        lowered = text.lower()
+        return "错误" in text or "error" in lowered
 
     def _subscribe_initial(self):
         if self._sock is None:
@@ -925,6 +940,7 @@ class KPLEmotionSocket:
             ),
             "has_emotion_snapshot": self._latest_emotion is not None,
             "has_block_snapshot": self._latest_block is not None,
+            "last_error": self._state.last_error,
         }
 
 

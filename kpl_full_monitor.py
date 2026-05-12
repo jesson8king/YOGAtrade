@@ -312,6 +312,11 @@ def decode_socket_text(body: bytes) -> str:
     return text.strip()
 
 
+def socket_notice_is_error(text: str) -> bool:
+    lowered = text.lower()
+    return "错误" in text or "error" in lowered
+
+
 def resolve_login_hex(source_dir: Path) -> Optional[str]:
     candidates = [
         source_dir / "题材库接口" / "题材库接口" / "log.txt",
@@ -343,10 +348,17 @@ def run_socket_probe(source_dir: Path, subscribe_hex: str, label: str) -> dict[s
                 login_len = struct.unpack(">H", login_head[1:3])[0]
                 login_body = recv_exact(ssl_sock, login_len, 8.0) if login_len else b""
                 login_text = decode_socket_text(login_body)
-                if "错误" in login_text or "error" in login_text.lower():
+                if socket_notice_is_error(login_text):
                     return {
                         "ok": False,
-                        "hint": f"login_notice:{login_text}",
+                        "hint": f"login_rejected:{login_text}",
+                        "first_type": hex(login_type),
+                        "ms": round((time.perf_counter() - started) * 1000),
+                    }
+                if login_type not in (0x30, 0x60):
+                    return {
+                        "ok": False,
+                        "hint": f"unexpected_login_type:{hex(login_type)}",
                         "first_type": hex(login_type),
                         "ms": round((time.perf_counter() - started) * 1000),
                     }
@@ -357,7 +369,7 @@ def run_socket_probe(source_dir: Path, subscribe_hex: str, label: str) -> dict[s
                 body_len = struct.unpack(">H", head[1:3])[0]
                 body = recv_exact(ssl_sock, body_len, 6.0) if body_len else b""
                 text = decode_socket_text(body)
-                if packet_type == 0x20 or "错误" in text:
+                if packet_type == 0x20 or socket_notice_is_error(text):
                     return {
                         "ok": False,
                         "hint": f"notice:{text or body[:24].hex()}",
