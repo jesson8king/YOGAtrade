@@ -1176,10 +1176,10 @@ class KaipanlaClient:
         比 get_limit_up_pool 数据更丰富
         """
         return self._request(
-            HOST_REALTIME,
+            HOST_L2,
             {"a": "DailyLimitPerformance", "st": "2000", "c": "HomeDingPan",
              "PidType": "1", "Type": "4", "Order": "0", "Index": "0",
-             "PhoneOSNew": "1"},
+             "PhoneOSNew": "1", "apiv": "w39"},
             cache_key="limitup_perf",
             cache_ttl=30
         )
