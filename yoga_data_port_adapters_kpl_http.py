@@ -25,7 +25,7 @@ BASE_PATH = Path(os.environ.get("YOGA_BASE_PATH", "/Users/guard-pig/Documents/YO
 sys.path.insert(0, str(BASE_PATH))
 
 from jaeger_core import log, safe_json_save
-from kaipanla_client import KaipanlaClient
+from kaipanla_client import HOST_L2, KaipanlaClient
 from yoga_data_port_registry import get_port_capability_by_family
 
 
@@ -61,6 +61,9 @@ class EndpointSummary(TypedDict):
 class SmokeAcceptance(TypedDict):
     events_path: str
     total_event_count: int
+    success_count: int
+    failure_count: int
+    success_ratio_today: float
     latest_two_smokes_successful: bool
     latest_two_success_times: list[str]
     required_success_count: int
@@ -163,6 +166,57 @@ def pick_stock_id(rows: list[Any], source: str) -> tuple[str, str]:
     return "", ""
 
 
+def request_morning_bidding_list(client: KaipanlaClient) -> Any:
+    return client._request(  # noqa: SLF001 - adapter bypasses wrapper cache for independent evidence
+        HOST_L2,
+        {
+            "Order": "1",
+            "a": "MorningBiddingList",
+            "st": "60",
+            "c": "HomeDingPan",
+            "Index": "0",
+            "PidType": "0",
+            "apiv": "w41",
+            "Type": "4",
+        },
+        cache_key=None,
+        cache_ttl=0,
+    )
+
+
+def request_limitup_performance(client: KaipanlaClient) -> Any:
+    return client._request(  # noqa: SLF001 - adapter bypasses wrapper cache for independent evidence
+        HOST_L2,
+        {
+            "a": "DailyLimitPerformance",
+            "st": "2000",
+            "c": "HomeDingPan",
+            "PidType": "1",
+            "Type": "4",
+            "Order": "0",
+            "Index": "0",
+            "PhoneOSNew": "1",
+            "apiv": "w39",
+        },
+        cache_key=None,
+        cache_ttl=0,
+    )
+
+
+def request_stock_bid(client: KaipanlaClient, stock_id: str) -> Any:
+    return client._request(  # noqa: SLF001 - adapter bypasses wrapper cache for independent evidence
+        HOST_L2,
+        {
+            "a": "GetStockBid",
+            "c": "StockL2Data",
+            "apiv": "w41",
+            "StockID": stock_id,
+        },
+        cache_key=None,
+        cache_ttl=0,
+    )
+
+
 def classify_freshness(generated_at: dt.datetime, has_effective_rows: bool) -> str:
     if not has_effective_rows:
         return "empty"
@@ -217,14 +271,21 @@ def endpoint_summary(
     }
 
 
-def is_endpoint_ready(endpoint: EndpointSummary) -> bool:
+def is_endpoint_payload_ready(endpoint: EndpointSummary) -> bool:
     return (
         bool(endpoint["ok"])
         and not bool(endpoint["degraded"])
         and int(endpoint["effective_rows"]) > 0
         and not bool(endpoint["watermark_only"])
-        and str(endpoint["freshness_class"]) in {"live", "same_day_closed"}
     )
+
+
+def is_endpoint_live_ready(endpoint: EndpointSummary) -> bool:
+    return is_endpoint_payload_ready(endpoint) and str(endpoint["freshness_class"]) == "live"
+
+
+def is_endpoint_same_day_closed_ready(endpoint: EndpointSummary) -> bool:
+    return is_endpoint_payload_ready(endpoint) and str(endpoint["freshness_class"]) == "same_day_closed"
 
 
 def today_compact(generated_at: dt.datetime) -> str:
@@ -257,6 +318,8 @@ def load_smoke_acceptance(report_date: str) -> SmokeAcceptance:
                 raise TypeError(f"expected JSON object in {events_path}")
             events.append(payload)
     statuses = [is_successful_smoke_event(event) for event in events]
+    success_count = sum(1 for status in statuses if status)
+    failure_count = len(statuses) - success_count
     latest_two_smokes_successful = len(statuses) >= 2 and statuses[-2:] == [True, True]
     latest_two_success_times = [
         str(event.get("generated_at", ""))
@@ -266,6 +329,9 @@ def load_smoke_acceptance(report_date: str) -> SmokeAcceptance:
     return {
         "events_path": str(events_path),
         "total_event_count": len(events),
+        "success_count": success_count,
+        "failure_count": failure_count,
+        "success_ratio_today": round(success_count / len(statuses), 4) if statuses else 0.0,
         "latest_two_smokes_successful": latest_two_smokes_successful,
         "latest_two_success_times": latest_two_success_times,
         "required_success_count": 2,
@@ -273,13 +339,35 @@ def load_smoke_acceptance(report_date: str) -> SmokeAcceptance:
 
 
 def build_summary(endpoints: list[EndpointSummary], smoke_acceptance: SmokeAcceptance) -> dict[str, Any]:
-    endpoint_ready = all(is_endpoint_ready(endpoint) for endpoint in endpoints)
+    endpoint_payload_ready = all(is_endpoint_payload_ready(endpoint) for endpoint in endpoints)
+    endpoint_live_ready = all(is_endpoint_live_ready(endpoint) for endpoint in endpoints)
+    endpoint_same_day_closed_ready = all(is_endpoint_same_day_closed_ready(endpoint) for endpoint in endpoints)
+    latest_two_smokes_successful = bool(smoke_acceptance["latest_two_smokes_successful"])
+    read_only_port_ready_live = endpoint_live_ready and latest_two_smokes_successful
+    read_only_port_ready_same_day_closed = endpoint_same_day_closed_ready and latest_two_smokes_successful
+    freshness_scope = "not_ready"
+    if read_only_port_ready_live:
+        freshness_scope = "live"
+    elif read_only_port_ready_same_day_closed:
+        freshness_scope = "same_day_closed"
     return {
-        "read_only_port_ready": endpoint_ready and bool(smoke_acceptance["latest_two_smokes_successful"]),
-        "endpoint_ready": endpoint_ready,
+        "read_only_port_ready": read_only_port_ready_live,
+        "read_only_port_ready_live": read_only_port_ready_live,
+        "read_only_port_ready_same_day_closed": read_only_port_ready_same_day_closed,
+        "endpoint_ready": endpoint_live_ready,
+        "endpoint_payload_ready": endpoint_payload_ready,
+        "endpoint_live_ready": endpoint_live_ready,
+        "endpoint_same_day_closed_ready": endpoint_same_day_closed_ready,
         "endpoint_count": len(endpoints),
-        "ready_endpoint_count": sum(1 for endpoint in endpoints if is_endpoint_ready(endpoint)),
-        "latest_two_http_smokes_successful": smoke_acceptance["latest_two_smokes_successful"],
+        "ready_endpoint_count": sum(1 for endpoint in endpoints if is_endpoint_live_ready(endpoint)),
+        "payload_ready_endpoint_count": sum(1 for endpoint in endpoints if is_endpoint_payload_ready(endpoint)),
+        "live_ready_endpoint_count": sum(1 for endpoint in endpoints if is_endpoint_live_ready(endpoint)),
+        "same_day_closed_ready_endpoint_count": sum(
+            1 for endpoint in endpoints if is_endpoint_same_day_closed_ready(endpoint)
+        ),
+        "freshness_scope": freshness_scope,
+        "latest_two_http_smokes_successful": latest_two_smokes_successful,
+        "success_ratio_today": smoke_acceptance["success_ratio_today"],
         "production_behavior_changed": False,
         "promotion_use_allowed": False,
         "socket_route_status": "paused",
@@ -301,7 +389,7 @@ def build_report(raw_stock_id: str) -> AdapterReport:
     client._cfg["timeout"] = min(int(client._cfg.get("timeout", 22)), 8)  # noqa: SLF001 - keep adapter bounded
     client._cfg["max_retries"] = min(int(client._cfg.get("max_retries", 4)), 1)  # noqa: SLF001 - avoid long stalls
 
-    morning_data = client.get_morning_bidding_list()
+    morning_data = request_morning_bidding_list(client)
     morning_container, morning_rows = extract_rows(morning_data)
     selected_stock_id = requested_normalized_stock_id or ""
     selected_stock_source = "argument" if selected_stock_id else ""
@@ -311,7 +399,7 @@ def build_report(raw_stock_id: str) -> AdapterReport:
             f"morning_bidding_list:{morning_container}",
         )
 
-    limitup_data = client.get_limitup_performance()
+    limitup_data = request_limitup_performance(client)
     if not selected_stock_id:
         limitup_container, limitup_rows = extract_rows(limitup_data)
         selected_stock_id, selected_stock_source = pick_stock_id(
@@ -320,7 +408,7 @@ def build_report(raw_stock_id: str) -> AdapterReport:
         )
 
     if selected_stock_id:
-        stock_bid_data: Any = client.get_auction_bid(selected_stock_id)
+        stock_bid_data: Any = request_stock_bid(client, selected_stock_id)
     else:
         stock_bid_data = {
             "bid": [],
@@ -350,6 +438,9 @@ def build_report(raw_stock_id: str) -> AdapterReport:
             "socket_not_acceptance_blocker": True,
             "socket_not_used_as_source": True,
             "http_parameters_not_changed": True,
+            "adapter_cache_bypassed": True,
+            "read_only_port_ready_requires_live_freshness": True,
+            "same_day_closed_has_separate_ready_flag": True,
         },
         "decision_record": str(BASE_PATH / "docs" / "kpl_socket_pause_decision_20260513.md"),
         "requested_stock_id": requested_stock_id,
@@ -405,12 +496,13 @@ def main(argv: Sequence[str]) -> int:
         "KPL HTTP data port evidence saved "
         f"output={output_path} "
         f"read_only_port_ready={summary['read_only_port_ready']} "
+        f"read_only_port_ready_same_day_closed={summary['read_only_port_ready_same_day_closed']} "
         f"ready_endpoint_count={summary['ready_endpoint_count']} "
         f"socket_route_status={summary['socket_route_status']}",
         module=MODULE,
     )
     print(output_path)
-    if not bool(summary["read_only_port_ready"]):
+    if not bool(summary["read_only_port_ready"]) and not bool(summary["read_only_port_ready_same_day_closed"]):
         return 2
     return 0
 
