@@ -36,6 +36,8 @@ print(json.dumps({
     "checkpoint": data.get("checkpoint"),
     "data_port": data.get("data_port", {}),
     "s7_catalyst": data.get("s7_catalyst", {}),
+    "sbvb_shadow": data.get("sbvb_shadow", {}),
+    "distill_verify": data.get("distill_verify", {}),
     "next_actions": data.get("next_actions", []),
 }, ensure_ascii=False, indent=2, sort_keys=True))
 PY

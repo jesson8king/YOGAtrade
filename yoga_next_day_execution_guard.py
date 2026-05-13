@@ -67,11 +67,13 @@ def scheduler_rows(date_key: str) -> list[dict[str, Any]]:
         "catalyst-shadow",
         "catalyst-t1t2-replay",
         "catalyst-walk-forward",
+        "sbvb-shadow",
+        "distill-verify",
     )
     query = """
         select date, task_name, engine, method, schedule_time, status, started_at, finished_at, exit_code, error
         from task_runs
-        where date = ? and method in (?, ?, ?, ?)
+        where date = ? and method in (?, ?, ?, ?, ?, ?)
         order by schedule_time, method
     """
     with sqlite3.connect(str(DB_PATH)) as conn:
@@ -137,7 +139,41 @@ def build_catalyst_shadow_section(date_key: str) -> dict[str, Any]:
     }
 
 
-def decide_next_actions(data_port: dict[str, Any], s7: dict[str, Any], shadow: dict[str, Any]) -> list[str]:
+def find_method_row(rows: list[dict[str, Any]], method: str) -> dict[str, Any]:
+    matches = [row for row in rows if str(row.get("method", "")) == method]
+    return matches[-1] if matches else {}
+
+
+def build_sbvb_section(date_key: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    log_path = TRACK_PATH / f"sbvb_log_{date_key}.json"
+    sector_path = TRACK_PATH / f"sector_rotation_{date_key}.json"
+    sbvb = load_json_object(log_path) if log_path.exists() else {}
+    counters = sbvb.get("counters", {}) if isinstance(sbvb.get("counters", {}), dict) else {}
+    return {
+        "scheduler_row": find_method_row(rows, "sbvb-shadow"),
+        "log_path": str(log_path),
+        "log_exists": log_path.exists(),
+        "sector_rotation_path": str(sector_path),
+        "sector_rotation_exists": sector_path.exists(),
+        "generated_at": sbvb.get("generated_at"),
+        "candidate_count": counters.get("candidate_count"),
+        "near_miss_count": counters.get("near_miss_count"),
+    }
+
+
+def build_distill_section(date_key: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "scheduler_row": find_method_row(rows, "distill-verify"),
+    }
+
+
+def decide_next_actions(
+    data_port: dict[str, Any],
+    s7: dict[str, Any],
+    shadow: dict[str, Any],
+    sbvb: dict[str, Any],
+    distill: dict[str, Any],
+) -> list[str]:
     actions: list[str] = []
     if not data_port["report_exists"]:
         actions.append("verify_data_port_observer_launchd_or_run_status_script")
@@ -149,14 +185,24 @@ def decide_next_actions(data_port: dict[str, Any], s7: dict[str, Any], shadow: d
         actions.append("diagnose_strategy_s7_catalyst_data_source_or_filters")
     if not shadow["shadow_exists"]:
         actions.append("verify_catalyst_shadow_scheduler")
+    sbvb_row = sbvb.get("scheduler_row", {})
+    if sbvb_row and str(sbvb_row.get("status", "")) == "BLOCKED":
+        actions.append("verify_sbvb_sector_rotation_dependency")
+    if sbvb["sector_rotation_exists"] and not sbvb["log_exists"]:
+        actions.append("verify_sbvb_shadow_after_sector_rotation")
+    distill_row = distill.get("scheduler_row", {})
+    if distill_row and str(distill_row.get("status", "")) == "FAILED":
+        actions.append("investigate_distill_verify_failure")
     return actions
 
 
 def build_report(date_key: str, checkpoint: str) -> dict[str, Any]:
+    rows = scheduler_rows(date_key)
     data_port = build_data_port_section(date_key)
     s7 = build_s7_section(date_key)
     shadow = build_catalyst_shadow_section(date_key)
-    rows = scheduler_rows(date_key)
+    sbvb = build_sbvb_section(date_key, rows)
+    distill = build_distill_section(date_key, rows)
     return {
         "schema_version": SCHEMA_VERSION,
         "generated_at": datetime.now().isoformat(timespec="seconds"),
@@ -169,8 +215,10 @@ def build_report(date_key: str, checkpoint: str) -> dict[str, Any]:
         "data_port": data_port,
         "s7_catalyst": s7,
         "catalyst_shadow": shadow,
+        "sbvb_shadow": sbvb,
+        "distill_verify": distill,
         "scheduler_rows": rows,
-        "next_actions": decide_next_actions(data_port, s7, shadow),
+        "next_actions": decide_next_actions(data_port, s7, shadow, sbvb, distill),
     }
 
 
@@ -211,6 +259,15 @@ def main(argv: list[str]) -> int:
                 "catalyst_shadow": {
                     "shadow_exists": report["catalyst_shadow"]["shadow_exists"],
                     "walk_forward_decision": report["catalyst_shadow"]["walk_forward_decision"],
+                },
+                "sbvb_shadow": {
+                    "log_exists": report["sbvb_shadow"]["log_exists"],
+                    "sector_rotation_exists": report["sbvb_shadow"]["sector_rotation_exists"],
+                    "scheduler_status": report["sbvb_shadow"]["scheduler_row"].get("status"),
+                },
+                "distill_verify": {
+                    "scheduler_status": report["distill_verify"]["scheduler_row"].get("status"),
+                    "scheduler_error": report["distill_verify"]["scheduler_row"].get("error"),
                 },
                 "next_actions": report["next_actions"],
                 "output_path": str(output_path),
