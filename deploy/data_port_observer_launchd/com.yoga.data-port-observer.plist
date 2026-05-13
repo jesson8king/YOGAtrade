@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.yoga.data-port-observer</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base/deploy/data_port_observer_launchd/run_data_port_observer.sh</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>YOGA_BASE_PATH</key>
+        <string>/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base</string>
+        <key>MPLCONFIGDIR</key>
+        <string>/private/tmp/yoga_mpl</string>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+        <key>PYTHONUNBUFFERED</key>
+        <string>1</string>
+    </dict>
+
+    <key>StartCalendarInterval</key>
+    <array>
+        <dict>
+            <key>Hour</key>
+            <integer>9</integer>
+            <key>Minute</key>
+            <integer>35</integer>
+        </dict>
+        <dict>
+            <key>Hour</key>
+            <integer>10</integer>
+            <key>Minute</key>
+            <integer>30</integer>
+        </dict>
+        <dict>
+            <key>Hour</key>
+            <integer>13</integer>
+            <key>Minute</key>
+            <integer>30</integer>
+        </dict>
+        <dict>
+            <key>Hour</key>
+            <integer>14</integer>
+            <key>Minute</key>
+            <integer>50</integer>
+        </dict>
+    </array>
+
+    <key>StandardOutPath</key>
+    <string>/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base/logs/data_port_observer_launchd.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base/logs/data_port_observer_launchd.err.log</string>
+</dict>
+</plist>
