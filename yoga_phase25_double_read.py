@@ -191,7 +191,7 @@ def summarize_port_from_intraday(intraday: JsonDict, port_id: str) -> JsonDict:
         if isinstance(cycle, dict)
     ]
     window_counts: JsonDict = {}
-    http_only_window_counts: JsonDict = {}
+    http_only_evidence_window_counts: JsonDict = {}
     contaminated_count = 0
     http_only_contaminated_count = 0
     total_atomic_samples = 0
@@ -204,7 +204,7 @@ def summarize_port_from_intraday(intraday: JsonDict, port_id: str) -> JsonDict:
         if bool(cycle.get("http_only_entry_contaminated", True)):
             http_only_contaminated_count += 1
         else:
-            increment_count(http_only_window_counts, str(cycle.get("window_match", "unknown")))
+            increment_count(http_only_evidence_window_counts, str(cycle.get("window_match", "unknown")))
         total_atomic_samples += int(cycle.get("atomic_sample_count", 0))
         total_p3_components += int(cycle.get("p3_component_count", 0))
         cycle_permissions = cycle.get("permission_counts", {})
@@ -219,7 +219,8 @@ def summarize_port_from_intraday(intraday: JsonDict, port_id: str) -> JsonDict:
         "contaminated_cycle_count": contaminated_count,
         "http_only_contaminated_cycle_count": http_only_contaminated_count,
         "window_match_counts": dict(sorted(window_counts.items())),
-        "http_only_non_contaminated_window_match_counts": dict(sorted(http_only_window_counts.items())),
+        "http_only_evidence_window_match_counts": dict(sorted(http_only_evidence_window_counts.items())),
+        "http_only_evidence_is_promotion_evidence": False,
         "atomic_sample_count": total_atomic_samples,
         "permission_counts": permission_counts,
         "p3_component_sample_count": total_p3_components,
@@ -252,6 +253,7 @@ def summarize_pipeline(intraday: JsonDict) -> JsonDict:
         "p3_component_sample_count_caveat": (
             "derived from cross_day_report envelopes; not an intraday P3 anchor"
         ),
+        "http_only_evidence_is_promotion_evidence": False,
         "http_only_evidence_caveat": (
             "http_only fields ignore socket_failure_hint only; they are evidence-only and not promotion evidence"
         ),
@@ -370,8 +372,8 @@ def build_report(report_date: str) -> JsonDict:
             "http_only_contaminated_cycle_count": (
                 "accepted intraday cycles after ignoring socket_failure_hint reasons only"
             ),
-            "http_only_non_contaminated_window_match_counts": (
-                "accepted intraday cycles grouped by window_match after ignoring socket_failure_hint reasons only"
+            "http_only_evidence_window_match_counts": (
+                "accepted intraday cycles grouped by window_match for HTTP-only evidence after ignoring socket_failure_hint reasons only"
             ),
             "window_match_counts": "accepted intraday cycles grouped by window_match",
             "permission_counts": "allowed-port atomic envelopes grouped by permission",
@@ -388,7 +390,7 @@ def build_report(report_date: str) -> JsonDict:
             "intraday_envelope_rate_authoritative": False,
             "do_not_use_cross_day_rate_as_intraday_p3_anchor": True,
             "do_not_treat_socket_soft_contaminated_entries_as_socket_baseline": True,
-            "do_not_treat_http_only_non_contaminated_entries_as_promotion_evidence": True,
+            "do_not_treat_http_only_evidence_entries_as_promotion_evidence": True,
             "do_not_write_back_permission_or_production_state": True,
         },
     }

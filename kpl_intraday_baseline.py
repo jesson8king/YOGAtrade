@@ -294,13 +294,13 @@ def build_excluded_entry(entry: JsonDict, reasons: List[str]) -> JsonDict:
 def summarize_cycles(cycles: List[JsonDict], excluded_entries: List[JsonDict], raw_intraday_count: int) -> JsonDict:
     permission_counts: JsonDict = {"P0": 0, "P1": 0, "P2": 0, "P3": 0, "UNKNOWN": 0}
     window_match_counts: JsonDict = {}
-    http_only_window_match_counts: JsonDict = {}
+    http_only_evidence_window_match_counts: JsonDict = {}
     total_samples = 0
     p3_component_samples = 0
     quarantined_components: set[str] = set()
     in_window_count = 0
-    in_window_http_only_non_contaminated_count = 0
-    in_window_http_only_non_contaminated_timestamps: List[str] = []
+    in_window_http_only_evidence_count = 0
+    in_window_http_only_evidence_timestamps: List[str] = []
     for cycle in cycles:
         cycle_counts = cycle.get("permission_counts", {})
         if isinstance(cycle_counts, dict):
@@ -314,10 +314,10 @@ def summarize_cycles(cycles: List[JsonDict], excluded_entries: List[JsonDict], r
             if window_match == "in_window":
                 in_window_count += 1
                 if not bool(cycle.get("http_only_entry_contaminated", True)):
-                    in_window_http_only_non_contaminated_count += 1
-                    in_window_http_only_non_contaminated_timestamps.append(str(cycle.get("ts", "")))
+                    in_window_http_only_evidence_count += 1
+                    in_window_http_only_evidence_timestamps.append(str(cycle.get("ts", "")))
             if not bool(cycle.get("http_only_entry_contaminated", True)):
-                increment_count(http_only_window_match_counts, window_match)
+                increment_count(http_only_evidence_window_match_counts, window_match)
         component_counts = cycle.get("port_p3_component_counts", {})
         if isinstance(component_counts, dict):
             p3_component_samples += sum(int(value) for value in component_counts.values())
@@ -337,10 +337,12 @@ def summarize_cycles(cycles: List[JsonDict], excluded_entries: List[JsonDict], r
         "quarantined_p3_component_count": len(quarantined_components),
         "quarantined_p3_components": sorted(quarantined_components),
         "window_match_counts": dict(sorted(window_match_counts.items())),
-        "http_only_non_contaminated_window_match_counts": dict(sorted(http_only_window_match_counts.items())),
+        "http_only_evidence_window_match_counts": dict(sorted(http_only_evidence_window_match_counts.items())),
+        "http_only_fields_are_evidence_only": True,
+        "http_only_fields_promotion_use_allowed": False,
         "in_window_count": in_window_count,
-        "in_window_http_only_non_contaminated_count": in_window_http_only_non_contaminated_count,
-        "in_window_http_only_non_contaminated_timestamps": in_window_http_only_non_contaminated_timestamps,
+        "in_window_http_only_evidence_count": in_window_http_only_evidence_count,
+        "in_window_http_only_evidence_timestamps": in_window_http_only_evidence_timestamps,
         "pending_classification_capabilities": list_pending_classification_capabilities(),
     }
 
@@ -400,6 +402,7 @@ def build_baseline(report_date: str, report_path: Path, monitor_path: Path) -> J
             "Use this artifact as an entry-level intraday monitor baseline only; "
             "do not use permission_report_summary rate or sample-count fields as intraday P3 anchors."
         ),
+        "http_only_fields_promotion_use_allowed": False,
         "filters": {
             "date_filter": report_date,
             "contaminated_rules": [
