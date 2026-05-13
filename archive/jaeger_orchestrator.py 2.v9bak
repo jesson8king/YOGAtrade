@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+============================================================
+💰 Jaeger Orchestrator V2 — 智能仓位编排器（加固版）
+============================================================
+加固改动：
+  1. 路径/配置走 jaeger_core，消除硬编码
+  2. 文件读取全部用 safe_json_load（损坏不崩）
+  3. plan 输出用 safe_json_save（原子写入）
+  4. load_context 中持仓文件兼容 list/dict 两种格式
+  5. basic_cache 读取失败时 industry_map 回退为空 dict
+  6. Kelly 公式增加边界保护（仓位 clip 到合理范围）
+============================================================
+"""
+
+import os
+import json
+import time
+import datetime
+import numpy as np
+
+try:
+    from jaeger_core import (
+        BASE_PATH, TRACK_PATH, log, log_error,
+        safe_json_save, safe_json_load, get_today_str, push_wechat
+    )
+    CORE_OK = True
+except ImportError:
+    CORE_OK = False
+    BASE_PATH  = os.environ.get('YOGA_BASE_PATH',
+                  '/root/jaeger_base' if os.path.isdir('/root/jaeger_base')
+                  else '/Users/guard-pig/.gemini/antigravity/YOGA_V7.0')
+    TRACK_PATH = os.path.join(BASE_PATH, 'track')
+    def log(msg, **kw): print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
+    def log_error(msg, exc=None, **kw): log(f"❌ {msg}" + (f": {exc}" if exc else ''))
+    def safe_json_save(f, d, **kw):
+        os.makedirs(os.path.dirname(f) or '.', exist_ok=True)
+        with open(f, 'w', encoding='utf-8') as fh: json.dump(d, fh, ensure_ascii=False, indent=2)
+        return True
+    def safe_json_load(f, d=None):
+        try:
+            with open(f, encoding='utf-8') as fh: return json.load(fh)
+        except Exception: return d
+    def get_today_str(): return datetime.datetime.now().strftime('%Y%m%d')
+    def push_wechat(t, c, **kw): pass
+
+try:
+    import pandas as pd
+    HAS_PANDAS = True
+except ImportError:
+    HAS_PANDAS = False
+
+MODULE = 'Orchestrator'
+
+ORCHESTRATOR_FILE = os.path.join(TRACK_PATH, 'position_plan.json')
+REGIME_FILE       = os.path.join(BASE_PATH,  'regime_today.json')
+CONFLUENCE_FILE   = os.path.join(TRACK_PATH, 'confluence_today.json')
+POSITIONS_FILE    = os.path.join(TRACK_PATH, 'positions.json')
+CACHE_FILE        = os.path.join(BASE_PATH,  'basic_cache.csv')
+
+TOTAL_CAPITAL        = 100000
+DEFAULT_WIN_RATE     = 0.45
+DEFAULT_WIN_LOSS_RATIO = 1.5
+MAX_TOTAL_POSITION   = 0.80
+MAX_SINGLE_POSITION  = 0.30
+MIN_SINGLE_POSITION  = 0.05
+MAX_SAME_INDUSTRY    = 0.40
+DEFAULT_STOP_LOSS    = 0.05
+DEFAULT_TAKE_PROFIT  = 0.08
+
+
+class PositionOrchestrator:
+
+    def __init__(self, total_capital: int = TOTAL_CAPITAL):
+        tz_bj = datetime.timezone(datetime.timedelta(hours=8))
+        self.now_bj = datetime.datetime.now(tz_bj)
+        self.today_str = self.now_bj.strftime('%Y%m%d')
+        self.total_capital = total_capital
+        self.regime = {}
+        self.confluence = {}
+        self.current_positions = []
+        self.current_position_pct = 0.0
+        self.industry_map = {}
+
+    def load_context(self):
+        """加载上下文，文件损坏不崩溃"""
+        self.regime     = safe_json_load(REGIME_FILE, {}) or {}
+        self.confluence = safe_json_load(CONFLUENCE_FILE, {}) or {}
+
+        pos_data = safe_json_load(POSITIONS_FILE, {}) or {}
+        if isinstance(pos_data, list):
+            self.current_positions = pos_data
+        elif isinstance(pos_data, dict):
+            self.current_positions = pos_data.get('positions', list(pos_data.values()))
+        else:
+            self.current_positions = []
+
+        for p in self.current_positions:
+            if isinstance(p, dict):
+                cost = p.get('cost_amount', p.get('amount', 0))
+                self.current_position_pct += float(cost or 0) / self.total_capital if self.total_capital > 0 else 0
+
+        if HAS_PANDAS and os.path.exists(CACHE_FILE):
+            try:
+                basic = pd.read_csv(CACHE_FILE, dtype=str)
+                if 'ts_code' in basic.columns and 'industry' in basic.columns:
+                    self.industry_map = dict(zip(basic['ts_code'], basic['industry']))
+            except Exception as e:
+                log(f"  ⚠️ basic_cache 读取: {e}", module=MODULE)
+
+        log(f"  📋 已用仓位: {self.current_position_pct:.1%} | 持仓: {len(self.current_positions)}只", module=MODULE)
+
+    def _kelly_position(self, win_rate: float, win_loss_ratio: float) -> float:
+        """Kelly 公式计算最优仓位，加边界保护"""
+        if win_rate <= 0 or win_loss_ratio <= 0:
+            return MIN_SINGLE_POSITION
+        kelly = (win_rate * win_loss_ratio - (1 - win_rate)) / win_loss_ratio
+        half_kelly = kelly * 0.5   # 保守型：半Kelly
+        return max(MIN_SINGLE_POSITION, min(MAX_SINGLE_POSITION, half_kelly))
+
+    def _get_win_rate(self, strategy: str, regime_type: str) -> float:
+        # FIX-T3: 优先从 backtest_stats.json 读取真实历史胜率
+        # 硬编码值仅作为冷启动兜底（无历史数据时使用）
+        FALLBACK = {'scanner': 0.45, 'hunter': 0.48, 'dragon_return': 0.42,
+                    'panic_dip': 0.52, 'trend_rider': 0.50, 'manual': 0.46}
+        fallback = FALLBACK.get(strategy, DEFAULT_WIN_RATE)
+        try:
+            stats_file = os.path.join(TRACK_PATH, 'backtest_stats.json')
+            raw = safe_json_load(stats_file, {}) or {}
+            per_strat = raw.get('per_strategy', {})
+            records   = per_strat.get(strategy, []) or per_strat.get('manual', [])
+            if len(records) >= 5:   # 至少5笔才信任真实胜率
+                wins = sum(1 for r in records
+                           if isinstance(r, dict) and
+                           float(r.get('pnl', r.get('actual_pnl', 0)) or 0) > 0)
+                real_wr = wins / len(records)
+                # 真实胜率与体制叠加，但不超过合理区间
+                regime_adj = {'BULL_STRONG': 0.03, 'BULL_WEAK': 0.01, 'OSCILLATION': 0,
+                              'BEAR_WEAK': -0.02, 'BEAR_STRONG': -0.05, 'PANIC': -0.08}.get(regime_type, 0)
+                result = max(0.25, min(0.72, real_wr + regime_adj))
+                log(f"  📊 {strategy} 真实胜率: {real_wr:.1%}({len(records)}笔) → {result:.1%}", module=MODULE)
+                return result
+        except Exception as e:
+            log(f"  ⚠️ 胜率读取失败，使用默认: {e}", module=MODULE)
+        # 兜底：硬编码 + 体制修正
+        regime_adj = {'BULL_STRONG': 0.05, 'BULL_WEAK': 0.02, 'OSCILLATION': 0,
+                      'BEAR_WEAK': -0.03, 'BEAR_STRONG': -0.06, 'PANIC': -0.08}.get(regime_type, 0)
+        return max(0.25, min(0.70, fallback + regime_adj))
+
+    def _confidence_adjust(self, base_pct: float, confluence_level: str, vp_score: float = 50) -> float:
+        conf_adj = {'TRIPLE': 1.30, 'DOUBLE': 1.15, 'SINGLE': 1.00}.get(confluence_level, 1.0)
+        vp_adj   = 1.10 if vp_score >= 70 else 0.90 if vp_score <= 30 else 1.0
+        return max(MIN_SINGLE_POSITION, min(MAX_SINGLE_POSITION, base_pct * conf_adj * vp_adj))
+
+    def _industry_decay(self, industry: str, industry_alloc: dict) -> float:
+        current = industry_alloc.get(industry, 0.0)
+        if current >= MAX_SAME_INDUSTRY: return 0.0
+        decay = max(0.3, 1.0 - (current / MAX_SAME_INDUSTRY) * 0.5)
+        return decay
+
+    def plan(self, candidates: list) -> dict:
+        """生成仓位计划"""
+        log("=" * 60, module=MODULE)
+        log(f"💰 [Orchestrator V2] 仓位编排 | {self.today_str}", module=MODULE)
+        log("=" * 60, module=MODULE)
+
+        self.load_context()
+
+        regime_type  = self.regime.get('regime_type', 'OSCILLATION')
+        regime_score = self.regime.get('regime_score', 45)
+        max_total    = self.regime.get('adaptive_params', {}).get('max_total_position', 40) / 100
+        max_total    = min(max_total, MAX_TOTAL_POSITION)
+
+        available_pct = max(0.0, max_total - self.current_position_pct)
+        log(f"  📊 体制: {regime_type}({regime_score}) | 可用仓位: {available_pct:.1%}", module=MODULE)
+
+        if available_pct < MIN_SINGLE_POSITION:
+            log("  ⚠️ 可用仓位不足，不增仓", module=MODULE)
+            return {'positions': [], 'total_new_pct': 0, 'regime': regime_type}
+
+        positions = []
+        total_new  = 0.0
+        industry_alloc: dict = {}
+
+        for c in sorted(candidates, key=lambda x: -x.get('confluence_score', x.get('score', 50))):
+            ts_code  = c.get('ts_code', '')
+            name     = c.get('name', ts_code[:6])
+            industry = self.industry_map.get(ts_code, c.get('industry', 'unknown'))
+            conf_lvl = c.get('confluence_level', 'SINGLE')
+            vp_score = c.get('vp_score', 50)
+            entry_price = c.get('entry_price', 0)
+
+            strategy = (c.get('strategies', ['scanner'])[0] if c.get('strategies') else 'scanner')
+            wr  = self._get_win_rate(strategy, regime_type)
+            wlr = DEFAULT_WIN_LOSS_RATIO
+            kelly_pct = self._kelly_position(wr, wlr)
+            adj_pct   = self._confidence_adjust(kelly_pct, conf_lvl, vp_score)
+            decay     = self._industry_decay(industry, industry_alloc)
+            final_pct = round(adj_pct * decay, 3)
+
+            if final_pct < MIN_SINGLE_POSITION:
+                log(f"  ⏭️ {name}({ts_code}) 仓位{final_pct:.1%} 不足最小值，跳过", module=MODULE)
+                continue
+
+            if total_new + final_pct > available_pct:
+                final_pct = available_pct - total_new
+                if final_pct < MIN_SINGLE_POSITION:
+                    log("  ✋ 总仓位已满", module=MODULE); break
+
+            stop_loss   = round(entry_price * (1 - DEFAULT_STOP_LOSS), 2) if entry_price > 0 else 0
+            take_profit = round(entry_price * (1 + DEFAULT_TAKE_PROFIT), 2) if entry_price > 0 else 0
+
+            positions.append({
+                'ts_code':        ts_code,
+                'name':           name,
+                'industry':       industry,
+                'position_pct':   round(final_pct * 100, 1),
+                'entry_price':    entry_price,
+                'stop_loss':      stop_loss,
+                'take_profit':    take_profit,
+                'confidence':     c.get('confidence', 60),
+                'confluence_level': conf_lvl,
+                'vp_score':       vp_score,
+                'win_rate':       round(wr, 3),
+                'kelly_raw':      round(kelly_pct, 3),
+            })
+
+            industry_alloc[industry] = industry_alloc.get(industry, 0) + final_pct
+            total_new += final_pct
+            log(f"  ✅ {name}({ts_code}) [{conf_lvl}] → 仓位{final_pct:.1%} 止损{stop_loss}", module=MODULE)
+
+            if total_new >= available_pct: break
+
+        result = {
+            'date': self.today_str,
+            'regime': regime_type,
+            'regime_score': regime_score,
+            'max_total_pct': round(max_total * 100, 1),
+            'current_pct': round(self.current_position_pct * 100, 1),
+            'new_pct': round(total_new * 100, 1),
+            'positions': positions,
+        }
+        safe_json_save(ORCHESTRATOR_FILE, result)
+        log(f"\n  💾 仓位计划已保存: {ORCHESTRATOR_FILE}", module=MODULE)
+        log(f"  📊 新增仓位: {total_new:.1%} | {len(positions)}只", module=MODULE)
+        return result

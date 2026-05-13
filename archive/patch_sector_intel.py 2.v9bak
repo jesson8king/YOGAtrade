@@ -1,0 +1,349 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+============================================================
+patch_sector_intel.py — 板块强弱数据接入情报链路 补丁脚本
+============================================================
+功能：
+  将 jaeger_sector.py 生成的 sector_strength.json（21:10产出）
+  注入 yoga_intel.py 和 yoga_loader.py，实现：
+
+  1. yoga_intel.py compile_brief()：
+     - 新增 Step 2.5：加载 sector_strength.json
+     - brief['sector_strength'] 存入原始数据
+     - brief['intelligence']['hot_sectors'] 优先由强势板块驱动（研报作补充）
+     - brief['intelligence']['weak_sectors'] 新增弱势板块列表
+
+  2. yoga_loader.py：
+     - 新增 get_sector_strength() 接口，返回强/弱/中性列表
+     - get_intel_context() 增加"板块强弱"段落
+     - get_hot_sectors() 兼容新字段（已有接口不变）
+
+运行：
+  python3 patch_sector_intel.py
+
+执行后会备份原文件并写入修改后版本。
+============================================================
+"""
+
+import os
+import shutil
+import datetime
+
+def _base():
+    candidates = ['/root/jaeger_base',
+                  os.path.expanduser('~/.gemini/antigravity/YOGA_V7.0'),
+                  os.path.dirname(os.path.abspath(__file__))]
+    for p in candidates:
+        if os.path.isdir(p):
+            return p
+    return os.path.dirname(os.path.abspath(__file__))
+
+BASE_PATH = _base()
+
+
+# ============================================================
+# yoga_intel.py 补丁
+# ============================================================
+
+INTEL_PATCH_TARGET = "    # ── Step 2: 研报摘要\n    print('[2/5] 加载并摘要研报...')"
+
+INTEL_PATCH_INSERT = '''    # ── Step 2.5: 板块强弱数据（sector_strength.json，21:10已生成）
+    print('[2.5/5] 加载板块强弱数据...')
+    sector_strength_data = _load_sector_strength()
+    print(f'  板块数据: 强势{len(sector_strength_data.get("strong",[]))}个 '
+          f'弱势{len(sector_strength_data.get("weak",[]))}个')
+
+'''
+
+INTEL_PATCH_HOT_OLD = "    # ── 组装 brief\n    brief = {"
+
+INTEL_PATCH_HOT_NEW = '''    # ── 板块强弱驱动 hot_sectors / weak_sectors
+    # 优先用 sector_strength 强势板块，再用研报 AI 摘要补充（去重）
+    sector_hot = [s['industry'] for s in sector_strength_data.get('strong', [])]
+    report_hot = intelligence.get('hot_sectors', [])
+    merged_hot = sector_hot.copy()
+    for h in report_hot:
+        if h not in merged_hot:
+            merged_hot.append(h)
+    intelligence['hot_sectors']  = merged_hot[:8]   # 最多8个
+    intelligence['weak_sectors'] = [s['industry'] for s in sector_strength_data.get('weak', [])]
+    intelligence['sector_data_date'] = sector_strength_data.get('date', '')
+
+    # ── 组装 brief
+    brief = {
+'''
+
+# 新增函数插入位置（在 compile_brief 函数之前）
+INTEL_NEW_FUNC = '''
+# ── 板块强弱数据加载 ────────────────────────────────────────
+
+def _load_sector_strength() -> dict:
+    """
+    加载 jaeger_sector.py 在 21:10 生成的板块强弱数据。
+    返回 {'date', 'strong': [...], 'weak': [...], 'neutral': [...]}
+    找不到或过期返回空结构，不影响主流程。
+    """
+    sector_file = os.path.join(BASE_PATH, 'track', 'sector_strength.json')
+    empty = {'date': '', 'strong': [], 'weak': [], 'neutral': []}
+    if not os.path.exists(sector_file):
+        print('  [Sector] sector_strength.json 不存在，跳过板块注入')
+        return empty
+    try:
+        import json
+        with open(sector_file, encoding='utf-8') as f:
+            data = json.load(f)
+        # 日期有效性检查：接受今日或昨日（T+0 22:00跑，数据是当日21:10的）
+        today = datetime.date.today().strftime('%Y%m%d')
+        yesterday = (datetime.date.today() - datetime.timedelta(days=1)).strftime('%Y%m%d')
+        data_date = str(data.get('date', ''))
+        if data_date not in (today, yesterday):
+            print(f'  [Sector] 板块数据日期({data_date})非今日/昨日，跳过注入')
+            return empty
+        # 标准化字段：兼容 jaeger_sector.py 的输出格式
+        strong  = data.get('strong', [])
+        weak    = data.get('weak', [])
+        neutral = data.get('neutral', [])
+        # 兼容旧格式（industry/score直接在顶层list里）
+        def _normalize(lst):
+            result = []
+            for item in lst:
+                if isinstance(item, dict):
+                    result.append({
+                        'industry': item.get('industry', item.get('name', '')),
+                        'score':    item.get('score', item.get('total_score', 0)),
+                        'detail':   item.get('detail', ''),
+                    })
+                elif isinstance(item, str):
+                    result.append({'industry': item, 'score': 0, 'detail': ''})
+            return result
+        return {
+            'date':    data_date,
+            'strong':  _normalize(strong),
+            'weak':    _normalize(weak),
+            'neutral': _normalize(neutral),
+            'raw':     data,
+        }
+    except Exception as e:
+        print(f'  [Sector] 板块数据加载失败: {e}')
+        return empty
+
+
+'''
+
+# 在 brief 组装时，新增 sector_strength 字段
+INTEL_BRIEF_OLD = "        'sniper_prompts': sniper_prompts,\n        'moat_config': moat_config,"
+INTEL_BRIEF_NEW = """        'sniper_prompts': sniper_prompts,
+        'moat_config': moat_config,
+        'sector_strength': {
+            'date':    sector_strength_data.get('date', ''),
+            'strong':  sector_strength_data.get('strong', []),
+            'weak':    sector_strength_data.get('weak', []),
+            'neutral': sector_strength_data.get('neutral', []),
+        },"""
+
+
+# ============================================================
+# yoga_loader.py 补丁
+# ============================================================
+
+LOADER_NEW_FUNC = '''
+
+def get_sector_strength() -> dict:
+    """
+    返回板块强弱数据。
+    格式：{'strong': [{'industry': ..., 'score': ...}], 'weak': [...], 'neutral': [...], 'date': ...}
+    """
+    b = load_brief()
+    return b.get('sector_strength', {'strong': [], 'weak': [], 'neutral': [], 'date': ''})
+
+
+def get_weak_sectors() -> list:
+    """返回今日弱势板块列表"""
+    b = load_brief()
+    # 优先用 sector_strength，兜底用 intelligence.weak_sectors
+    ss = b.get('sector_strength', {})
+    weak_from_ss = [s['industry'] for s in ss.get('weak', [])]
+    if weak_from_ss:
+        return weak_from_ss
+    return b.get('intelligence', {}).get('weak_sectors', [])
+
+'''
+
+LOADER_HOT_OLD = "def get_hot_sectors() -> list:\n    \"\"\"返回今日热点板块列表\"\"\"\n    b = load_brief()\n    return b.get('intelligence', {}).get('hot_sectors', [])"
+
+LOADER_HOT_NEW = '''def get_hot_sectors() -> list:
+    """
+    返回今日热点板块列表。
+    优先来自 sector_strength.strong（量化数据），兜底用 intelligence.hot_sectors（AI研报摘要）。
+    """
+    b = load_brief()
+    ss = b.get('sector_strength', {})
+    strong = [s['industry'] for s in ss.get('strong', []) if s.get('industry')]
+    if strong:
+        return strong
+    return b.get('intelligence', {}).get('hot_sectors', [])'''
+
+# get_intel_context 中增加板块强弱段落（在 热点板块段 之后插入）
+LOADER_CTX_OLD = "    # 风险提示\n    risks = b.get('intelligence', {}).get('risk_warnings', [])\n    if risks:\n        parts.append(f\"【风险提示】{'；'.join(risks[:3])}\")"
+
+LOADER_CTX_NEW = """    # 板块强弱（来自量化数据，优先级高于研报摘要）
+    ss = b.get('sector_strength', {})
+    strong_secs = [s['industry'] for s in ss.get('strong', []) if s.get('industry')]
+    weak_secs   = [s['industry'] for s in ss.get('weak', [])   if s.get('industry')]
+    if strong_secs or weak_secs:
+        sec_line = ''
+        if strong_secs:
+            sec_line += f"强势: {' | '.join(strong_secs[:4])}"
+        if weak_secs:
+            sec_line += ('  ' if sec_line else '') + f"弱势: {' | '.join(weak_secs[:3])}"
+        parts.append(f"【板块强弱】{sec_line}")
+
+    # 风险提示
+    risks = b.get('intelligence', {}).get('risk_warnings', [])
+    if risks:
+        parts.append(f"【风险提示】{'；'.join(risks[:3])}")"""
+
+
+# ============================================================
+# 补丁执行器
+# ============================================================
+
+def backup(filepath):
+    ts = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+    bak = filepath + f'.bak_{ts}'
+    shutil.copy2(filepath, bak)
+    print(f'  📦 已备份: {bak}')
+    return bak
+
+
+def apply_patch_intel():
+    target = os.path.join(BASE_PATH, 'yoga_intel.py')
+    if not os.path.exists(target):
+        print(f'❌ 找不到 {target}')
+        return False
+
+    with open(target, encoding='utf-8') as f:
+        content = f.read()
+
+    # 检查是否已经打过补丁
+    if '_load_sector_strength' in content:
+        print('⚠️  yoga_intel.py 已包含板块补丁，跳过（如需重打请先恢复备份）')
+        return True
+
+    # 1. 在 compile_brief 函数前插入 _load_sector_strength 函数
+    INSERT_BEFORE = '\n# ── 5. 读取持仓信息'
+    if INSERT_BEFORE not in content:
+        # 兜底插入位置
+        INSERT_BEFORE = '\ndef _load_positions'
+    if INSERT_BEFORE not in content:
+        print('❌ 找不到插入位置（_load_positions），请手动合并')
+        return False
+    content = content.replace(INSERT_BEFORE, INTEL_NEW_FUNC + INSERT_BEFORE, 1)
+
+    # 2. 在 Step 2 前插入 Step 2.5
+    if INTEL_PATCH_TARGET not in content:
+        print('❌ 找不到 Step 2 标记，请手动插入 Step 2.5')
+        return False
+    content = content.replace(INTEL_PATCH_TARGET,
+                               INTEL_PATCH_INSERT + INTEL_PATCH_TARGET, 1)
+
+    # 3. 在 brief 组装前插入板块强弱驱动逻辑
+    if INTEL_PATCH_HOT_OLD not in content:
+        print('❌ 找不到 brief 组装标记，请手动插入板块驱动逻辑')
+        return False
+    content = content.replace(INTEL_PATCH_HOT_OLD, INTEL_PATCH_HOT_NEW, 1)
+
+    # 4. 在 brief 字典中插入 sector_strength 字段
+    if INTEL_BRIEF_OLD not in content:
+        print('❌ 找不到 brief 字典插入位置，请手动添加 sector_strength 字段')
+        return False
+    content = content.replace(INTEL_BRIEF_OLD, INTEL_BRIEF_NEW, 1)
+
+    backup(target)
+    with open(target, 'w', encoding='utf-8') as f:
+        f.write(content)
+    print('✅ yoga_intel.py 补丁成功')
+    return True
+
+
+def apply_patch_loader():
+    target = os.path.join(BASE_PATH, 'yoga_loader.py')
+    if not os.path.exists(target):
+        print(f'❌ 找不到 {target}')
+        return False
+
+    with open(target, encoding='utf-8') as f:
+        content = f.read()
+
+    if 'get_sector_strength' in content:
+        print('⚠️  yoga_loader.py 已包含板块补丁，跳过')
+        return True
+
+    # 1. 替换 get_hot_sectors 为新版（支持 sector_strength 优先）
+    if LOADER_HOT_OLD not in content:
+        print('❌ 找不到 get_hot_sectors 定义，请手动替换')
+        return False
+    content = content.replace(LOADER_HOT_OLD, LOADER_HOT_NEW, 1)
+
+    # 2. 在 get_hot_sectors 之后插入 get_sector_strength / get_weak_sectors
+    INSERT_AFTER = LOADER_HOT_NEW
+    content = content.replace(INSERT_AFTER, INSERT_AFTER + LOADER_NEW_FUNC, 1)
+
+    # 3. 在 get_intel_context 的 风险提示 段之前插入板块强弱段落
+    if LOADER_CTX_OLD not in content:
+        print('❌ 找不到 get_intel_context 风险段，请手动插入板块强弱段落')
+        return False
+    content = content.replace(LOADER_CTX_OLD, LOADER_CTX_NEW, 1)
+
+    backup(target)
+    with open(target, 'w', encoding='utf-8') as f:
+        f.write(content)
+    print('✅ yoga_loader.py 补丁成功')
+    return True
+
+
+def verify_patches():
+    """验证补丁是否已生效"""
+    print('\n🔍 验证补丁...')
+    ok = True
+    for fname, keywords in [
+        ('yoga_intel.py',  ['_load_sector_strength', 'sector_strength_data', 'weak_sectors', 'Step 2.5']),
+        ('yoga_loader.py', ['get_sector_strength', 'get_weak_sectors', '【板块强弱】', 'sector_strength']),
+    ]:
+        fpath = os.path.join(BASE_PATH, fname)
+        if not os.path.exists(fpath):
+            print(f'  ❌ {fname}: 文件不存在')
+            ok = False
+            continue
+        with open(fpath, encoding='utf-8') as f:
+            text = f.read()
+        missing = [k for k in keywords if k not in text]
+        if missing:
+            print(f'  ❌ {fname}: 缺少关键词 {missing}')
+            ok = False
+        else:
+            print(f'  ✅ {fname}: 验证通过')
+    return ok
+
+
+if __name__ == '__main__':
+    print('=' * 60)
+    print('🔧 sector_strength → intel 链路接入补丁')
+    print(f'   目标路径: {BASE_PATH}')
+    print('=' * 60)
+
+    r1 = apply_patch_intel()
+    r2 = apply_patch_loader()
+
+    if r1 and r2:
+        verify_patches()
+        print('\n✅ 全部补丁完成！')
+        print('\n下次 22:00 yoga_intel.py 运行时将自动：')
+        print('  1. 读取 track/sector_strength.json（21:10产出）')
+        print('  2. 把强势板块写入 brief[intelligence][hot_sectors]（优先于研报）')
+        print('  3. 新增 brief[intelligence][weak_sectors]（弱势板块）')
+        print('  4. 新增 brief[sector_strength]（完整量化数据）')
+        print('  5. yoga_loader.get_hot_sectors() / get_sector_strength() 全部生效')
+    else:
+        print('\n⚠️  部分补丁失败，请检查日志手动处理')

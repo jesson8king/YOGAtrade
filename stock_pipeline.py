@@ -22,15 +22,20 @@
 import os
 import sys
 import json
+import math
 import datetime
 import argparse
 from functools import lru_cache
-from typing import List, Dict, Tuple
+from typing import Any, Dict, List, Tuple
 from yoga_quant_models import sector_lifecycle_judge
+from yoga_data_contracts import attach_data_freshness, build_daily_freshness, build_empty_freshness
 
 # 路径
 BASE_PATH  = os.environ.get('YOGA_BASE_PATH', '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base')
 TRACK_PATH = os.path.join(BASE_PATH, 'track')
+ENABLE_TREND_RIDER_SOURCE = False
+ENABLE_NARRATIVE_MINING_SOURCE = False
+ENABLE_GLOBAL_LINKAGE_SOURCE = False
 
 # 导入评分模块
 sys.path.insert(0, BASE_PATH)
@@ -57,6 +62,7 @@ except ImportError:
 # 尝试导入 jaeger_core 工具
 try:
     from jaeger_core import safe_json_load, safe_json_save, push_wechat, log
+    from jaeger_core import to_ts_code
     HAS_CORE = True
 except ImportError:
     HAS_CORE = False
@@ -84,6 +90,107 @@ except ImportError:
 
 def _today() -> str:
     return datetime.datetime.now().strftime('%Y%m%d')
+
+
+def _produced_at_from_trade_date(trade_date: str) -> str:
+    try:
+        return datetime.datetime.strptime(trade_date, '%Y%m%d').strftime('%Y-%m-%d 00:00:00')
+    except ValueError:
+        return ''
+
+
+def _build_market_regime_freshness(now_value: datetime.datetime) -> Dict[str, Any]:
+    regime_path = os.path.join(TRACK_PATH, 'market_regime.json')
+    regime_data = safe_json_load(regime_path, {})
+    if not isinstance(regime_data, dict) or not regime_data:
+        return build_empty_freshness(now_value, ['market_regime.json', 'empty_default'])
+
+    trade_date = str(regime_data.get('date', '') or _today())
+    produced_at = str(regime_data.get('generated_at', '') or _produced_at_from_trade_date(trade_date))
+    return build_daily_freshness(trade_date, produced_at, now_value, ['market_regime.json'])
+
+
+def _build_candidate_pool_freshness(candidates: List[Dict], now_value: datetime.datetime) -> Dict[str, Any]:
+    scan_dates = sorted({
+        str(candidate.get('scan_date', '') or '')
+        for candidate in candidates
+        if str(candidate.get('scan_date', '') or '')
+    })
+    if scan_dates:
+        oldest_scan_date = scan_dates[0]
+        freshness = build_daily_freshness(
+            oldest_scan_date,
+            _produced_at_from_trade_date(oldest_scan_date),
+            now_value,
+            [f'scan_date:{scan_date}' for scan_date in scan_dates],
+        )
+        freshness['scan_dates'] = scan_dates
+        return freshness
+
+    if candidates:
+        return build_daily_freshness(
+            _today(),
+            now_value.strftime('%Y-%m-%d %H:%M:%S'),
+            now_value,
+            ['live_candidates_without_scan_date'],
+        )
+
+    return build_empty_freshness(
+        now_value,
+        ['hunter_candidates', 'dragon_return'],
+    )
+
+
+def _summarize_v32_audit(candidates: List[Dict[str, Any]], top_picks: List[Dict[str, Any]]) -> Dict[str, Any]:
+    prefilter_status_counts: Dict[str, int] = {}
+    l2_risk_counts: Dict[str, int] = {}
+    lupm_factor_ready_counts: Dict[str, int] = {"tar": 0, "fcr": 0, "spi": 0}
+    prefilter_sources = set()
+    lupm_ready = 0
+    lupm_low_quality = 0
+    l2_veto_count = 0
+
+    for candidate in candidates:
+        status = str(candidate.get('prefilter_status', '') or '')
+        if status:
+            prefilter_status_counts[status] = prefilter_status_counts.get(status, 0) + 1
+            if status in ('passed', 'rejected'):
+                prefilter_sources.add('lightgbm')
+            elif '_' in status:
+                prefilter_sources.add(status.split('_', 1)[1])
+
+        try:
+            dq = float(candidate.get('lupm_data_quality', 0) or 0)
+        except (TypeError, ValueError):
+            dq = 0.0
+        if dq >= 0.5:
+            lupm_ready += 1
+        elif 'lupm_score' in candidate:
+            lupm_low_quality += 1
+
+        factor_availability = candidate.get('lupm_factor_availability', {})
+        if isinstance(factor_availability, dict):
+            for factor_name in ("tar", "fcr", "spi"):
+                if factor_availability.get(factor_name):
+                    lupm_factor_ready_counts[factor_name] += 1
+
+        risk_label = str(candidate.get('l2_risk_label', '') or '')
+        if risk_label:
+            l2_risk_counts[risk_label] = l2_risk_counts.get(risk_label, 0) + 1
+        if candidate.get('l2_veto'):
+            l2_veto_count += 1
+
+    top_codes = [str(item.get('ts_code', '') or to_ts_code(str(item.get('code', '') or ''))) for item in top_picks]
+    return {
+        'prefilter_status_counts': prefilter_status_counts,
+        'prefilter_runtime_sources': sorted(prefilter_sources),
+        'lupm_ready_candidates': lupm_ready,
+        'lupm_low_quality_candidates': lupm_low_quality,
+        'lupm_factor_ready_counts': lupm_factor_ready_counts,
+        'l2_risk_counts': l2_risk_counts,
+        'l2_veto_count': l2_veto_count,
+        'top_pick_codes': top_codes,
+    }
 
 
 def _normalize_code(raw: str) -> str:
@@ -164,6 +271,119 @@ def _enrich_identities(items: List[Dict]) -> List[Dict]:
     return [_enrich_identity(i) for i in (items or [])]
 
 
+def _extract_market_fields(source: Dict) -> Dict:
+    fields = {}
+    for key in (
+        'pct_chg',
+        'turnover_rate',
+        'volume_ratio',
+        'auction_amount_wan',
+        'auction_volume',
+        'close',
+        'circ_mv',
+        'float_share_volume',
+        'seal_buy_qty',
+        'vol_5min_pre_seal',
+        'open_count_today',
+        'is_limit_up',
+        'seal_minutes_to_close',
+    ):
+        if key in source and source.get(key) is not None:
+            fields[key] = source.get(key)
+    return fields
+
+
+def _normalize_numeric(value):
+    try:
+        if value is None:
+            return None
+        numeric = float(value)
+        if math.isnan(numeric):
+            return None
+        return numeric
+    except (TypeError, ValueError):
+        return None
+
+
+@lru_cache(maxsize=1)
+def _get_data_hub():
+    from jaeger_data_hub import DataHub
+    return DataHub()
+
+
+@lru_cache(maxsize=1)
+def _load_market_lookup() -> Dict[str, Dict[str, float]]:
+    lookup: Dict[str, Dict[str, float]] = {}
+    try:
+        hub = _get_data_hub()
+        merged = hub.get_merged()
+        if merged is None or merged.empty:
+            return lookup
+        for _, row in merged.iterrows():
+            ts_code = _normalize_ts_code(row.get('ts_code', ''))
+            code = _normalize_code(ts_code)
+            if not code:
+                continue
+            lookup[code] = {
+                'pct_chg': _normalize_numeric(row.get('pct_chg')),
+                'turnover_rate': _normalize_numeric(row.get('turnover_rate')),
+                'volume_ratio': _normalize_numeric(row.get('volume_ratio')),
+                'close': _normalize_numeric(row.get('close')),
+                'circ_mv': _normalize_numeric(row.get('circ_mv')),
+                'float_share_volume': (
+                    float(row.get('float_share') or 0) * 10_000
+                    if row.get('float_share') is not None else None
+                ),
+            }
+    except Exception as e:
+        log(f"市场快照缓存读取失败: {e}")
+    return lookup
+
+
+def _enrich_market_snapshot(item: Dict) -> Dict:
+    code = _normalize_code(item.get('code') or item.get('ts_code') or '')
+    if not code:
+        return item
+    market = _load_market_lookup().get(code, {})
+    for key, value in market.items():
+        if item.get(key) is None and value is not None:
+            item[key] = value
+    if item.get('volume_ratio') is None:
+        volume_ratio = _estimate_volume_ratio(item.get('ts_code') or _code_to_ts_code(code))
+        if volume_ratio is not None:
+            item['volume_ratio'] = volume_ratio
+    return item
+
+
+def _enrich_market_snapshots(items: List[Dict]) -> List[Dict]:
+    return [_enrich_market_snapshot(i) for i in (items or [])]
+
+
+@lru_cache(maxsize=512)
+def _estimate_volume_ratio(ts_code: str):
+    normalized = _normalize_ts_code(ts_code)
+    if not normalized:
+        return None
+    try:
+        hub = _get_data_hub()
+        df = hub.get_stock_daily(normalized, days=6)
+        if df is None or df.empty or len(df) < 2 or 'vol' not in df.columns:
+            return None
+        volumes = [float(v) for v in df['vol'].tolist() if v is not None]
+        if len(volumes) < 2:
+            return None
+        latest = volumes[-1]
+        prev = volumes[:-1][-5:]
+        if not prev:
+            return None
+        baseline = sum(prev) / len(prev)
+        if baseline <= 0:
+            return None
+        return round(latest / baseline, 4)
+    except Exception:
+        return None
+
+
 # ============================================================
 #  1. 收集三大来源
 # ============================================================
@@ -227,31 +447,34 @@ def collect_strategy_candidates() -> List[Dict]:
                         'target': c.get('target', 0),
                         'reason': c.get('reason', ''),
                         'scan_date': date_str,
+                        **_extract_market_fields(c),
                     })
             found_any = True
 
-        # --- S1 TrendRider ---
-        data = safe_json_load(os.path.join(TRACK_PATH, f'trend_rider_{date_str}.json'), None)
-        if data and data.get('candidates'):
-            for c in data['candidates']:
-                code = _normalize_code(c.get('ts_code', c.get('code', '')))
-                if code and code not in seen_codes:
-                    seen_codes.add(code)
-                    result.append({
-                        'code': code,
-                        'ts_code': _normalize_ts_code(c.get('ts_code') or code),
-                        'name': c.get('name', ''),
-                        'industry': c.get('industry', ''),
-                        'source': 'trend_rider',
-                        'entry_zone': [c.get('entry_zone', [None, None])[0] or 0,
-                                       c.get('entry_zone', [None, None])[1] or 0]
-                                       if isinstance(c.get('entry_zone'), list) else [],
-                        'stop_loss': c.get('stop_loss', 0),
-                        'target': c.get('target_1', c.get('target', 0)),
-                        'reason': c.get('ai_reason', c.get('reason', '')),
-                        'scan_date': date_str,
-                    })
-            found_any = True
+        if ENABLE_TREND_RIDER_SOURCE:
+            # --- S1 TrendRider ---
+            data = safe_json_load(os.path.join(TRACK_PATH, f'trend_rider_{date_str}.json'), None)
+            if data and data.get('candidates'):
+                for c in data['candidates']:
+                    code = _normalize_code(c.get('ts_code', c.get('code', '')))
+                    if code and code not in seen_codes:
+                        seen_codes.add(code)
+                        result.append({
+                            'code': code,
+                            'ts_code': _normalize_ts_code(c.get('ts_code') or code),
+                            'name': c.get('name', ''),
+                            'industry': c.get('industry', ''),
+                            'source': 'trend_rider',
+                            'entry_zone': [c.get('entry_zone', [None, None])[0] or 0,
+                                           c.get('entry_zone', [None, None])[1] or 0]
+                                           if isinstance(c.get('entry_zone'), list) else [],
+                            'stop_loss': c.get('stop_loss', 0),
+                            'target': c.get('target_1', c.get('target', 0)),
+                            'reason': c.get('ai_reason', c.get('reason', '')),
+                            'scan_date': date_str,
+                            **_extract_market_fields(c),
+                        })
+                found_any = True
 
         # --- S2 DragonReturn ---
         # V12.6: 混沌期/退潮/allow_dragon=False → 跳过连板候选
@@ -275,6 +498,7 @@ def collect_strategy_candidates() -> List[Dict]:
                             'target': c.get('target1', c.get('target', 0)),
                             'reason': c.get('reason', ''),
                             'scan_date': date_str,
+                            **_extract_market_fields(c),
                         })
                 found_any = True
 
@@ -300,41 +524,44 @@ def collect_strategy_candidates() -> List[Dict]:
                         'target': c.get('target', 0),
                         'reason': c.get('reason', ''),
                         'scan_date': date_str,
+                        **_extract_market_fields(c),
                     })
             found_any = True
 
         if found_any:
             break  # 找到当天/近日数据就停
 
-    # --- V12.6 叙事挖掘候选（从真主线板块挖掘的低位补涨） ---
-    # V32.3: 重新接入，但只放行有持续性、低风险、可成交的结构化候选。
-    today = datetime.datetime.now().strftime('%Y%m%d')
-    nr_data = safe_json_load(os.path.join(TRACK_PATH, f'narrative_candidates_{today}.json'), None)
-    if nr_data and nr_data.get('candidates'):
-        for c in nr_data['candidates'][:12]:
-            code = _normalize_code(c.get('ts_code', c.get('code', '')))
-            sustainability = float(c.get('sustainability', 0) or 0)
-            risk_level = str(c.get('risk_level', '') or '').lower()
-            avg_amount = float(c.get('avg_amount', 0) or 0)
-            if sustainability < 6 or risk_level in ('high', '高') or avg_amount < 100_000_000:
-                continue
-            if code and code not in seen_codes:
-                seen_codes.add(code)
-                result.append({
-                    'code': code,
-                    'ts_code': _normalize_ts_code(c.get('ts_code') or code),
-                    'name': c.get('name', ''),
-                    'industry': c.get('industry', ''),
-                    'source': 'narrative_mining',
-                    'trade_style': 'swing',
-                    'sector': c.get('from_sector', ''),
-                    'sector_chg': c.get('change_pct', 0),
-                    'is_sector_leader': False,
-                    'narrative_layer': c.get('layer', 0),
-                    'narrative_bonus': c.get('score', 0),
-                    'reason': f"叙事主线:{c.get('from_line', '')} 持续性:{c.get('sustainability', '?')}/10",
-                    'scan_date': today,
-                })
+    if ENABLE_NARRATIVE_MINING_SOURCE:
+        # --- V12.6 叙事挖掘候选（从真主线板块挖掘的低位补涨） ---
+        # V32.3: 重新接入，但只放行有持续性、低风险、可成交的结构化候选。
+        today = datetime.datetime.now().strftime('%Y%m%d')
+        nr_data = safe_json_load(os.path.join(TRACK_PATH, f'narrative_candidates_{today}.json'), None)
+        if nr_data and nr_data.get('candidates'):
+            for c in nr_data['candidates'][:12]:
+                code = _normalize_code(c.get('ts_code', c.get('code', '')))
+                sustainability = float(c.get('sustainability', 0) or 0)
+                risk_level = str(c.get('risk_level', '') or '').lower()
+                avg_amount = float(c.get('avg_amount', 0) or 0)
+                if sustainability < 6 or risk_level in ('high', '高') or avg_amount < 100_000_000:
+                    continue
+                if code and code not in seen_codes:
+                    seen_codes.add(code)
+                    result.append({
+                        'code': code,
+                        'ts_code': _normalize_ts_code(c.get('ts_code') or code),
+                        'name': c.get('name', ''),
+                        'industry': c.get('industry', ''),
+                        'source': 'narrative_mining',
+                        'trade_style': 'swing',
+                        'sector': c.get('from_sector', ''),
+                        'sector_chg': c.get('change_pct', 0),
+                        'is_sector_leader': False,
+                        'narrative_layer': c.get('layer', 0),
+                        'narrative_bonus': c.get('score', 0),
+                        'reason': f"叙事主线:{c.get('from_line', '')} 持续性:{c.get('sustainability', '?')}/10",
+                        'scan_date': today,
+                        **_extract_market_fields(c),
+                    })
 
     log(f"📦 策略候选汇聚: S1={sum(1 for r in result if r['source']=='trend_rider')} "
         f"S2={sum(1 for r in result if r['source']=='dragon_return')} "
@@ -362,6 +589,7 @@ def collect_watchlist() -> List[Dict]:
                 'stop_loss': w.get('stop_loss', 0),
                 'target': w.get('target', 0),
                 'trend_score': w.get('trend_score', 0),
+                **_extract_market_fields(w),
             })
     return result
 
@@ -378,35 +606,36 @@ def collect_all_sources() -> Dict[str, List[Dict]]:
 
     # P2: 注入全球联动候选
     linkage_candidates = []
-    try:
-        _lk_file = os.path.join(TRACK_PATH, f'global_linkage_{_today()}.json')
-        _lk_data = safe_json_load(_lk_file, {})
-        for _sig in _lk_data.get('triggered_signals', []):
-            _impact = _sig.get('impact_type', '')
-            if _impact == 'negative':
-                continue  # 利空板块不注入
-            for _sector, _stocks in _sig.get('affected_stocks', {}).items():
-                for _s in _stocks[:3]:
-                    _code = _normalize_code(_s.get('ts_code', _s.get('code', '')))
-                    if _code:
-                        linkage_candidates.append({
-                            'code': _code,
-                            'ts_code': _normalize_ts_code(_s.get('ts_code') or _code),
-                            'name': _s.get('name', ''),
-                            'industry': _s.get('industry', _sector),
-                            'source': 'global_linkage',
-                            'trade_style': 'swing',
-                            'reason': f"联动: {_sig.get('label','')} → {_sector}",
-                        })
-        if linkage_candidates:
-            log(f"🌐 联动候选注入: {len(linkage_candidates)}只")
-    except Exception as _e:
-        log(f"⚠️ 联动候选加载失败: {_e}")
+    if ENABLE_GLOBAL_LINKAGE_SOURCE:
+        try:
+            _lk_file = os.path.join(TRACK_PATH, f'global_linkage_{_today()}.json')
+            _lk_data = safe_json_load(_lk_file, {})
+            for _sig in _lk_data.get('triggered_signals', []):
+                _impact = _sig.get('impact_type', '')
+                if _impact == 'negative':
+                    continue  # 利空板块不注入
+                for _sector, _stocks in _sig.get('affected_stocks', {}).items():
+                    for _s in _stocks[:3]:
+                        _code = _normalize_code(_s.get('ts_code', _s.get('code', '')))
+                        if _code:
+                            linkage_candidates.append({
+                                'code': _code,
+                                'ts_code': _normalize_ts_code(_s.get('ts_code') or _code),
+                                'name': _s.get('name', ''),
+                                'industry': _s.get('industry', _sector),
+                                'source': 'global_linkage',
+                                'trade_style': 'swing',
+                                'reason': f"联动: {_sig.get('label','')} → {_sector}",
+                            })
+            if linkage_candidates:
+                log(f"🌐 联动候选注入: {len(linkage_candidates)}只")
+        except Exception as _e:
+            log(f"⚠️ 联动候选加载失败: {_e}")
 
     return {
-        'positions': _enrich_identities(positions),
-        'candidates': _enrich_identities(candidates + linkage_candidates),
-        'watchlist': _enrich_identities(watchlist),
+        'positions': _enrich_market_snapshots(_enrich_identities(positions)),
+        'candidates': _enrich_market_snapshots(_enrich_identities(candidates + linkage_candidates)),
+        'watchlist': _enrich_market_snapshots(_enrich_identities(watchlist)),
     }
 
 
@@ -934,7 +1163,7 @@ def _load_fund_holding_cache() -> dict:
                     for _, row in pf.iterrows():
                         stk = str(row.get('symbol', ''))
                         if len(stk) == 6:
-                            stk_code = stk + ('.SH' if stk.startswith('6') else '.SZ')
+                            stk_code = to_ts_code(stk)
                             holdings[stk_code] = holdings.get(stk_code, 0) + 1
                 checked += 1
             except:
@@ -1482,8 +1711,7 @@ def apply_sentiment_penalty(stocks: List[Dict]) -> List[Dict]:
     for s in stocks:
         code = s.get('code', '')
         # sentiment 用 ts_code 作为 key
-        suffix = '.SH' if code.startswith('6') else '.SZ'
-        ts_code = code + suffix
+        ts_code = to_ts_code(code)
 
         sent = results.get(ts_code, {})
         score = float(sent.get('score', 0) or 0)
@@ -1923,12 +2151,20 @@ def generate_report(sources: Dict[str, List[Dict]],
             'after_filter': len(ranked),
             'top_picks': len(top_picks),
         },
+        'v32_audit': _summarize_v32_audit(ranked, top_picks),
         'positions': positions,
         'candidates': ranked,
         'top_picks': top_picks,
     }
 
-    return report
+    now_value = datetime.datetime.now()
+    return attach_data_freshness(
+        report,
+        {
+            'market_regime': _build_market_regime_freshness(now_value),
+            'candidate_pool': _build_candidate_pool_freshness(unique, now_value),
+        },
+    )
 
 
 def format_wechat_msg(report: Dict) -> Tuple[str, str]:
@@ -2011,7 +2247,7 @@ def _run_pipeline_inner(min_score: float = 0,
     if HAS_STATE:
         _top10_state = [
             {
-                "ts_code": (_normalize_code(t.get("code","")) + (".SH" if _normalize_code(t.get("code","")).startswith(("6","5")) else ".SZ")),  # V12.9
+                "ts_code": to_ts_code(t.get("code", "")),  # V12.9
                 "name": t.get("name", ""),
                 "rank": i + 1,
                 "inst_score": round(float(t.get("inst_score", 0)), 1),
@@ -2025,6 +2261,18 @@ def _run_pipeline_inner(min_score: float = 0,
                 "sector": t.get("sector", ""),
                 "sector_chg": t.get("sector_chg", 0),
                 "catalyst_score": t.get("catalyst_score", 0),
+                "prefilter_score": t.get("prefilter_score"),
+                "prefilter_status": t.get("prefilter_status", ""),
+                "lupm_score": t.get("lupm_score"),
+                "lupm_data_quality": t.get("lupm_data_quality"),
+                "lupm_snapshot_source": t.get("lupm_snapshot_source", ""),
+                "lupm_snapshot_collected_at": t.get("lupm_snapshot_collected_at", ""),
+                "lupm_quality_mode": t.get("lupm_quality_mode", ""),
+                "lupm_spi_mode": t.get("lupm_spi_mode", "none"),
+                "lupm_factor_availability": t.get("lupm_factor_availability", {}),
+                "lupm_factor_reasons": t.get("lupm_factor_reasons", {}),
+                "l2_risk_label": t.get("l2_risk_label", ""),
+                "l2_veto": bool(t.get("l2_veto", False)),
                 "entry_zone": t.get("entry_zone", []),
                 "stop_loss": t.get("stop_loss", 0),
                 "target": t.get("target", 0),

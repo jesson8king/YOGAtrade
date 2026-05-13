@@ -19,6 +19,7 @@ from yoga_weight_provider import WeightProvider, WeightResolution
 def build_audit_summary(components):
     sources = [c["weight_sub_source"] for c in components]
     has_evo  = any(s == "evolution" for s in sources)
+    has_static = any(s == "static_neutral" for s in sources)
     has_fb   = any(s.startswith("fallback") for s in sources)
 
     boost = sum(c["contribution"] for c in components if c["weight_sub"] > 1.05)
@@ -26,8 +27,10 @@ def build_audit_summary(components):
 
     return {
         "weight_sources": sources,
-        "fully_dynamic": not has_fb,
+        "fully_dynamic": not has_fb and not has_static,
+        "no_fallback": not has_fb,
         "has_fallback":  has_fb,
+        "has_static_neutral": has_static,
         "has_evolution": has_evo,
         "evolution_impact": {
             "boosted_contribution": round(boost, 2),
@@ -35,7 +38,8 @@ def build_audit_summary(components):
             "net": round(boost - drag, 2)
         },
         "trust_label": (
-            "🟢 全动态" if not has_fb else
+            "🟢 全动态" if not has_fb and not has_static else
+            "🟢 无fallback" if not has_fb else
             "🟡 部分降级" if has_evo else
             "🔴 全部fallback"
         )
@@ -46,6 +50,9 @@ TRACK = os.path.join(BASE, 'track')
 
 # 候选质量门槛 (模式扫描分 ≥ 此值才进入河流1)
 PATTERN_THRESHOLD = 350  # 通常需要至少命中2个模式
+MIN_ACTIVE_RIVER_COUNT = 2
+MAX_ACTIVE_CANDIDATES = 8
+MAX_RESEARCH_CANDIDATES = 20
 
 
 def load_river1_patterns(date):
@@ -188,6 +195,17 @@ def _check_hot_sector_match(code, name, hot_sectors, r3_details):
         if sector and sector in str(pattern_details):
             return True
     return False
+
+
+def _active_reject_reasons(candidate):
+    """Return reasons that block a scored item from active confluence use."""
+    reasons = []
+    if int(candidate.get('river_count', 0) or 0) < MIN_ACTIVE_RIVER_COUNT:
+        reasons.append('single_river')
+    weight_audit = candidate.get('weight_audit', {})
+    if isinstance(weight_audit, dict) and weight_audit.get('has_fallback'):
+        reasons.append('fallback_weight')
+    return reasons
 
 
 def run_confluence(date=None):
@@ -339,7 +357,8 @@ def run_confluence(date=None):
                 adjustments.append(f'+10 Pipeline inst={inst:.0f}')
 
             w_top = wp.get("pipeline")
-            w_sub = wp.get("pipeline.default")
+            source_strategy = r3[code].get('source_strategy', '')
+            w_sub = wp.get(source_strategy) if source_strategy else wp.get("pipeline.default")
             
             contrib = raw_score * w_top.value * w_sub.value
             static_base_score += raw_score
@@ -347,7 +366,7 @@ def run_confluence(date=None):
 
             components.append({
                 "river": "pipeline",
-                "subtype": "default",
+                "subtype": source_strategy or "default",
                 "raw_score": raw_score,
                 "weight_top": w_top.value,
                 "weight_sub": w_sub.value,
@@ -429,6 +448,16 @@ def run_confluence(date=None):
                 "delta_pct": round(delta / static_final_score * 100, 1) if static_final_score > 0 else 0.0
             },
             'adjustments': adjustments,
+            'v32_audit': {
+                'prefilter_score': details.get('pipeline', {}).get('prefilter_score'),
+                'prefilter_status': details.get('pipeline', {}).get('prefilter_status', ''),
+                'lupm_score': details.get('pipeline', {}).get('lupm_score'),
+                'lupm_data_quality': details.get('pipeline', {}).get('lupm_data_quality'),
+                'l2_risk_label': details.get('pipeline', {}).get('l2_risk_label', ''),
+                'l2_veto': bool(details.get('pipeline', {}).get('l2_veto', False)),
+                'source': details.get('pipeline', {}).get('source', ''),
+                'trade_style': details.get('pipeline', {}).get('trade_style', ''),
+            },
             'details': details,
             'schema_version': 'confluence_v2'
         })
@@ -436,24 +465,35 @@ def run_confluence(date=None):
     # 排序
     scored.sort(key=lambda x: (-x['river_count'], -x['final_score']))
 
-    # V22.2 候选筛选 (含无交叉降级)
-    # 优先: 双河以上 OR 单河高分(≥60)
-    top = [s for s in scored if s['river_count'] >= 2 or s['final_score'] >= 60]
+    active_candidates = []
+    research_candidates = []
+    blocked_summary = defaultdict(int)
+    for item in scored:
+        reject_reasons = _active_reject_reasons(item)
+        item['eligibility'] = {
+            'active': not reject_reasons,
+            'reject_reasons': reject_reasons,
+        }
+        if reject_reasons:
+            for reason in reject_reasons:
+                blocked_summary[reason] += 1
+            research_candidates.append(item)
+        else:
+            active_candidates.append(item)
 
-    # V22.2-FIX: 若交叉验证无结果, 降级为按score排名直接取Top8
-    selection_mode = 'cross_validated'
-    if not top and scored:
-        top = scored[:8]
-        selection_mode = 'score_ranked_fallback'
-        print(f"\n  ⚠️  三河无交叉命中, 降级为按评分排名取Top{len(top)}")
-
-    # 最多取8只给Brain
-    top = top[:8]
-
-    mode_label = '交叉验证' if selection_mode == 'cross_validated' else '评分排名(降级)'
+    # Active confluence is a verified multi-source signal, never a score fallback.
+    top = active_candidates[:MAX_ACTIVE_CANDIDATES]
+    research_top = research_candidates[:MAX_RESEARCH_CANDIDATES]
+    selection_mode = 'strict_multi_river_no_fallback'
+    mode_label = '严格多河无fallback'
     print(f"\n  {'='*55}")
     print(f"  📋 汇合候选 ({len(top)}只, {mode_label}) → 送往 Brain 精评")
     print(f"  {'='*55}\n")
+    if blocked_summary:
+        blocked_text = ', '.join(f"{k}={v}" for k, v in sorted(blocked_summary.items()))
+        print(f"  研究池阻断: {blocked_text}")
+    if not top:
+        print("  无合格多河无fallback候选, Brain应回退到原Pipeline")
 
     for i, c in enumerate(top, 1):
         rc = c['river_count']
@@ -488,6 +528,12 @@ def run_confluence(date=None):
         'date': date,
         'generated_at': datetime.now().strftime('%Y-%m-%d %H:%M'),
         'selection_mode': selection_mode,  # V22.2: 标记筛选模式
+        'active_policy': {
+            'min_river_count': MIN_ACTIVE_RIVER_COUNT,
+            'allow_fallback_weight': False,
+            'max_candidates': MAX_ACTIVE_CANDIDATES,
+            'usage': 'active candidates are eligible for Brain; research_candidates are audit-only',
+        },
         'rivers': {
             'pattern_scan': len(r1),
             'shadow_trade': len(r2),
@@ -496,6 +542,10 @@ def run_confluence(date=None):
         'hot_sectors': list(hot_sectors),  # V22.2
         'total_merged': len(all_codes),
         'candidates': top,
+        'research_candidates': research_top,
+        'blocked_summary': dict(blocked_summary),
+        'active_count': len(top),
+        'research_count': len(research_candidates),
         'all_scored_count': len(scored),
     }
     out_path = os.path.join(TRACK, f'confluence_{date}.json')

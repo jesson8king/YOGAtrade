@@ -1,0 +1,24 @@
+{
+  "schema_version": "evolution_v1",
+  "generated_at": "2026-04-29T08:00:00+08:00",
+  "strategies": {
+    "pattern_scanner": {
+      "weight": 1.0,
+      "ewma_state": {"signal_track": {"N_eff": 50}}
+    },
+    "pattern.缩量回踩均线": {
+      "weight": 0.5,
+      "weight_prev": 1.0,
+      "last_change_at": "2026-04-27T08:00:00+08:00",
+      "ewma_state": {"signal_track": {"N_eff": 20}}
+    },
+    "shadow_trade": {
+      "weight": 1.0,
+      "ewma_state": {"signal_track": {"N_eff": 30}}
+    },
+    "pipeline": {
+      "weight": 1.1,
+      "ewma_state": {"signal_track": {"N_eff": 15}}
+    }
+  }
+}

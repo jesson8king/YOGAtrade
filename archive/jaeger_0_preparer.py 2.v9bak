@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+============================================================
+🗄️ Jaeger Preparer V2 — 基础数据缓存（加固版）
+============================================================
+加固改动：
+  1. 路径走 jaeger_core，消除硬编码
+  2. Tushare 调用统一重试封装
+  3. basic_cache.csv 写入前先备份（atomic 思路）
+  4. 写入失败时保留旧文件（不破坏已有缓存）
+  5. 增加数据质量检查：行数/字段/NaN 率
+  6. 清理过期日线缓存（DAILY_CACHE 目录）
+============================================================
+"""
+
+import os
+import sys
+import json
+import time
+import datetime
+import shutil
+
+try:
+    from jaeger_core import (
+        BASE_PATH, TRACK_PATH, log, log_error,
+        safe_json_save, get_today_str, safe_tushare_call, push_wechat
+    )
+    from jaeger_data import get_data_layer
+    CORE_OK = True
+except ImportError:
+    CORE_OK = False
+    BASE_PATH  = os.environ.get('YOGA_BASE_PATH',
+                  '/root/jaeger_base' if os.path.isdir('/root/jaeger_base')
+                  else '/Users/guard-pig/.gemini/antigravity/YOGA_V7.0')
+    TRACK_PATH = os.path.join(BASE_PATH, 'track')
+    def log(msg, **kw): print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
+    def log_error(msg, exc=None, **kw): log(f"❌ {msg}" + (f": {exc}" if exc else ''))
+    def get_today_str(): return datetime.datetime.now().strftime('%Y%m%d')
+    def safe_json_save(f, d, **kw): pass
+    def push_wechat(t, c, **kw): pass
+    def safe_tushare_call(fn, desc='', max_retries=3, module='', **kw):
+        import tushare as ts, pandas as pd
+        for i in range(max_retries):
+            try:
+                pro = ts.pro_api()
+                df = getattr(pro, fn)(**kw)
+                return df if df is not None and not df.empty else pd.DataFrame()
+            except Exception as e:
+                if i == max_retries - 1: log(f"⚠️ {desc}: {e}")
+                time.sleep(2)
+        import pandas as pd; return pd.DataFrame()
+    def get_data_layer(): return None
+
+try:
+    import pandas as pd
+    HAS_PANDAS = True
+except ImportError:
+    HAS_PANDAS = False
+
+MODULE = 'Preparer'
+
+CACHE_FILE   = os.path.join(BASE_PATH, 'basic_cache.csv')
+BACKUP_FILE  = os.path.join(BASE_PATH, 'basic_cache_backup.csv')
+STATUS_FILE  = os.path.join(TRACK_PATH, 'preparer_status.json')
+DAILY_CACHE  = os.path.join(TRACK_PATH, 'daily_cache')
+
+
+def run_preparer():
+    log("=" * 60, module=MODULE)
+    log(f"🗄️ [Preparer V2] 基础数据缓存 | {get_today_str()}", module=MODULE)
+    log("=" * 60, module=MODULE)
+
+    tz_bj = datetime.timezone(datetime.timedelta(hours=8))
+    now_bj = datetime.datetime.now(tz_bj)
+    today_str = now_bj.strftime('%Y%m%d')
+
+    status = {'date': today_str, 'success': False, 'rows': 0, 'errors': []}
+
+    # ── Step 1: 拉取股票基础信息 ──────────────────────────
+    log("\n📋 [Step 1] 拉取股票基础信息...", module=MODULE)
+    df_basic = safe_tushare_call(
+        'stock_basic', '股票基础信息', max_retries=5, module=MODULE,
+        exchange='', list_status='L',
+        fields='ts_code,symbol,name,industry,market,list_date,circ_mv'
+    )
+
+    if df_basic is None or (HAS_PANDAS and df_basic.empty):
+        log("❌ stock_basic 拉取失败，尝试读取备份缓存...", module=MODULE)
+        if os.path.exists(BACKUP_FILE):
+            try:
+                df_basic = pd.read_csv(BACKUP_FILE, dtype=str)
+                log(f"  ✅ 备份缓存读取成功: {len(df_basic)} 只", module=MODULE)
+            except Exception as e:
+                log_error("备份缓存读取失败", e, MODULE)
+                status['errors'].append('stock_basic失败且备份不可用')
+                safe_json_save(STATUS_FILE, status)
+                return False
+        else:
+            status['errors'].append('stock_basic失败且无备份')
+            safe_json_save(STATUS_FILE, status)
+            return False
+
+    log(f"  ✅ 拉取 {len(df_basic)} 只股票基础信息", module=MODULE)
+
+    # ── Step 2: 补充日度基础指标（PE/PB/换手率/流通市值）──
+    log("\n📊 [Step 2] 补充日度基础指标...", module=MODULE)
+    df_basic_daily = safe_tushare_call(
+        'daily_basic', '日度基础指标', max_retries=5, module=MODULE,
+        trade_date=today_str,
+        fields='ts_code,pe,pb,circ_mv,turnover_rate,volume_ratio'
+    )
+
+    # 如果今日数据还没出（未到收盘），用最近一个交易日
+    if df_basic_daily is None or (HAS_PANDAS and df_basic_daily.empty):
+        log("  ⚠️ 今日daily_basic为空，尝试最近交易日...", module=MODULE)
+        for days_back in range(1, 6):
+            check_date = (now_bj - datetime.timedelta(days=days_back)).strftime('%Y%m%d')
+            df_basic_daily = safe_tushare_call(
+                'daily_basic', f'日度基础指标({check_date})', max_retries=3, module=MODULE,
+                trade_date=check_date,
+                fields='ts_code,pe,pb,circ_mv,turnover_rate,volume_ratio'
+            )
+            if df_basic_daily is not None and not df_basic_daily.empty:
+                log(f"  ✅ 使用 {check_date} 的日度数据: {len(df_basic_daily)} 条", module=MODULE)
+                break
+            time.sleep(0.5)
+
+    # 合并
+    if df_basic_daily is not None and not df_basic_daily.empty:
+        # circ_mv 两个源都有，优先用 daily_basic 的（更新）
+        if 'circ_mv' in df_basic.columns:
+            df_basic = df_basic.drop(columns=['circ_mv'])
+        df_basic = pd.merge(df_basic, df_basic_daily, on='ts_code', how='left')
+        log(f"  ✅ 合并后字段: {list(df_basic.columns)}", module=MODULE)
+    else:
+        log("  ⚠️ 日度基础指标获取失败，使用基础版数据（无PE/PB）", module=MODULE)
+        status['errors'].append('daily_basic获取失败')
+
+    # ── Step 3: 数据质量检查与清洗 ────────────────────────
+    log("\n🔍 [Step 3] 数据质量检查...", module=MODULE)
+    required_cols = ['ts_code', 'symbol', 'name']
+    for col in required_cols:
+        if col not in df_basic.columns:
+            log(f"  ❌ 缺少必需字段: {col}", module=MODULE)
+            status['errors'].append(f'缺少字段{col}')
+
+    # 填充默认值
+    if 'symbol' not in df_basic.columns:
+        df_basic['symbol'] = df_basic['ts_code'].str[:6]
+    df_basic['name']        = df_basic['name'].fillna(df_basic['symbol'])
+    df_basic['industry']    = df_basic.get('industry', pd.Series()).fillna('未知')
+    df_basic['circ_mv']     = pd.to_numeric(df_basic.get('circ_mv', 0), errors='coerce').fillna(0)
+    df_basic['pe']          = pd.to_numeric(df_basic.get('pe', 0), errors='coerce').fillna(0)
+    df_basic['pb']          = pd.to_numeric(df_basic.get('pb', 0), errors='coerce').fillna(0)
+    df_basic['turnover_rate'] = pd.to_numeric(df_basic.get('turnover_rate', 0), errors='coerce').fillna(0)
+
+    # 统计 NaN 率
+    nan_pct = df_basic.isnull().mean().mean() * 100
+    log(f"  📊 数据质量: {len(df_basic)}行 / NaN率{nan_pct:.1f}%", module=MODULE)
+
+    if len(df_basic) < 3000:
+        log(f"  ⚠️ 股票数量偏少({len(df_basic)})，可能数据不完整", module=MODULE)
+        status['errors'].append(f'股票数量偏少:{len(df_basic)}')
+
+    # ── Step 4: 写入缓存（先备份旧文件）─────────────────
+    log("\n💾 [Step 4] 写入缓存文件...", module=MODULE)
+    try:
+        # 先备份旧缓存
+        if os.path.exists(CACHE_FILE):
+            shutil.copy2(CACHE_FILE, BACKUP_FILE)
+            log(f"  ✅ 已备份旧缓存: {BACKUP_FILE}", module=MODULE)
+
+        # 原子写入：先写 .tmp
+        os.makedirs(os.path.dirname(CACHE_FILE), exist_ok=True)
+        tmp_file = CACHE_FILE + '.tmp'
+        df_basic.to_csv(tmp_file, index=False, encoding='utf-8')
+        os.replace(tmp_file, CACHE_FILE)
+        log(f"  ✅ 缓存写入成功: {CACHE_FILE} ({len(df_basic)}行)", module=MODULE)
+        status['rows']    = len(df_basic)
+        status['success'] = True
+    except Exception as e:
+        log_error("缓存写入失败", e, MODULE)
+        status['errors'].append(f'写入失败:{e}')
+
+    # ── Step 5: 清理过期日线缓存 ──────────────────────────
+    if os.path.isdir(DAILY_CACHE):
+        try:
+            if CORE_OK:
+                dl = get_data_layer()
+                if dl:
+                    dl.clear_daily_cache(days_ago=3)
+            else:
+                cutoff = datetime.datetime.now() - datetime.timedelta(days=3)
+                removed = 0
+                for fname in os.listdir(DAILY_CACHE):
+                    fp = os.path.join(DAILY_CACHE, fname)
+                    if os.path.getmtime(fp) < cutoff.timestamp():
+                        os.remove(fp)
+                        removed += 1
+                if removed:
+                    log(f"  🧹 清理 {removed} 个过期日线缓存", module=MODULE)
+        except Exception as e:
+            log(f"  ⚠️ 缓存清理: {e}", module=MODULE)
+
+    # ── 保存状态并推送 ────────────────────────────────────
+    safe_json_save(STATUS_FILE, status)
+
+    if status['success']:
+        log("\n✅ Preparer 完成", module=MODULE)
+    else:
+        msg = f"数据缓存更新异常\n错误: {'; '.join(status['errors'])}"
+        log(f"\n⚠️ {msg}", module=MODULE)
+        push_wechat("⚠️ Preparer 异常", msg, module=MODULE)
+
+    return status['success']
+
+
+if __name__ == '__main__':
+    try:
+        success = run_preparer()
+        sys.exit(0 if success else 1)
+    except KeyboardInterrupt:
+        log("⏹️ 用户中断", module=MODULE)
+    except Exception as e:
+        log_error("Preparer 异常退出", e, MODULE)
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)

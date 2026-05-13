@@ -23,6 +23,8 @@ import datetime
 import fcntl
 from typing import Optional, Dict, List, Any
 
+from jaeger_core import to_ts_code
+
 BASE_PATH  = os.environ.get('YOGA_BASE_PATH', '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base')
 TRACK_PATH = os.path.join(BASE_PATH, 'track')
 INTEL_PATH = os.path.join(BASE_PATH, 'intel')
@@ -115,8 +117,7 @@ def load() -> dict:
                     if _picks:
                         state['top10'] = [
                             {
-                                "ts_code": (p['code'] + ('.SH' if p['code'].startswith(('6','5')) else '.SZ'))
-                                           if '.' not in p.get('code','') else p.get('code',''),
+                                "ts_code": to_ts_code(p.get('code', '')),
                                 "name": p.get('name',''),
                                 "inst_score": p.get('inst_score', 0),
                                 "source": p.get('source', ''),
@@ -332,8 +333,7 @@ def _recover_from_legacy() -> dict:
                 if _picks:
                     state['top10'] = [
                         {
-                            "ts_code": (p['code'] + ('.SH' if p['code'].startswith(('6','5')) else '.SZ'))
-                                       if '.' not in p.get('code','') else p.get('code',''),
+                            "ts_code": to_ts_code(p.get('code', '')),
                             "name": p.get('name',''),
                             "inst_score": p.get('inst_score', 0),
                             "source": p.get('source', ''),

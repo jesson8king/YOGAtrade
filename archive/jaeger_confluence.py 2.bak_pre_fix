@@ -1,0 +1,2 @@
+# jaeger_confluence.py — 兼容shim，已合并进 jaeger_orchestrator.py (2026-03-17)
+from jaeger_orchestrator import ConfluenceEngine, get_confluence, is_confluence_stock

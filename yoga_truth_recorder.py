@@ -38,6 +38,7 @@ import csv
 import re
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
+from yoga_runtime import write_task_status
 
 BASE = os.environ.get(
     "YOGA_BASE_PATH",
@@ -624,6 +625,54 @@ def status() -> Dict[str, Any]:
     return s
 
 
+def _result_status(result: Dict[str, Any]) -> str:
+    if result.get("error"):
+        return "failed"
+    if result.get("skipped"):
+        return "skipped"
+    if result.get("reason") == "no_candidates":
+        return "skipped"
+    rows = int(result.get("rows", 0) or 0)
+    full_truth = int(result.get("full_truth", 0) or 0)
+    if rows > 0 and full_truth < rows:
+        return "partial_success"
+    return "success"
+
+
+def _aggregate_results(results: List[Dict[str, Any]]) -> Dict[str, Any]:
+    counts: Dict[str, int] = {
+        "success": 0,
+        "partial_success": 0,
+        "skipped": 0,
+        "failed": 0,
+    }
+    for result in results:
+        counts[_result_status(result)] += 1
+
+    if counts["failed"] > 0:
+        status = "failed"
+    elif counts["partial_success"] > 0:
+        status = "partial_success"
+    elif counts["success"] > 0:
+        status = "success"
+    else:
+        status = "skipped"
+
+    message = (
+        f"record summary: success={counts['success']} "
+        f"partial={counts['partial_success']} skipped={counts['skipped']} failed={counts['failed']}"
+    )
+    return {"status": status, "message": message, "counts": counts}
+
+
+def _safe_record(date_str: str, force: bool) -> Dict[str, Any]:
+    try:
+        return record(date_str, force=force)
+    except Exception as exc:
+        _log(f"❌ {date_str}: 回填异常 {exc}")
+        return {"date": date_str, "rows": 0, "error": str(exc)}
+
+
 def rolling_backfill_today() -> List[Dict[str, Any]]:
     """
     被调度器 17:25 调用：
@@ -636,33 +685,49 @@ def rolling_backfill_today() -> List[Dict[str, Any]]:
     out = []
     for k in targets:
         d = (today - timedelta(days=k)).strftime("%Y%m%d")
-        out.append(record(d, force=True))
+        out.append(_safe_record(d, force=True))
     return out
 
 
 def main(argv: List[str]) -> int:
-    if len(argv) < 2:
+    try:
+        if len(argv) < 2:
+            print(__doc__)
+            write_task_status("failed", "missing command")
+            return 1
+        cmd = argv[1]
+        if cmd == "record":
+            if len(argv) > 2 and not argv[2].startswith("--"):
+                result = _safe_record(argv[2], force="--force" in argv)
+                aggregate = _aggregate_results([result])
+                write_task_status(aggregate["status"], aggregate["message"], result=result)
+                print(json.dumps(result, ensure_ascii=False))
+                return 0 if aggregate["status"] != "failed" else 1
+            results = rolling_backfill_today()
+            aggregate = _aggregate_results(results)
+            write_task_status(aggregate["status"], aggregate["message"], results=results)
+            print(json.dumps(results, ensure_ascii=False, indent=2))
+            return 0 if aggregate["status"] != "failed" else 1
+        if cmd == "backfill":
+            n = int(argv[2]) if len(argv) > 2 else 14
+            results = []
+            for item in backfill(n):
+                results.append(item)
+            aggregate = _aggregate_results(results)
+            write_task_status(aggregate["status"], aggregate["message"], results=results)
+            print(json.dumps(results, ensure_ascii=False, indent=2))
+            return 0 if aggregate["status"] != "failed" else 1
+        if cmd == "status":
+            result = status()
+            write_task_status("success", "status generated", summary=result)
+            return 0
         print(__doc__)
+        write_task_status("failed", f"unknown command: {cmd}")
         return 1
-    cmd = argv[1]
-    if cmd == "record":
-        if len(argv) > 2 and not argv[2].startswith("--"):
-            r = record(argv[2], force="--force" in argv)
-            print(json.dumps(r, ensure_ascii=False))
-        else:
-            rs = rolling_backfill_today()
-            print(json.dumps(rs, ensure_ascii=False, indent=2))
-        return 0
-    if cmd == "backfill":
-        n = int(argv[2]) if len(argv) > 2 else 14
-        rs = backfill(n)
-        print(json.dumps(rs, ensure_ascii=False, indent=2))
-        return 0
-    if cmd == "status":
-        status()
-        return 0
-    print(__doc__)
-    return 1
+    except Exception as exc:
+        _log(f"❌ truth_recorder main 异常: {exc}")
+        write_task_status("failed", f"truth_recorder exception: {exc}")
+        return 1
 
 
 if __name__ == "__main__":

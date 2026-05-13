@@ -41,6 +41,7 @@ import struct
 import atexit
 import logging
 import threading
+from pathlib import Path
 from collections import deque
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
@@ -76,7 +77,7 @@ except Exception:
 
 # ─── 协议层 ─────────────────────────────────────────────
 from kpl_codec import (
-    PKT_TYPE_LOGIN, PKT_TYPE_EMOTION, PKT_TYPE_HEARTBEAT, PKT_TYPE_BLOCK,
+    PKT_TYPE_LOGIN, PKT_TYPE_EMOTION, PKT_TYPE_HEARTBEAT, PKT_TYPE_HEARTBEAT_ACK, PKT_TYPE_BLOCK,
     HEADER_SIZE,
     pack_packet, try_unpack_one,
     build_login_packet, build_heartbeat_packet,
@@ -131,21 +132,36 @@ DEFAULT_ENGINE_CONFIG = {
     "max_batch_snapshot": 50,
     "alert_webhook_enabled": True,
     "pid_file": os.path.join(BASE_PATH, ".kpl_engine.pid"),
+    "socket_login_hex": "",
+    "socket_login_hex_file": "",
+    "socket_enable_block_stream": False,
+    "socket_refresh_emotion_after_heartbeat": True,
 }
 
 
 def _load_config() -> Dict[str, Any]:
     cfg_path = os.path.join(BASE_PATH, "config.json")
+    local_cfg_path = os.path.join(BASE_PATH, "config.local.json")
     base = dict(DEFAULT_ENGINE_CONFIG)
     try:
         with open(cfg_path, "r", encoding="utf-8") as f:
             cfg = json.load(f)
+        if os.path.exists(local_cfg_path):
+            with open(local_cfg_path, "r", encoding="utf-8") as f:
+                local_cfg = json.load(f)
+        else:
+            local_cfg = {}
         engine_cfg = cfg.get("kpl_engine", {})
+        engine_cfg = {**engine_cfg, **local_cfg.get("kpl_engine", {})}
         # 浅合并(cache_ttl 单独深合并)
         ttl_merged = {**base["cache_ttl"], **engine_cfg.get("cache_ttl", {})}
         base.update(engine_cfg)
         base["cache_ttl"] = ttl_merged
-        base["_kpl_auth"] = cfg.get("kaipanla", {})
+        auth = {**cfg.get("kaipanla", {}), **local_cfg.get("kaipanla", {})}
+        auth["user_id"] = os.environ.get("YOGA_KPL_USER_ID", auth.get("user_id", ""))
+        auth["token"] = os.environ.get("YOGA_KPL_TOKEN", auth.get("token", ""))
+        auth["device_id"] = os.environ.get("YOGA_KPL_DEVICE_ID", auth.get("device_id", ""))
+        base["_kpl_auth"] = auth
     except Exception as e:
         logger.warning(f"配置加载失败,使用默认: {e}")
         base["_kpl_auth"] = {}
@@ -566,6 +582,7 @@ class _SocketState:
     reconnect_count: int = 0
     started_at: Optional[float] = None
     err_count: int = 0
+    last_error: Optional[str] = None
 
 
 class KPLEmotionSocket:
@@ -600,6 +617,8 @@ class KPLEmotionSocket:
 
         # 自定义包处理回调(可选)
         self._handlers: Dict[int, List[Callable[[bytes], None]]] = {}
+        self._market_cmd = build_subscribe_emotion_packet()
+        self._block_cmd = build_subscribe_block_packet()
 
     # ─── 单例 ───────────────────────────────────────────
 
@@ -681,6 +700,7 @@ class KPLEmotionSocket:
                 self._main_recv_loop()
             except Exception as e:
                 self._state.err_count += 1
+                self._state.last_error = str(e)
                 logger.warning(f"Socket 异常: {e},{backoff:.1f}s 后重连")
                 self._on_disconnect()
             if self._stop_evt.is_set():
@@ -704,19 +724,76 @@ class KPLEmotionSocket:
         logger.info(f"✅ TCP/SSL 已连接 {self.host}:{self.port}")
 
         # 登录
-        login = build_login_packet(self.user_id, self.token, self.device_id)
+        login = self._build_login_packet()
         self._send_raw(login)
-        # 简化处理: 不强制等待登录回包,直接进入订阅
-        self._state.logged_in = True
-        self._state.last_sent_at = time.time()
+        self._wait_for_login_response()
+
+    def _build_login_packet(self) -> bytes:
+        raw_hex = self._load_login_hex()
+        if raw_hex:
+            return bytes.fromhex(raw_hex.replace(" ", "").replace("\n", ""))
+        return build_login_packet(self.user_id, self.token, self.device_id, self.cfg.get("_kpl_auth", {}).get("version", "5.23.0.4"))
+
+    def _load_login_hex(self) -> str:
+        explicit_hex = str(self.cfg.get("socket_login_hex", "") or "").strip()
+        if explicit_hex:
+            return explicit_hex
+
+        explicit_file = str(self.cfg.get("socket_login_hex_file", "") or "").strip()
+        if explicit_file:
+            path = Path(explicit_file)
+            if path.exists():
+                return path.read_text(encoding="utf-8").strip()
+
+        project_root = Path(BASE_PATH).parent
+        auto_candidates = [
+            project_root / "temp_kpl" / "rar_content" / "开盘啦接口-更新" / "题材库接口" / "题材库接口" / "log.txt",
+        ]
+        for path in auto_candidates:
+            if path.exists():
+                try:
+                    return path.read_text(encoding="utf-8").strip()
+                except OSError:
+                    continue
+        return ""
+
+    def _wait_for_login_response(self):
+        deadline = time.time() + 12.0
+        while time.time() < deadline:
+            pkt = self._recv_one_packet(timeout_seconds=max(0.2, deadline - time.time()))
+            if pkt is None:
+                continue
+            pkt_type, body = pkt
+            notice = self._decode_socket_text(body)
+            if self._is_socket_error_notice(notice):
+                self._state.logged_in = False
+                self._state.last_error = f"login_rejected:{notice}"
+                raise RuntimeError(f"login rejected by socket server: {notice}")
+            if pkt_type in (PKT_TYPE_LOGIN, 0x60):
+                self._state.logged_in = True
+                self._state.last_error = None
+                logger.info("✅ login response received")
+                return
+            self._dispatch_packet(pkt_type, body)
+        raise RuntimeError("login response timeout")
+
+    def _decode_socket_text(self, body: bytes) -> str:
+        return body.decode("utf-8", errors="ignore").replace("\x00", "").strip()
+
+    def _is_socket_error_notice(self, text: str) -> bool:
+        lowered = text.lower()
+        return "错误" in text or "error" in lowered
 
     def _subscribe_initial(self):
         if self._sock is None:
             return
         try:
-            self._send_raw(build_subscribe_emotion_packet())
-            self._send_raw(build_subscribe_block_packet())
-            logger.info("已订阅: emotion + block")
+            self._request_emotion_snapshot()
+            if self.cfg.get("socket_enable_block_stream", False):
+                self._send_raw(self._block_cmd)
+                logger.info("已请求: emotion + block")
+            else:
+                logger.info("已请求: emotion")
         except Exception as e:
             logger.warning(f"订阅失败: {e}")
 
@@ -730,15 +807,17 @@ class KPLEmotionSocket:
             if now - last_hb >= hb_interval:
                 try:
                     self._send_raw(build_heartbeat_packet())
+                    if self.cfg.get("socket_refresh_emotion_after_heartbeat", True):
+                        self._request_emotion_snapshot()
                     last_hb = now
                 except Exception as e:
                     raise RuntimeError(f"heartbeat 发送失败: {e}")
 
             try:
-                chunk = self._sock.recv(self.cfg["socket_recv_buffer"])
+                pkt = self._recv_one_packet(timeout_seconds=1.0)
             except socket.timeout:
                 # 长时间无数据 → 主动重连
-                if now - self._state.last_recv_at > hb_interval * 3:
+                if self._state.last_recv_at and now - self._state.last_recv_at > hb_interval * 3:
                     raise RuntimeError("recv timeout > 3 hb intervals, reconnect")
                 continue
             except (ssl.SSLWantReadError, ssl.SSLWantWriteError):
@@ -746,31 +825,41 @@ class KPLEmotionSocket:
             except Exception as e:
                 raise RuntimeError(f"recv 异常: {e}")
 
+            if pkt is None:
+                continue
+            pkt_type, body = pkt
+            self._dispatch_packet(pkt_type, body)
+
+    def _recv_exact(self, length: int, timeout_seconds: float) -> bytes:
+        if self._sock is None:
+            raise RuntimeError("socket not connected")
+        self._sock.settimeout(timeout_seconds)
+        chunks = bytearray()
+        while len(chunks) < length:
+            chunk = self._sock.recv(length - len(chunks))
             if not chunk:
                 raise RuntimeError("peer closed (recv empty)")
+            chunks.extend(chunk)
+        return bytes(chunks)
 
-            self._state.last_recv_at = now
-            self._buf.extend(chunk)
-
-            # 缓冲区溢出保护
-            if len(self._buf) > self.cfg["socket_max_buffer_size"]:
-                logger.error(f"recv 缓冲溢出 {len(self._buf)} 字节,清空并重连")
-                self._buf.clear()
-                raise RuntimeError("buffer overflow")
-
-            # 拆包循环
-            while True:
-                pkt = try_unpack_one(self._buf)
-                if pkt is None:
-                    break
-                pkt_type, body = pkt
-                self._dispatch_packet(pkt_type, body)
+    def _recv_one_packet(self, timeout_seconds: float) -> Optional[tuple[int, bytes]]:
+        header = self._recv_exact(HEADER_SIZE, timeout_seconds)
+        pkt_type = header[0]
+        body_length = struct.unpack(">H", header[1:3])[0]
+        if body_length < 0 or body_length > self.cfg["socket_max_buffer_size"]:
+            raise RuntimeError(f"abnormal packet size: {body_length}")
+        body = self._recv_exact(body_length, timeout_seconds) if body_length else b""
+        self._state.last_recv_at = time.time()
+        return pkt_type, body
 
     def _send_raw(self, data: bytes):
         if not self._sock:
             raise RuntimeError("socket not connected")
         self._sock.sendall(data)
         self._state.last_sent_at = time.time()
+
+    def _request_emotion_snapshot(self):
+        self._send_raw(self._market_cmd)
 
     def _on_disconnect(self):
         self._state.connected = False
@@ -805,10 +894,13 @@ class KPLEmotionSocket:
                         "raw_field_count": len(fields),
                         "_note": "block 详细解析待实测后补充",
                     }
-            elif pkt_type == PKT_TYPE_HEARTBEAT:
+            elif pkt_type == PKT_TYPE_HEARTBEAT_ACK:
                 logger.debug("💓 heartbeat ack")
-            elif pkt_type == PKT_TYPE_LOGIN:
-                logger.info("✅ login response received")
+            elif pkt_type == 0x20:
+                try:
+                    logger.warning(f"socket server notice: {body.decode('utf-8', errors='ignore')}")
+                except Exception:
+                    logger.warning(f"socket server notice raw: {body.hex()}")
             else:
                 logger.debug(f"未识别包 type={pkt_type:#x} len={len(body)}")
         except Exception as e:
@@ -848,6 +940,7 @@ class KPLEmotionSocket:
             ),
             "has_emotion_snapshot": self._latest_emotion is not None,
             "has_block_snapshot": self._latest_block is not None,
+            "last_error": self._state.last_error,
         }
 
 

@@ -74,6 +74,13 @@ def _check_json(date: str, rel: str, required: list[str], non_empty: list[list[s
         label = ".".join(path_keys)
         count = _count_path(obj, path_keys)
         check["counts"][label] = count
+        strict_confluence_candidates = (
+            rel.startswith("track/confluence_")
+            and path_keys == ["candidates"]
+            and obj.get("selection_mode") == "strict_multi_river_no_fallback"
+        )
+        if strict_confluence_candidates:
+            continue
         if count <= 0:
             check["errors"].append(f"empty:{label}")
     check["ok"] = not check["errors"]

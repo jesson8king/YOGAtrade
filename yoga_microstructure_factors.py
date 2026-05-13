@@ -111,6 +111,195 @@ DEFAULT_CONFIG = {
     "cache_ttl_seconds": 180,
 }
 
+SNAPSHOT_META_KEYS = {
+    "ts_code",
+    "name",
+    "collected_at",
+    "source",
+}
+
+
+def _today_compact() -> str:
+    return datetime.now().strftime("%Y%m%d")
+
+
+def _snapshot_file(day: Optional[str] = None) -> str:
+    cache_dir = DEFAULT_CONFIG["cache_dir"]
+    os.makedirs(cache_dir, exist_ok=True)
+    return os.path.join(cache_dir, f"micro_snapshot_{day or _today_compact()}.json")
+
+
+def _read_snapshot_store(day: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+    path = _snapshot_file(day)
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_snapshot_store(store: Dict[str, Dict[str, Any]], day: Optional[str] = None) -> None:
+    path = _snapshot_file(day)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp_path = f"{path}.{os.getpid()}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump(store, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, path)
+
+
+def _is_missing_snapshot_value(value: Any) -> bool:
+    if value is None:
+        return True
+    if value == "":
+        return True
+    return False
+
+
+def _snapshot_has_data(payload: Dict[str, Any]) -> bool:
+    for key, value in payload.items():
+        if key in SNAPSHOT_META_KEYS:
+            continue
+        if key == "is_limit_up":
+            if value:
+                return True
+            continue
+        if not _is_missing_snapshot_value(value):
+            return True
+    return False
+
+
+def _snapshot_payload_from_stock(snap: "StockMicroSnapshot") -> Dict[str, Any]:
+    return {
+        "ts_code": snap.ts_code,
+        "name": snap.name,
+        "turnover_rate_day": snap.turnover_rate_day,
+        "turnover_rate_30min_recent": snap.turnover_rate_30min_recent,
+        "turnover_rate_30min_prev": snap.turnover_rate_30min_prev,
+        "turnover_rate_hist_mean": snap.turnover_rate_hist_mean,
+        "turnover_rate_hist_std": snap.turnover_rate_hist_std,
+        "float_share_volume": snap.float_share_volume,
+        "auction_volume": snap.auction_volume,
+        "seal_buy_qty": snap.seal_buy_qty,
+        "vol_5min_pre_seal": snap.vol_5min_pre_seal,
+        "open_count_today": snap.open_count_today,
+        "is_limit_up": snap.is_limit_up,
+        "seal_minutes_to_close": snap.seal_minutes_to_close,
+        "close": snap.close,
+        "pct_chg": snap.pct_chg,
+        "volume_ratio": snap.volume_ratio,
+        "is_prev_zt": snap.is_prev_zt,
+    }
+
+
+def _apply_snapshot_payload(snap: "StockMicroSnapshot", payload: Dict[str, Any]) -> None:
+    for field_name in (
+        "name",
+        "turnover_rate_day",
+        "turnover_rate_30min_recent",
+        "turnover_rate_30min_prev",
+        "turnover_rate_hist_mean",
+        "turnover_rate_hist_std",
+        "float_share_volume",
+        "auction_volume",
+        "seal_buy_qty",
+        "vol_5min_pre_seal",
+        "open_count_today",
+        "is_limit_up",
+        "seal_minutes_to_close",
+        "close",
+        "pct_chg",
+        "volume_ratio",
+        "is_prev_zt",
+    ):
+        if field_name not in payload:
+            continue
+        current_value = getattr(snap, field_name)
+        incoming_value = payload.get(field_name)
+        if field_name in ("is_limit_up", "is_prev_zt"):
+            if incoming_value:
+                setattr(snap, field_name, bool(incoming_value))
+            continue
+        if _is_missing_snapshot_value(current_value) and not _is_missing_snapshot_value(incoming_value):
+            setattr(snap, field_name, incoming_value)
+
+
+def load_intraday_micro_snapshot(ts_code: str, day: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    record = _read_snapshot_store(day).get(ts_code)
+    return record if isinstance(record, dict) else None
+
+
+def save_intraday_micro_snapshot(
+    ts_code: str,
+    payload: Dict[str, Any],
+    source: str,
+    day: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    base_payload = {"ts_code": ts_code, **payload}
+    if not _snapshot_has_data(base_payload):
+        return None
+
+    store = _read_snapshot_store(day)
+    existing = store.get(ts_code, {}) if isinstance(store.get(ts_code), dict) else {}
+    merged = dict(existing)
+    for key, value in base_payload.items():
+        if key == "is_limit_up":
+            merged[key] = bool(existing.get(key) or value)
+            continue
+        if key == "is_prev_zt":
+            merged[key] = bool(existing.get(key) or value)
+            continue
+        if not _is_missing_snapshot_value(value):
+            merged[key] = value
+    merged["ts_code"] = ts_code
+    merged["collected_at"] = datetime.now().isoformat()
+    merged["source"] = source
+    store[ts_code] = merged
+    _write_snapshot_store(store, day)
+    return merged
+
+
+def build_intraday_micro_snapshot(
+    kpl: Any,
+    ts_code: str,
+    name: str = "",
+    limit_up_pool: Optional[Dict[str, Any]] = None,
+    limitup_performance: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    snap = StockMicroSnapshot(ts_code=ts_code, name=name)
+    stock_id = ts_code.split(".")[0]
+
+    try:
+        rb = kpl.get_red_ball(stock_id)
+        if rb and isinstance(rb.get("trend"), list) and len(rb["trend"]) >= 2:
+            MicroDataCollector._fill_from_redball_trend(snap, rb["trend"])
+    except Exception:
+        pass
+
+    try:
+        pool = limit_up_pool if limit_up_pool is not None else kpl.get_limit_up_pool()
+        MicroDataCollector._fill_seal_from_pool(snap, pool, stock_id)
+    except Exception:
+        pass
+
+    try:
+        perf = limitup_performance if limitup_performance is not None else kpl.get_limitup_performance()
+        MicroDataCollector._fill_seal_from_performance(snap, perf, stock_id)
+    except Exception:
+        pass
+
+    try:
+        au = kpl.get_auction_bid(stock_id)
+        if au and isinstance(au.get("bid"), list):
+            MicroDataCollector._fill_auction(snap, au)
+    except Exception:
+        pass
+
+    payload = _snapshot_payload_from_stock(snap)
+    return payload if _snapshot_has_data(payload) else {}
+
 
 # ════════════════════════════════════════════════════════════
 #  数据结构
@@ -145,17 +334,38 @@ class StockMicroSnapshot:
     # 基础价格信息
     close: Optional[float] = None
     pct_chg: Optional[float] = None
+    volume_ratio: Optional[float] = None
     is_prev_zt: bool = False
+    snapshot_source: str = ""
+    snapshot_collected_at: str = ""
 
     @classmethod
     def from_pipeline_extras(cls, ts_code: str, extras: Dict[str, Any]) -> "StockMicroSnapshot":
         """从 stock_pipeline 的 extras 字典构造(尽力而为)"""
+        auction_volume = extras.get("auction_volume")
+        if auction_volume is None and extras.get("auction_amount_wan") is not None:
+            try:
+                auction_volume = float(extras.get("auction_amount_wan") or 0) * 10_000
+            except (TypeError, ValueError):
+                auction_volume = None
         return cls(
             ts_code=ts_code,
             name=extras.get("name", ""),
             turnover_rate_day=extras.get("turnover_rate"),
-            auction_volume=extras.get("auction_amount_wan"),  # 单位是万,后续会归一
+            turnover_rate_30min_recent=extras.get("turnover_rate_30min_recent"),
+            turnover_rate_30min_prev=extras.get("turnover_rate_30min_prev"),
+            turnover_rate_hist_mean=extras.get("turnover_rate_hist_mean"),
+            turnover_rate_hist_std=extras.get("turnover_rate_hist_std"),
+            float_share_volume=extras.get("float_share_volume"),
+            auction_volume=auction_volume,
+            seal_buy_qty=extras.get("seal_buy_qty"),
+            vol_5min_pre_seal=extras.get("vol_5min_pre_seal"),
+            open_count_today=extras.get("open_count_today"),
+            is_limit_up=bool(extras.get("is_limit_up", False)),
+            seal_minutes_to_close=extras.get("seal_minutes_to_close"),
+            close=extras.get("close"),
             pct_chg=extras.get("pct_chg"),
+            volume_ratio=extras.get("volume_ratio"),
             is_prev_zt=bool(extras.get("is_prev_zt", False)),
         )
 
@@ -277,6 +487,7 @@ class LUPMCalculator:
         detail: Dict[str, Any] = {}
         if not seal_buy_qty or not vol_5min or vol_5min <= 0:
             detail["available"] = False
+            detail["reason"] = "missing_spi_inputs"
             return 0.0, detail
         raw = seal_buy_qty / vol_5min
         decay = max(0.0, 1.0 - self.cfg["spi_open_decay"] * (open_count or 0))
@@ -289,6 +500,66 @@ class LUPMCalculator:
             "spi": round(spi, 3),
         })
         return spi, detail
+
+    def compute_spi_proxy(
+        self,
+        pct_chg: Optional[float],
+        turnover_day: Optional[float],
+        hist_mean: Optional[float],
+        volume_ratio: Optional[float],
+        fcr_score: float,
+    ) -> Tuple[float, Dict[str, Any]]:
+        """
+        对未封板但强势的票给一个晚间预判版 SPI。
+        只在近涨停/高量比/高换手加速时启用，避免把普通票伪装成高质量。
+        """
+        detail: Dict[str, Any] = {"available": False, "proxy": True, "mode": "none"}
+
+        pct_ready = pct_chg is not None and pct_chg >= 7.0
+        vol_ready = volume_ratio is not None and volume_ratio >= 1.8
+        turnover_ready = (
+            turnover_day is not None
+            and hist_mean is not None
+            and hist_mean > 0
+            and turnover_day / hist_mean >= 1.6
+        )
+        fcr_ready = fcr_score >= 0.25
+
+        strong_signals = sum(1 for flag in (pct_ready, vol_ready, turnover_ready, fcr_ready) if flag)
+        if strong_signals < 2:
+            detail["reason"] = "not_limit_up_no_proxy_signal"
+            return 0.0, detail
+
+        pct_factor = 0.0
+        if pct_chg is not None:
+            pct_factor = max(0.0, min(1.0, (pct_chg - 5.0) / 5.0))
+
+        turnover_factor = 0.0
+        if turnover_day is not None and hist_mean is not None and hist_mean > 0:
+            turnover_factor = max(0.0, min(1.0, (turnover_day / hist_mean - 1.0) / 2.0))
+
+        volume_factor = 0.0
+        if volume_ratio is not None:
+            volume_factor = max(0.0, min(1.0, (volume_ratio - 1.0) / 2.0))
+
+        proxy_score = (
+            0.35 * max(0.0, min(1.0, fcr_score))
+            + 0.25 * pct_factor
+            + 0.20 * turnover_factor
+            + 0.20 * volume_factor
+        ) * 2.0
+        proxy_score = max(0.0, proxy_score)
+
+        detail.update({
+            "available": True,
+            "mode": "near_limit",
+            "pct_factor": round(pct_factor, 3),
+            "turnover_factor": round(turnover_factor, 3),
+            "volume_factor": round(volume_factor, 3),
+            "strong_signals": strong_signals,
+            "spi_proxy": round(proxy_score, 3),
+        })
+        return proxy_score, detail
 
     # ─── 综合: 封板概率 ─────────────────────────────────
 
@@ -365,6 +636,16 @@ class LUPMCalculator:
             snap.vol_5min_pre_seal,
             snap.open_count_today,
         )
+        if not spi_d.get("available", False) and not snap.is_limit_up:
+            spi, spi_d = self.compute_spi_proxy(
+                snap.pct_chg,
+                snap.turnover_rate_day,
+                snap.turnover_rate_hist_mean,
+                snap.volume_ratio,
+                fcr,
+            )
+        if spi_d.get("available", False) and "mode" not in spi_d:
+            spi_d["mode"] = "limit_up"
 
         prob = self.compute_limit_up_prob(tar, fcr, spi)
         ov_score, ov_d = self.compute_overnight_score(
@@ -373,12 +654,21 @@ class LUPMCalculator:
             snap.is_limit_up,
         )
 
-        avail = [
-            tar_d.get("available", False),
-            fcr_d.get("available", False),
-            spi_d.get("available", False),
-        ]
-        data_quality = round(sum(1 for x in avail if x) / 3.0, 2)
+        quality_mode = "full_limit_up" if snap.is_limit_up else "swing_non_limit"
+        if snap.is_limit_up or spi_d.get("mode") == "near_limit":
+            avail = [
+                tar_d.get("available", False),
+                fcr_d.get("available", False),
+                spi_d.get("available", False),
+            ]
+            quality_denominator = 3.0
+        else:
+            avail = [
+                tar_d.get("available", False),
+                fcr_d.get("available", False),
+            ]
+            quality_denominator = 2.0
+        data_quality = round(sum(1 for x in avail if x) / quality_denominator, 2)
 
         raw_score = prob * 100
         lupm_score = raw_score * data_quality + 50.0 * (1.0 - data_quality)
@@ -392,7 +682,17 @@ class LUPMCalculator:
             limit_up_prob=round(prob, 4),
             lupm_score=round(lupm_score, 2),
             overnight_premium_score=round(ov_score, 4),
-            components={"tar": tar_d, "fcr": fcr_d, "spi": spi_d, "overnight": ov_d},
+            components={
+                "tar": tar_d,
+                "fcr": fcr_d,
+                "spi": spi_d,
+                "overnight": ov_d,
+                "snapshot": {
+                    "source": snap.snapshot_source,
+                    "collected_at": snap.snapshot_collected_at,
+                },
+                "quality_mode": quality_mode,
+            },
             data_quality=data_quality,
         )
 
@@ -429,10 +729,11 @@ class MicroDataCollector:
         if self._ts_pro is None:
             try:
                 import tushare as ts
-                cfg_path = os.path.join(BASE_PATH, "config.json")
-                with open(cfg_path, "r", encoding="utf-8") as f:
-                    cfg = json.load(f)
-                ts.set_token(cfg["tushare_token"])
+                from jaeger_core import get_config
+                token = get_config("tushare_token", "")
+                if not token:
+                    raise RuntimeError("missing tushare_token")
+                ts.set_token(token)
                 self._ts_pro = ts.pro_api()
             except Exception as e:
                 logger.warning(f"Tushare 不可用,降级: {e}")
@@ -443,33 +744,39 @@ class MicroDataCollector:
         snap = StockMicroSnapshot(ts_code=ts_code, name=(base_extras or {}).get("name", ""))
         if base_extras:
             snap = StockMicroSnapshot.from_pipeline_extras(ts_code, base_extras)
+        cached_snapshot = load_intraday_micro_snapshot(ts_code)
+        if cached_snapshot:
+            _apply_snapshot_payload(snap, cached_snapshot)
+            snap.snapshot_source = "cache"
+            snap.snapshot_collected_at = str(cached_snapshot.get("collected_at", "") or "")
 
         stock_id = ts_code.split(".")[0]
 
         kpl = self._get_kpl()
         if kpl:
-            try:
-                rb = kpl.get_red_ball(stock_id)
-                if rb and isinstance(rb.get("trend"), list) and len(rb["trend"]) >= 2:
-                    self._fill_from_redball_trend(snap, rb["trend"])
-            except Exception: pass
-
-            try:
-                pool = kpl.get_limit_up_pool()
-                self._fill_seal_from_pool(snap, pool, stock_id)
-            except Exception: pass
-
-            try:
-                au = kpl.get_auction_bid(stock_id)
-                if au and isinstance(au.get("bid"), list):
-                    self._fill_auction(snap, au)
-            except Exception: pass
+            live_snapshot = build_intraday_micro_snapshot(kpl, ts_code, name=snap.name)
+            if live_snapshot:
+                _apply_snapshot_payload(snap, live_snapshot)
+                saved_snapshot = save_intraday_micro_snapshot(ts_code, live_snapshot, source="nightly_lupm")
+                if saved_snapshot:
+                    snap.snapshot_source = "cache+kpl_live" if cached_snapshot else "kpl_live"
+                    snap.snapshot_collected_at = str(saved_snapshot.get("collected_at", "") or snap.snapshot_collected_at)
 
         pro = self._get_tushare()
         if pro:
             try:
                 self._fill_from_tushare(snap, pro)
             except Exception: pass
+
+        enriched_snapshot = _snapshot_payload_from_stock(snap)
+        if _snapshot_has_data(enriched_snapshot):
+            saved_snapshot = save_intraday_micro_snapshot(ts_code, enriched_snapshot, source="nightly_lupm_enriched")
+            if saved_snapshot:
+                source_parts = [part for part in snap.snapshot_source.split("+") if part]
+                if "tushare" not in source_parts:
+                    source_parts.append("tushare")
+                snap.snapshot_source = "+".join(source_parts) if source_parts else "tushare"
+                snap.snapshot_collected_at = str(saved_snapshot.get("collected_at", "") or snap.snapshot_collected_at)
 
         return snap
 
@@ -505,11 +812,45 @@ class MicroDataCollector:
             items = group if isinstance(group, list) else []
             for item in items:
                 if isinstance(item, list) and len(item) > 6 and str(item[0]) == stock_id:
-                    try:
-                        snap.is_limit_up = True
-                        snap.seal_buy_qty = float(item[6] or 0)
-                    except: pass
+                    MicroDataCollector._fill_limitup_row(snap, item)
                     return
+
+    @staticmethod
+    def _fill_seal_from_performance(snap: StockMicroSnapshot, perf: Optional[Dict[str, Any]], stock_id: str):
+        if not perf or "info" not in perf:
+            return
+        for group in perf.get("info", []):
+            items = group if isinstance(group, list) else []
+            for item in items:
+                if isinstance(item, list) and len(item) > 6 and str(item[0]) == stock_id:
+                    MicroDataCollector._fill_limitup_row(snap, item)
+                    return
+
+    @staticmethod
+    def _fill_limitup_row(snap: StockMicroSnapshot, item: List[Any]):
+        snap.is_limit_up = True
+        try:
+            snap.seal_buy_qty = float(item[6] or 0)
+        except Exception:
+            pass
+        try:
+            snap.open_count_today = int(item[16] or 0)
+        except Exception:
+            pass
+        try:
+            seal_timestamp = int(item[4] or 0)
+            if seal_timestamp > 0:
+                dt = datetime.fromtimestamp(seal_timestamp)
+                close_dt = dt.replace(hour=15, minute=0, second=0, microsecond=0)
+                snap.seal_minutes_to_close = max(0.0, (close_dt - dt).total_seconds() / 60.0)
+                if snap.vol_5min_pre_seal is None and dt.hour >= 9 and dt.minute >= 30 and len(item) > 11:
+                    total_amount = float(item[11] or 0)
+                    market_open = dt.replace(hour=9, minute=30, second=0, microsecond=0)
+                    elapsed_minutes = max(1.0, (dt - market_open).total_seconds() / 60.0)
+                    if total_amount > 0:
+                        snap.vol_5min_pre_seal = total_amount / elapsed_minutes * 5.0
+        except Exception:
+            pass
 
     @staticmethod
     def _fill_auction(snap: StockMicroSnapshot, au: Dict[str, Any]):
@@ -517,8 +858,12 @@ class MicroDataCollector:
         total_vol = 0.0
         for b in bid:
             try:
-                if isinstance(b, dict): total_vol += float(b.get("vol", b.get("v", 0)) or 0)
-            except: pass
+                if isinstance(b, dict):
+                    total_vol += float(b.get("vol", b.get("v", 0)) or 0)
+                elif isinstance(b, list) and len(b) >= 4:
+                    total_vol += float(b[3] or 0)
+            except:
+                pass
         if total_vol > 0: snap.auction_volume = total_vol
 
     @staticmethod
@@ -579,6 +924,20 @@ def apply_lupm_to_candidates(candidates: List[Dict[str, Any]]) -> List[Dict[str,
             c["lupm_score"] = report.lupm_score
             c["lupm_overnight"] = report.overnight_premium_score
             c["lupm_data_quality"] = report.data_quality
+            c["lupm_snapshot_source"] = report.components.get("snapshot", {}).get("source", "")
+            c["lupm_snapshot_collected_at"] = report.components.get("snapshot", {}).get("collected_at", "")
+            c["lupm_quality_mode"] = report.components.get("quality_mode", "")
+            c["lupm_spi_mode"] = report.components.get("spi", {}).get("mode", "none")
+            c["lupm_factor_availability"] = {
+                "tar": bool(report.components.get("tar", {}).get("available", False)),
+                "fcr": bool(report.components.get("fcr", {}).get("available", False)),
+                "spi": bool(report.components.get("spi", {}).get("available", False)),
+            }
+            c["lupm_factor_reasons"] = {
+                "tar": report.components.get("tar", {}).get("reason", "ok"),
+                "fcr": report.components.get("fcr", {}).get("reason", "ok"),
+                "spi": report.components.get("spi", {}).get("reason", "ok"),
+            }
             if report.data_quality >= 0.5:
                 c["lupm_effective_score"] = report.lupm_score
                 c["lupm_status"] = "usable"

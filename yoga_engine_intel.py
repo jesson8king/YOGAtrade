@@ -14,13 +14,20 @@
 职责: 回答"大盘环境如何？有什么情报？" → 写入 yoga_state
 ============================================================
 """
-import os, time, sys, datetime
+import os, time, sys, datetime, tempfile
 
 BASE_PATH = os.environ.get('YOGA_BASE_PATH', '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base')
+ENABLE_NARRATIVE_MINING = False
+ENABLE_GLOBAL_LINKAGE = False
 sys.path.insert(0, BASE_PATH)
 
 import yoga_state
-from yoga_runtime import run_python_script
+from yoga_runtime import (
+    resolve_python_interpreter,
+    run_python_script,
+    task_status_is_ok,
+    write_task_status,
+)
 
 def _log(msg):
     print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] 📡 [Intel] {msg}", flush=True)
@@ -28,14 +35,32 @@ def _log(msg):
 
 def _run(script, args="", timeout=300):
     """Run child module with reliable missing-script, timeout and exit-code handling."""
-    result = run_python_script(script, args, timeout=timeout, cwd=BASE_PATH, python=sys.executable, log=_log)
+    status_fd, status_path = tempfile.mkstemp(prefix="yoga_task_status_", suffix=".json")
+    os.close(status_fd)
+    try:
+        result = run_python_script(
+            script,
+            args,
+            timeout=timeout,
+            cwd=BASE_PATH,
+            python=sys.executable,
+            log=_log,
+            task_status_file=status_path,
+        )
+    finally:
+        if os.path.exists(status_path):
+            try:
+                os.remove(status_path)
+            except OSError:
+                pass
+    ok = task_status_is_ok(result.task_status) if result.task_status else result.ok
     if result.timed_out:
         _log(f"❌ {script} 超时({timeout}s)，已终止进程组")
     elif result.missing:
         _log(f"❌ 缺少脚本: {result.missing}")
-    elif not result.ok:
+    elif not ok:
         _log(f"❌ {script} 失败 exit={result.returncode}")
-    return result.ok
+    return ok
 
 
 # ============================================================
@@ -130,12 +155,14 @@ def compile_morning():
         except Exception as e:
             _log(f"[V26] KPL编译失败(降级): {e}")
 
-    # 全球联动检测
-    try:
-        _log("全球联动信号检测...")
-        _run("jaeger_global_linkage.py", timeout=180)
-    except Exception as e:
-        _log(f"联动检测失败: {e}")
+    if ENABLE_GLOBAL_LINKAGE:
+        try:
+            _log("全球联动信号检测...")
+            _run("jaeger_global_linkage.py", timeout=180)
+        except Exception as e:
+            _log(f"联动检测失败: {e}")
+    else:
+        _log("全球联动策略已停用，跳过联动检测")
 
     # Feed 编译
     try:
@@ -248,9 +275,12 @@ def compile_evening():
     ok = _run("jaeger_news_radar.py", timeout=900) and ok
     ok = _run("jaeger_datasource_doctor.py", "--push", timeout=300) and ok
 
-    # 修复4: 盘后追加联动检测（日间新闻触发）
-    _log("全球联动信号更新(盘后)...")
-    ok = _run("jaeger_global_linkage.py", timeout=180) and ok
+    if ENABLE_GLOBAL_LINKAGE:
+        # 修复4: 盘后追加联动检测（日间新闻触发）
+        _log("全球联动信号更新(盘后)...")
+        ok = _run("jaeger_global_linkage.py", timeout=180) and ok
+    else:
+        _log("全球联动策略已停用，跳过盘后联动更新")
 
     # V21: 决策日志自动回测
     try:
@@ -447,6 +477,9 @@ def run_pick_result():
 
 def run_narrative_mine():
     """V14.4 叙事选股: 从消息预判中挖掘候选股"""
+    if not ENABLE_NARRATIVE_MINING:
+        _log("叙事选股策略已停用，跳过挖掘")
+        return True
     _log("🔮 叙事选股挖掘...")
     ok = _run("jaeger_narrative_miner.py", timeout=300)
     if ok:
@@ -600,6 +633,9 @@ def run_emotion_phase():
 
 def run_linkage():
     """全球联动信号检测"""
+    if not ENABLE_GLOBAL_LINKAGE:
+        _log("全球联动策略已停用，跳过检测")
+        return True
     _log("全球联动信号检测...")
     return _run("jaeger_global_linkage.py", timeout=180)
 
@@ -712,9 +748,10 @@ def run_kpl_collector_start():
                 pass  # 进程已死或PID文件损坏，继续启动新实例
         # --- 后台启动 ---
         log_path = os.path.join(base_dir, "logs", "kpl_collector.log")
+        runtime_python = resolve_python_interpreter(sys.executable, cwd=base_dir)
         with open(log_path, "a") as log_f:
             proc = subprocess.Popen(
-                ["python3", "kaipanla_collector.py"],
+                [runtime_python, "kaipanla_collector.py"],
                 cwd=base_dir,
                 stdout=log_f, stderr=subprocess.STDOUT,
                 start_new_session=True  # 脱离父进程组,不被scheduler kill
@@ -926,10 +963,26 @@ def run_signal_enrich():
     _log("💎 V23 信号富化...")
     try:
         from yoga_feature_enricher import run_enrichment
-        run_enrichment()
-        _log("✅ 信号富化完成")
+        result = run_enrichment()
+        if isinstance(result, dict):
+            status_name = str(result.get("status", "success"))
+            message = (
+                f"signal enrich status={status_name} "
+                f"processed={result.get('processed', 0)} remaining={result.get('remaining', 0)}"
+            )
+            write_task_status(status_name, message, result=result)
+            if status_name == "budget_completed":
+                _log("✅ 信号富化本轮预算完成，等待下轮续跑")
+            elif status_name == "skipped":
+                _log("✅ 无新增信号需要富化")
+            else:
+                _log("✅ 信号富化完成")
+        else:
+            write_task_status("skipped", "signal enrich skipped with no new signals")
+            _log("✅ 无新增信号需要富化")
         return True
     except Exception as e:
+        write_task_status("failed", f"signal enrich failed: {e}")
         _log(f"⚠️ 信号富化失败: {e}")
         return False
 
@@ -937,6 +990,99 @@ def run_schema_guard():
     """P0 数据契约校验: 关键track文件schema检查"""
     _log("🛡️ 数据契约校验(P0)...")
     return _run("yoga_track_schema_guard.py", timeout=90)
+
+
+def run_sbvb_shadow():
+    """SBVB: post-close shadow-only signal log."""
+    from datetime import datetime
+    from yoga_sector_bottom_volume_break import run_shadow
+
+    now = datetime.now()
+    target_date = now.strftime("%Y%m%d")
+    is_weekday = now.weekday() < 5
+    payload = run_shadow(target_date if is_weekday else "", True, strict_date=is_weekday)
+    counters = payload.get("counters", {})
+    print(
+        "[sbvb-shadow] "
+        f"date={payload.get('date')} "
+        f"candidates={counters.get('candidate_count', 0)} "
+        f"near_misses={counters.get('near_miss_count', 0)} "
+        f"output={payload.get('output_path', '')}"
+    )
+    return True
+
+
+def run_sbvb_replay():
+    """SBVB: replay shadow candidates once future daily bars exist."""
+    from yoga_sector_bottom_volume_break import run_replay
+
+    payload = run_replay("", True)
+    print(
+        "[sbvb-replay] "
+        f"date={payload.get('date')} "
+        f"ready={payload.get('ready_count', 0)} "
+        f"partial={payload.get('partial_count', 0)} "
+        f"pending={payload.get('pending_count', 0)} "
+        f"output={payload.get('output_path', '')}"
+    )
+    return True
+
+
+def run_catalyst_shadow():
+    """Catalyst hunter selected-rule shadow observations."""
+    from yoga_catalyst_hunter_shadow import run_shadow
+
+    payload = run_shadow("", True, 15)
+    summary = payload.get("summary", {})
+    print(
+        "[catalyst-shadow] "
+        f"date={payload.get('date')} "
+        f"ready={summary.get('shadow_ready_count', 0)} "
+        f"filtered={summary.get('filtered_count', 0)} "
+        f"proxy={summary.get('proxy_observe_count', 0)} "
+        f"output={payload.get('output_path', '')}"
+    )
+    return True
+
+
+def run_catalyst_t1t2_replay():
+    """Catalyst hunter T+1/T+2 target replay."""
+    from yoga_catalyst_t1t2_replay import build_replay, write_json_atomic
+
+    payload = build_replay()
+    track_path = os.path.join(BASE_PATH, "track")
+    out_path = os.path.join(track_path, "catalyst_t1t2_replay_latest.json")
+    write_json_atomic(out_path, payload)
+    payload["output_path"] = out_path
+    shadow = (payload.get("summary") or {}).get("activity_pullback_shadow", {})
+    print(
+        "[catalyst-t1t2-replay] "
+        f"ready={shadow.get('ready_count', 0)} "
+        f"hit3_t2={shadow.get('hit_3pct_t2_rate')} "
+        f"stop3_t2={shadow.get('stop_3pct_t2_rate')} "
+        f"output={out_path}"
+    )
+    return True
+
+
+def run_catalyst_walk_forward():
+    """Catalyst hunter walk-forward acceptance monitor."""
+    from yoga_catalyst_walk_forward import build_report, write_json_atomic
+
+    payload = build_report()
+    track_path = os.path.join(BASE_PATH, "track")
+    out_path = os.path.join(track_path, "catalyst_walk_forward_latest.json")
+    write_json_atomic(out_path, payload)
+    payload["output_path"] = out_path
+    summary = payload.get("summary", {})
+    print(
+        "[catalyst-walk-forward] "
+        f"decision={payload.get('operation_decision')} "
+        f"ready={summary.get('ready_count', 0)} "
+        f"live_dates={summary.get('live_date_count', 0)} "
+        f"output={out_path}"
+    )
+    return True
 
 
 if __name__ == '__main__':
@@ -1003,6 +1149,11 @@ if __name__ == '__main__':
         'pattern-scan': lambda: __import__('yoga_pattern_scanner').scan(),  # V22: 全A股模式扫描
         'confluence': lambda: __import__('yoga_confluence').run_confluence(),  # V22: 三河汇流
         'shadow-trade': lambda: __import__('yoga_shadow_trade').scan_shadow_signals(),  # V22: 龙虎榜跟单
+        'sbvb-shadow': run_sbvb_shadow,  # SBVB: 板块底部倍量 shadow-only
+        'sbvb-replay': run_sbvb_replay,  # SBVB: T+1/T+3/T+5 shadow replay
+        'catalyst-shadow': run_catalyst_shadow,  # Catalyst: selected-rule shadow-only
+        'catalyst-t1t2-replay': run_catalyst_t1t2_replay,  # Catalyst: T+1/T+2 target replay
+        'catalyst-walk-forward': run_catalyst_walk_forward,  # Catalyst: live shadow acceptance
         # V23: 高阶蒸馏
         'distill-correct': lambda: __import__('yoga_distill_engine').run_correction(),
         'distill-cross': lambda: __import__('yoga_distill_engine').run_cross_validation(),

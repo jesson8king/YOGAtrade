@@ -54,7 +54,7 @@ MODULE = 'Orchestrator'
 
 ORCHESTRATOR_FILE = os.path.join(TRACK_PATH, 'position_plan.json')
 REGIME_FILE       = os.path.join(BASE_PATH,  'regime_today.json')
-CONFLUENCE_FILE   = os.path.join(TRACK_PATH, 'confluence_today.json')
+CONFLUENCE_FILE   = os.path.join(TRACK_PATH, 'position_confluence_today.json')
 POSITIONS_FILE    = os.path.join(TRACK_PATH, 'positions.json')
 CACHE_FILE        = os.path.join(BASE_PATH,  'basic_cache.csv')
 
@@ -264,7 +264,7 @@ except ImportError:
             m = sum(a)/len(a)
             return (sum((x-m)**2 for x in a)/len(a))**0.5
 
-CONFLUENCE_FILE = os.path.join(TRACK_PATH, 'confluence_today.json')
+CONFLUENCE_FILE = os.path.join(TRACK_PATH, 'position_confluence_today.json')
 WATCH_LIST_FILE = os.path.join(TRACK_PATH, 'watch_list.json')
 
 SIGNAL_SOURCES = {
@@ -596,14 +596,15 @@ if __name__ == '__main__':
     try:
         today = get_today_str()
 
-        # ── 第一阶段：如果 confluence_today.json 不存在或过期，先跑共振 ──
-        conf_data = safe_json_load(CONFLUENCE_FILE, {})
-        if not conf_data or conf_data.get('date') != today:
-            log("=" * 60, module=MODULE)
-            log(f"🔀 [Phase 1] 先执行共振分析（confluence_today 缺失）| {today}", module=MODULE)
-            log("=" * 60, module=MODULE)
-            conf_engine = ConfluenceEngine()
-            conf_data = conf_engine.run()
+        # ── 第一阶段：严格 V22 Confluence 已接管时，不再运行旧共振注入 ──
+        v22_file = os.path.join(TRACK_PATH, f'confluence_{today}.json')
+        v22_conf = safe_json_load(v22_file, {})
+        if v22_conf.get('selection_mode') != 'strict_multi_river_no_fallback':
+            log("  ⚠️ strict V22 confluence 缺失，跳过旧共振注入，交由 Pipeline 回退", module=MODULE)
+            sys.exit(0)
+
+        log("  ✅ strict V22 confluence 已接管，跳过旧共振注入", module=MODULE)
+        conf_data = {'date': today, 'confluence': []}
 
         # ── 第二阶段：仓位编排 ──
         log("=" * 60, module=MODULE)

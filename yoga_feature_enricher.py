@@ -25,6 +25,8 @@ TRACK = os.path.join(BASE, 'track')
 sys.path.insert(0, BASE)
 
 MODULE = 'FeatureEnricher'
+ENRICHMENT_RUNTIME_BUDGET_SEC = 480
+ENRICHMENT_SAVE_EVERY = 10
 
 # ── Tushare 初始化 ──────────────────────────────
 try:
@@ -400,6 +402,17 @@ def enrich_signal(signal: dict) -> dict:
     return signal
 
 
+def _merge_and_save_enriched(out_path: str, existing_df: pd.DataFrame | None, enriched: list[dict]) -> pd.DataFrame:
+    new_df = pd.DataFrame(enriched)
+    if existing_df is not None and not existing_df.empty:
+        df = pd.concat([existing_df, new_df], ignore_index=True)
+        df = df.drop_duplicates(subset=['ts_code', 'date'], keep='last')
+    else:
+        df = new_df
+    df.to_csv(out_path, index=False, encoding='utf-8-sig')
+    return df
+
+
 def run_enrichment(test_mode=False):
     """主入口: 富化所有信号"""
     log("=" * 60, module=MODULE)
@@ -452,15 +465,52 @@ def run_enrichment(test_mode=False):
     
     signals_to_process = new_signals if not test_mode else unique_signals[:5] if test_mode else new_signals
     log(f"🔄 本次富化: {len(signals_to_process)} 条{'(增量)' if new_signals else ''}")
-    
+    log(f"⏱️ 本轮预算: {ENRICHMENT_RUNTIME_BUDGET_SEC}s | 分段落盘: 每{ENRICHMENT_SAVE_EVERY}条", module=MODULE)
+
     # 逐条富化
+    started_at = time.time()
     enriched = []
+    base_df = None
+    if existing_keys and not test_mode:
+        try:
+            base_df = pd.read_csv(out_path)
+        except Exception:
+            base_df = pd.DataFrame()
+
+    def _flush_progress() -> pd.DataFrame:
+        if not enriched:
+            return base_df if base_df is not None else pd.DataFrame()
+        return _merge_and_save_enriched(out_path, base_df, enriched)
+
     for idx, sig in enumerate(signals_to_process):
         if (idx + 1) % 20 == 0:
             log(f"  进度: {idx+1}/{len(signals_to_process)} ({sig['ts_code']} {sig['name']})")
         
         result = enrich_signal(sig)
         enriched.append(result)
+
+        if len(enriched) % ENRICHMENT_SAVE_EVERY == 0 and not test_mode:
+            snapshot_df = _flush_progress()
+            log(
+                f"💾 分段保存: 已累计 {len(snapshot_df)} 条 | 本轮完成 {len(enriched)}/{len(signals_to_process)}",
+                module=MODULE,
+            )
+
+        if not test_mode and time.time() - started_at >= ENRICHMENT_RUNTIME_BUDGET_SEC:
+            snapshot_df = _flush_progress()
+            remaining = max(len(signals_to_process) - len(enriched), 0)
+            log("⏸️ 达到时间预算，先保存进度并留待下轮继续", module=MODULE)
+            log(
+                f"✅ 本轮富化完成: {len(enriched)} 条，剩余 {remaining} 条待下轮续跑 → {out_path}",
+                module=MODULE,
+            )
+            return {
+                "status": "budget_completed",
+                "processed": len(enriched),
+                "remaining": remaining,
+                "saved_rows": int(len(snapshot_df)),
+                "out_path": out_path,
+            }
     
     # [V23.1] 增量追加: 合并已有数据
     if existing_keys and not test_mode:
@@ -505,7 +555,13 @@ def run_enrichment(test_mode=False):
         log(f"    LOSS: {total-wins} ({(total-wins)/total*100:.1f}%)")
     
     log(f"\n  API调用总数: {_api_call_count}")
-    return df
+    return {
+        "status": "success" if enriched else "skipped",
+        "processed": len(enriched),
+        "remaining": 0,
+        "saved_rows": int(len(df)),
+        "out_path": out_path,
+    }
 
 
 if __name__ == '__main__':

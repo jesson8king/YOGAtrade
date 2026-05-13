@@ -1,0 +1,612 @@
+"""
+Jaeger 行情中转服务 v4 - 腾讯行情源 + 真实外盘/内盘资金流 + 东方财富5分钟K线
+
+升级说明（v3 → v4）：
+  1. 新增 /api/kline/minute 接口
+     - 数据源：东方财富免费接口（无需账号，实时5分钟K线）
+     - 支持批量请求多只股票
+     - 返回标准化格式：[时间, 开, 高, 低, 收, 量, 额]
+     - 支持 klt 参数：1=1分钟, 5=5分钟, 15=15分钟, 30=30分钟, 60=60分钟
+  
+  2. 新增 /api/kline/history 接口
+     - 东方财富历史K线（支持复权）
+     - 用于策略脚本补拉近期数据
+  
+  3. /api/tushare 接口已内置（v3末尾追加）
+  
+  4. 优化快照并发：snapshot_all 支持最多 200 只批量请求
+
+东方财富接口说明：
+  secid 格式：1.600519（上证）/ 0.000001（深证）
+  klt：K线类型（1/5/15/30/60/101=日/102=周/103=月）
+  fqt：复权类型（0=不复权, 1=前复权, 2=后复权）
+  lmt：最大条数（默认100，最大3000）
+
+  API URL:
+    http://push2.eastmoney.com/api/qt/stock/kline/get
+    ?secid=1.600519&klt=5&fqt=0&lmt=240
+    &fields1=f1,f2,f3,f4,f5,f6
+    &fields2=f51,f52,f53,f54,f55,f56,f57,f58
+
+  响应中 klines 字段：每条格式
+    "2026-03-15 14:55,1565.24,1570.51,1564.80,1566.01,3587,559834688"
+    字段：时间,开盘,收盘,最高,最低,成交量(手),成交额(元)
+"""
+
+from flask import Flask, jsonify, request
+import subprocess
+import requests as _requests
+import time
+import re
+import datetime
+import threading
+
+app = Flask(__name__)
+
+API_SECRET = 'jaeger_2026_zygz'
+_cache = {}
+CACHE_TTL = 8   # 快照缓存8秒
+KLINE_CACHE_TTL = 60  # K线缓存60秒（5分钟图一分钟更新一次就够）
+
+
+# ══════════════════════════════════════════════
+# 基础工具
+# ══════════════════════════════════════════════
+
+def check_auth():
+    token = request.headers.get('X-Auth-Token', '') or request.args.get('token', '')
+    return token == API_SECRET
+
+
+def get_cached(key, fetch_func, ttl=CACHE_TTL):
+    now = time.time()
+    if key in _cache:
+        if now - _cache[key]['time'] < ttl:
+            return _cache[key]['data']
+    data = fetch_func()
+    _cache[key] = {'time': now, 'data': data}
+    return data
+
+
+def fetch_qq_batch(codes_str: str) -> str:
+    """用 curl 调腾讯行情，GBK 解码"""
+    try:
+        result = subprocess.run(
+            ['/usr/bin/curl', '-s', '--connect-timeout', '15', '--max-time', '30',
+             f'http://qt.gtimg.cn/q={codes_str}'],
+            capture_output=True, timeout=35
+        )
+        return result.stdout.decode('gbk', errors='replace')
+    except Exception as e:
+        print(f'curl error: {e}')
+        return ''
+
+
+def parse_qq_line(line: str) -> dict | None:
+    """解析腾讯行情单行，v3/v4 包含外盘内盘"""
+    if not line:
+        return None
+    if line.startswith('v_sh'):
+        prefix = 'sh'
+    elif line.startswith('v_sz'):
+        prefix = 'sz'
+    else:
+        return None
+
+    match = re.match(r'v_\w+="(.+)"', line.strip())
+    if not match:
+        return None
+
+    parts = match.group(1).split('~')
+    if len(parts) < 30:
+        return None
+
+    try:
+        price = float(parts[3]) if parts[3] else 0.0
+        code  = parts[2] if parts[2] else parts[1]
+    except (IndexError, ValueError):
+        return None
+
+    def _f(idx, default=0.0):
+        try:
+            v = parts[idx]
+            return float(v) if v else default
+        except (IndexError, ValueError):
+            return default
+
+    def _i(idx, default=0):
+        try:
+            v = parts[idx]
+            return int(float(v)) if v else default
+        except (IndexError, ValueError):
+            return default
+
+    return {
+        'code':          code,
+        'name':          parts[1] if len(parts) > 1 else '',
+        'price':         price,
+        'pre_close':     _f(4),
+        'open':          _f(5),
+        'volume':        _i(6),
+        'buy_vol':       _i(7),        # 外盘
+        'sell_vol':      _i(8),        # 内盘
+        'high':          _f(33),
+        'low':           _f(34),
+        'amount':        _f(37),       # 万元
+        'turnover_rate': _f(38),
+        'circ_mv':       _f(44),       # 亿元
+        'total_mv':      _f(45),
+        'limit_up':      _f(47),
+        'limit_down':    _f(48),
+    }
+
+
+def build_qq_codes(symbol_list: list) -> str:
+    """代码转腾讯格式"""
+    result = []
+    for s in symbol_list:
+        s = str(s).strip().lower()
+        if s.startswith('sh') or s.startswith('sz'):
+            result.append(s)
+        elif s == '000001' or s.startswith('0') or s.startswith('3'):
+            result.append('sz' + s)
+        elif s.startswith('6') or s.startswith('9'):
+            result.append('sh' + s)
+        else:
+            result.append('sh' + s)
+    return ','.join(result)
+
+
+# ══════════════════════════════════════════════
+# 东方财富 K线工具
+# ══════════════════════════════════════════════
+
+def _to_eastmoney_secid(code: str) -> str:
+    """
+    将 6位代码 或 ts_code 转为东方财富 secid 格式。
+    上证：1.600519  深证：0.000001
+    """
+    code = str(code).strip()
+    # 去掉后缀
+    if '.' in code:
+        num, mkt = code.split('.')
+        if mkt.upper() == 'SH':
+            return f'1.{num}'
+        else:
+            return f'0.{num}'
+    # 纯6位
+    if code.startswith('6') or code.startswith('9'):
+        return f'1.{code}'
+    return f'0.{code}'
+
+
+def fetch_eastmoney_kline(code: str, klt: int = 5, lmt: int = 240, fqt: int = 0) -> list:
+    """
+    从东方财富拉取 K 线数据。
+
+    参数：
+      code: 股票代码（6位数字、ts_code、或 secid 格式）
+      klt:  K线类型（1/5/15/30/60）
+      lmt:  最大条数
+      fqt:  复权（0不复权/1前复权/2后复权）
+
+    返回：
+      [{'time': '2026-03-15 14:55',
+        'open': 1565.24, 'high': 1570.51, 'low': 1564.80, 'close': 1566.01,
+        'volume': 3587, 'amount': 559834688}, ...]
+      按时间升序排列。
+    """
+    secid = _to_eastmoney_secid(code)
+    url = 'http://push2.eastmoney.com/api/qt/stock/kline/get'
+    params = {
+        'secid':   secid,
+        'klt':     klt,
+        'fqt':     fqt,
+        'lmt':     lmt,
+        'fields1': 'f1,f2,f3,f4,f5,f6',
+        'fields2': 'f51,f52,f53,f54,f55,f56,f57,f58',
+        'cb':      '',
+    }
+    try:
+        resp = _requests.get(url, params=params, timeout=10)
+        resp.raise_for_status()
+        j = resp.json()
+
+        klines_raw = j.get('data', {})
+        if klines_raw is None:
+            return []
+        klines_raw = klines_raw.get('klines', [])
+        if not klines_raw:
+            return []
+
+        result = []
+        for item in klines_raw:
+            parts = item.split(',')
+            if len(parts) < 7:
+                continue
+            try:
+                result.append({
+                    'time':   parts[0],
+                    'open':   float(parts[1]),
+                    'close':  float(parts[2]),
+                    'high':   float(parts[3]),
+                    'low':    float(parts[4]),
+                    'volume': int(float(parts[5])),    # 手
+                    'amount': float(parts[6]),          # 元
+                })
+            except (ValueError, IndexError):
+                continue
+
+        return result  # 已是升序（东方财富默认）
+
+    except Exception as e:
+        print(f'[EastMoney] fetch {code} klt={klt} error: {e}')
+        return []
+
+
+# ══════════════════════════════════════════════
+# 原有路由（保持 v3 完全兼容）
+# ══════════════════════════════════════════════
+
+@app.route('/health', methods=['GET'])
+def health():
+    return jsonify({'status': 'ok', 'time': datetime.datetime.now().isoformat()})
+
+
+@app.route('/api/test', methods=['GET', 'POST'])
+def test_fetch():
+    if not check_auth():
+        return jsonify({'error': 'unauthorized'}), 401
+    test_codes = 'sh000001,sz000001,sh600519,sz000858,sz300750'
+    raw = fetch_qq_batch(test_codes)
+    results = []
+    for line in raw.strip().split('\n'):
+        parsed = parse_qq_line(line.strip())
+        if parsed:
+            results.append(parsed)
+    return jsonify({
+        'count':  len(results),
+        'time':   datetime.datetime.now().isoformat(),
+        'data':   results
+    })
+
+
+def _do_snapshot_batch(codes_list: list) -> list:
+    all_data = []
+    batch_size = 80
+    for i in range(0, len(codes_list), batch_size):
+        batch    = codes_list[i:i + batch_size]
+        qq_codes = build_qq_codes(batch)
+        raw      = fetch_qq_batch(qq_codes)
+        for line in raw.strip().split('\n'):
+            parsed = parse_qq_line(line.strip())
+            if parsed:
+                all_data.append(parsed)
+        if i + batch_size < len(codes_list):
+            time.sleep(0.1)
+    return all_data
+
+
+@app.route('/api/snapshot/batch', methods=['POST'])
+def snapshot_batch():
+    if not check_auth():
+        return jsonify({'error': 'unauthorized'}), 401
+    req = request.get_json()
+    if not req:
+        return jsonify({'error': 'invalid json'}), 400
+    codes_list = req.get('codes', [])
+    if not codes_list:
+        return jsonify({'error': 'codes is empty'}), 400
+    all_data = _do_snapshot_batch(codes_list)
+    return jsonify({
+        'count': len(all_data),
+        'time':  datetime.datetime.now().isoformat(),
+        'data':  all_data
+    })
+
+
+@app.route('/api/snapshot/full', methods=['POST'])
+def snapshot_full():
+    return snapshot_batch()
+
+
+@app.route('/api/snapshot/all', methods=['GET'])
+def snapshot_all():
+    if not check_auth():
+        return jsonify({'error': 'unauthorized'}), 401
+    codes_param = request.args.get('codes', '')
+    if not codes_param:
+        return jsonify({'error': 'codes parameter required'}), 400
+    codes_list = [c.strip() for c in codes_param.split(',')]
+    def fetch():
+        return _do_snapshot_batch(codes_list)
+    data = get_cached(f'all_{codes_param}', fetch)
+    return jsonify({
+        'count': len(data),
+        'time':  datetime.datetime.now().isoformat(),
+        'data':  data
+    })
+
+
+@app.route('/api/proxy', methods=['POST'])
+def api_proxy():
+    if not check_auth():
+        return jsonify({'error': 'auth'}), 403
+    body = request.json or {}
+    url  = body.get('url', '')
+    params = body.get('params', {})
+    if not url:
+        return jsonify({'error': 'missing url'}), 400
+    try:
+        resp = _requests.get(url, params=params, timeout=15)
+        try:
+            return jsonify(resp.json())
+        except Exception:
+            return resp.text, resp.status_code
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/fundflow/batch', methods=['POST'])
+def fundflow_batch():
+    """资金流向接口 v3 - 外盘/内盘真实数据"""
+    if not check_auth():
+        return jsonify({'error': 'unauthorized'}), 401
+    req = request.get_json()
+    if not req:
+        return jsonify({'error': 'invalid json'}), 400
+    codes_list = req.get('codes', [])
+    if not codes_list:
+        return jsonify({'error': 'codes empty'}), 400
+
+    all_data = []
+    batch_size = 80
+
+    for i in range(0, len(codes_list), batch_size):
+        batch    = codes_list[i:i + batch_size]
+        qq_codes = build_qq_codes(batch)
+        raw      = fetch_qq_batch(qq_codes)
+
+        for line in raw.strip().split('\n'):
+            parsed = parse_qq_line(line.strip())
+            if not parsed:
+                continue
+            price      = parsed.get('price', 0)
+            pre_close  = parsed.get('pre_close', 0)
+            circ_mv    = parsed.get('circ_mv', 0)
+            amount_wan = parsed.get('amount', 0)
+            buy_vol    = parsed.get('buy_vol', 0)
+            sell_vol   = parsed.get('sell_vol', 0)
+            total_vol  = parsed.get('volume', 0)
+            circ_mv_wan = circ_mv * 10000
+
+            if buy_vol > 0 or sell_vol > 0:
+                avg_price   = (price + pre_close) / 2 if price > 0 and pre_close > 0 else price
+                net_vol     = buy_vol - sell_vol
+                net_vol_pct = net_vol / total_vol * 100 if total_vol > 0 else 0.0
+                main_net    = round(net_vol * avg_price * 100 / 10000, 2)
+                main_pct    = round(main_net / circ_mv_wan * 100, 4) if circ_mv_wan > 0 else 0.0
+                all_data.append({
+                    'code': parsed['code'], 'buy_vol': buy_vol, 'sell_vol': sell_vol,
+                    'net_vol': net_vol, 'net_vol_pct': round(net_vol_pct, 2),
+                    'main_net': main_net, 'main_pct': main_pct,
+                    'retail_net': 0.0, 'retail_pct': 0.0,
+                    'total': round(amount_wan, 2), 'estimated': False,
+                })
+            else:
+                pct = (price - pre_close) / pre_close * 100 if pre_close > 0 else 0.0
+                extra = min(abs(pct) / 100 * 2, 0.10)
+                if pct > 0.05:
+                    mr = 0.55 + extra
+                elif pct < -0.05:
+                    mr = -0.45 - extra
+                else:
+                    mr = 0.0
+                est_net = round(amount_wan * mr, 2)
+                est_pct = round(est_net / circ_mv_wan * 100, 4) if circ_mv_wan > 0 else 0.0
+                all_data.append({
+                    'code': parsed['code'], 'buy_vol': 0, 'sell_vol': 0,
+                    'net_vol': 0, 'net_vol_pct': 0.0,
+                    'main_net': est_net, 'main_pct': est_pct,
+                    'retail_net': 0.0, 'retail_pct': 0.0,
+                    'total': round(amount_wan, 2), 'estimated': True,
+                })
+
+        if i + batch_size < len(codes_list):
+            time.sleep(0.1)
+
+    # 统计真实 vs 估算
+    real_count = sum(1 for d in all_data if not d['estimated'])
+    est_count  = len(all_data) - real_count
+    print(f'[fundflow] {len(all_data)} 只（{real_count}只真实外内盘，{est_count}只估算）')
+
+    return jsonify({
+        'count': len(all_data),
+        'time':  datetime.datetime.now().isoformat(),
+        'data':  all_data
+    })
+
+
+# ══════════════════════════════════════════════
+# v4 新增：东方财富 K 线接口
+# ══════════════════════════════════════════════
+
+@app.route('/api/kline/minute', methods=['POST'])
+def kline_minute():
+    """
+    批量获取分钟K线（东方财富数据源）。
+
+    请求体：
+      {
+        "codes":  ["600519", "000001", "300265.SZ"],  # 支持多种格式
+        "klt":    5,      # K线类型：1/5/15/30/60（默认5）
+        "lmt":    120,    # 每只股票最多条数（默认120根≈10小时）
+        "fqt":    0       # 复权：0不复权/1前复权（默认0）
+      }
+
+    响应：
+      {
+        "count": 3,
+        "klt":   5,
+        "time":  "...",
+        "data":  {
+          "600519": [
+            {"time": "2026-03-15 14:55", "open": 1565.24, "high": 1570.51,
+             "low": 1564.80, "close": 1566.01, "volume": 3587, "amount": 559834688},
+            ...
+          ],
+          "000001": [...]
+        }
+      }
+    """
+    if not check_auth():
+        return jsonify({'error': 'unauthorized'}), 401
+
+    body = request.get_json()
+    if not body:
+        return jsonify({'error': 'invalid json'}), 400
+
+    codes = body.get('codes', [])
+    klt   = int(body.get('klt',  5))
+    lmt   = int(body.get('lmt',  120))
+    fqt   = int(body.get('fqt',  0))
+
+    if not codes:
+        return jsonify({'error': 'codes empty'}), 400
+
+    if klt not in (1, 5, 15, 30, 60):
+        return jsonify({'error': 'klt must be 1/5/15/30/60'}), 400
+
+    result = {}
+    for code in codes:
+        # 去标准化代码（去后缀，保留6位）
+        clean = str(code).split('.')[0][-6:]
+        cache_key = f'kline_{clean}_{klt}_{fqt}'
+
+        def _fetch(c=clean, k=klt, l=lmt, f=fqt):
+            return fetch_eastmoney_kline(c, klt=k, lmt=l, fqt=f)
+
+        klines = get_cached(cache_key, _fetch, ttl=KLINE_CACHE_TTL)
+        result[clean] = klines
+
+    return jsonify({
+        'count': len(result),
+        'klt':   klt,
+        'time':  datetime.datetime.now().isoformat(),
+        'data':  result
+    })
+
+
+@app.route('/api/kline/history', methods=['POST'])
+def kline_history():
+    """
+    获取历史日线 K线（东方财富数据源，前复权）。
+
+    请求体：
+      {
+        "codes": ["600519"],
+        "lmt":   250,    # 条数（默认250交易日≈1年）
+        "fqt":   1       # 复权类型（1=前复权，默认1）
+      }
+
+    适合用于：策略脚本在无本地缓存时补拉历史数据。
+    """
+    if not check_auth():
+        return jsonify({'error': 'unauthorized'}), 401
+
+    body  = request.get_json() or {}
+    codes = body.get('codes', [])
+    lmt   = int(body.get('lmt',  250))
+    fqt   = int(body.get('fqt',  1))
+
+    if not codes:
+        return jsonify({'error': 'codes empty'}), 400
+
+    result = {}
+    for code in codes:
+        clean = str(code).split('.')[0][-6:]
+        cache_key = f'hist_{clean}_{lmt}_{fqt}'
+
+        def _fetch(c=clean, l=lmt, f=fqt):
+            return fetch_eastmoney_kline(c, klt=101, lmt=l, fqt=f)  # klt=101=日线
+
+        klines = get_cached(cache_key, _fetch, ttl=300)  # 5分钟缓存
+        result[clean] = klines
+
+    return jsonify({
+        'count': len(result),
+        'time':  datetime.datetime.now().isoformat(),
+        'data':  result
+    })
+
+
+# ══════════════════════════════════════════════
+# Tushare 代理（v3 追加，保持兼容）
+# ══════════════════════════════════════════════
+
+_ts_pro  = None
+_ts_lock = threading.Lock()
+
+def _get_ts_pro():
+    global _ts_pro
+    with _ts_lock:
+        if _ts_pro is None:
+            import tushare as ts
+            token = '3ead7fef37444171131558660d8f2a6d9dff1e24457dc2e2ceea7536b122'
+            url   = 'http://lianghua.nanyangqiankun.top'
+            ts.set_token(token)
+            pro = ts.pro_api(token)
+            try:
+                pro._DataApi__http_url = url
+            except Exception:
+                pass
+            _ts_pro = pro
+        return _ts_pro
+
+
+@app.route('/api/tushare', methods=['POST'])
+def tushare_proxy():
+    """Tushare API 代理（供海外策略 VPS 调用国内 Tushare）"""
+    if not check_auth():
+        return jsonify({'error': 'auth'}), 403
+    body     = request.json or {}
+    api_name = body.get('api_name', '')
+    params   = body.get('params', {})
+    fields   = body.get('fields', '')
+    if not api_name:
+        return jsonify({'error': 'missing api_name'}), 400
+    try:
+        pro  = _get_ts_pro()
+        func = getattr(pro, api_name)
+        kw   = dict(params)
+        if fields:
+            kw['fields'] = fields
+        import pandas as pd
+        df = func(**kw)
+        if df is None or (hasattr(df, 'empty') and df.empty):
+            return jsonify({'data': [], 'count': 0})
+        # 处理 NaN（标准 JSON 不支持）
+        import json as _json
+        import math
+        records = df.to_dict(orient='records')
+        for r in records:
+            for k, v in r.items():
+                if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
+                    r[k] = None
+        return jsonify({'data': records, 'count': len(records)})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+# ══════════════════════════════════════════════
+# 启动
+# ══════════════════════════════════════════════
+
+if __name__ == '__main__':
+    print('=' * 55)
+    print('  Jaeger 行情中转服务 v4')
+    print('  ├─ 腾讯实时行情 (外盘/内盘真实数据)')
+    print('  ├─ 东方财富分钟K线 (/api/kline/minute)')
+    print('  └─ Tushare 代理 (/api/tushare)')
+    print('=' * 55)
+    app.run(host='0.0.0.0', port=5088, debug=False)

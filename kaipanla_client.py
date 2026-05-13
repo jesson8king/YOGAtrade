@@ -52,6 +52,9 @@ HEADERS = {
     "User-Agent": "Dalvik/2.1.0 (Linux; U; Android 14; V2178A Build/UP1A.231005.007)",
 }
 
+AUCTION_START = "09:15"
+AUCTION_END = "09:30"
+
 
 class KaipanlaClient:
     """开盘啦统一数据客户端"""
@@ -77,6 +80,9 @@ class KaipanlaClient:
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         self._session = requests.Session()
         self._session.headers.update(HEADERS)
+        self._monitor_assessment_path = Path(os.path.dirname(config_path)) / "track" / "kpl_full_monitor_assessment.json"
+        self._monitor_blacklist: set[str] = set()
+        self._monitor_blacklist_mtime = 0.0
         masked_user_id = self._cfg["user_id"][:3] + "***" if self._cfg.get("user_id") else "unset"
         logger.info(f"[KPL] 客户端初始化完成 | UserID={masked_user_id}")
 
@@ -115,6 +121,215 @@ class KaipanlaClient:
             f"&Token={self._cfg['token']}"
         )
 
+    def _load_monitor_blacklist(self) -> set[str]:
+        path = self._monitor_assessment_path
+        try:
+            if path.exists():
+                mtime = path.stat().st_mtime
+                if mtime != self._monitor_blacklist_mtime:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    blacklist = data.get("reliability_layers", {}).get("blacklist", [])
+                    self._monitor_blacklist = {
+                        str(item.get("label", ""))
+                        for item in blacklist
+                        if str(item.get("transport", "")) == "http_wrapper"
+                    }
+                    self._monitor_blacklist_mtime = mtime
+        except Exception as e:
+            logger.debug(f"[KPL] 读取监测黑名单失败: {e}")
+        return self._monitor_blacklist
+
+    def _is_blacklisted(self, method_name: str) -> bool:
+        return method_name in self._load_monitor_blacklist()
+
+    def _empty_payload(self, key: str, note: str) -> dict:
+        return {key: [], "_degraded": True, "_note": note}
+
+    def _is_auction_window(self) -> bool:
+        current = datetime.now().strftime("%H:%M")
+        return AUCTION_START <= current <= AUCTION_END
+
+    def _latest_completed_market_day(self) -> str:
+        day = datetime.now() - timedelta(days=1)
+        while day.weekday() >= 5:
+            day -= timedelta(days=1)
+        return day.strftime("%Y-%m-%d")
+
+    def _degraded_main_flow_from_red_ball(self, stock_id: str) -> Optional[dict]:
+        red_ball = self.get_red_ball(stock_id)
+        if not red_ball:
+            return None
+        trend = red_ball.get("trend", [])
+        if not isinstance(trend, list) or not trend:
+            return None
+        items = []
+        for idx, item in enumerate(trend):
+            if isinstance(item, list):
+                ts = item[0] if len(item) > 0 else idx
+                net = float(item[2] or 0) if len(item) > 2 else float(item[1] or 0) if len(item) > 1 else 0.0
+                amount = float(item[3] or 0) if len(item) > 3 else 0.0
+                items.append([ts, net, net, amount])
+            elif isinstance(item, dict):
+                ts = item.get("time", item.get("ts", idx))
+                net = float(item.get("net", item.get("Net", 0)) or 0)
+                amount = float(item.get("amount", item.get("Amount", 0)) or 0)
+                items.append([ts, net, net, amount])
+        if not items:
+            return None
+        return {"List": items, "_degraded": True, "_note": "derived_from_red_ball_trend"}
+
+    def _degraded_sector_auction_from_sector_list(self) -> Optional[dict]:
+        sectors = self.get_sector_list()
+        if not sectors:
+            return None
+        items = sectors.get("list", sectors.get("List", []))
+        converted = []
+        for item in items[:30]:
+            if isinstance(item, list) and len(item) >= 4:
+                converted.append(item)
+            elif isinstance(item, dict):
+                converted.append([
+                    item.get("code", item.get("Code", "")),
+                    item.get("name", item.get("Name", "")),
+                    item.get("pct", item.get("Pct", 0)),
+                    item.get("pct", item.get("Pct", 0)),
+                ])
+        if not converted:
+            return None
+        return {"List": converted, "_degraded": True, "_note": "derived_from_sector_list"}
+
+    def _degraded_hot_concepts_from_sector_list(self) -> Optional[dict]:
+        sectors = self.get_sector_list()
+        if not sectors:
+            return None
+        items = sectors.get("list", sectors.get("List", []))
+        concepts = []
+        rows = []
+        for item in items[:20]:
+            if isinstance(item, list) and len(item) >= 4:
+                name = str(item[1])
+                hotness = item[3]
+                concepts.append({"name": name, "hotness": hotness, "source": "sector_list"})
+                rows.append([name, hotness, "sector_list"])
+            elif isinstance(item, dict):
+                name = str(item.get("name", item.get("Name", "")))
+                hotness = item.get("pct", item.get("Pct", 0))
+                concepts.append({
+                    "name": name,
+                    "hotness": hotness,
+                    "source": "sector_list",
+                })
+                rows.append([name, hotness, "sector_list"])
+        return {
+            "items": concepts,
+            "list": rows,
+            "_degraded": True,
+            "_note": "derived_from_sector_list",
+        } if concepts else self._empty_payload("list", "ths_hot_concepts_unavailable")
+
+    def _degraded_f10_concepts_from_static(self, stock_id: str) -> Optional[dict]:
+        try:
+            from kpl_concept_map import get_concept_map
+            cmap = get_concept_map()
+            concepts = cmap.get_stock_concepts(stock_id)
+            if not concepts:
+                return None
+            return {
+                "concepts": [{"name": concept, "source": "static_csv"} for concept in concepts],
+                "_degraded": True,
+                "_note": "derived_from_static_concept_map",
+            }
+        except Exception as e:
+            logger.debug(f"[KPL] F10静态概念降级失败: {e}")
+            return None
+
+    def _degraded_events_from_radar(self, keywords: tuple[str, ...], note: str) -> Optional[dict]:
+        radar = self.get_radar()
+        if not radar:
+            return {"list": [], "_degraded": True, "_note": note}
+        items = radar.get("list", radar.get("List", []))
+        converted = []
+        for item in items:
+            if isinstance(item, dict):
+                content = " ".join(str(item.get(k, "")) for k in ("title", "content", "desc", "name", "StockName"))
+                if not any(keyword in content for keyword in keywords):
+                    continue
+                converted.append([
+                    str(item.get("code", item.get("StockID", ""))),
+                    str(item.get("name", item.get("StockName", ""))),
+                    str(item.get("time", item.get("Time", ""))),
+                    item.get("pct", item.get("Pct", 0)),
+                    content,
+                ])
+            elif isinstance(item, list):
+                text = " ".join(str(x) for x in item)
+                if not any(keyword in text for keyword in keywords):
+                    continue
+                code = str(item[0]) if len(item) > 0 else ""
+                name = str(item[1]) if len(item) > 1 else code
+                converted.append([code, name, "", 0, text])
+        return {"list": converted, "_degraded": True, "_note": note}
+
+    def _has_effective_rows(self, rows: list[Any]) -> bool:
+        for row in rows:
+            if isinstance(row, list):
+                values = [str(value).strip() for value in row if value is not None and str(value).strip()]
+                if values and not all(value == "kaipanla.com" for value in values):
+                    return True
+            elif isinstance(row, dict):
+                values = [str(value).strip() for value in row.values() if value is not None and str(value).strip()]
+                if values and not all(value == "kaipanla.com" for value in values):
+                    return True
+        return False
+
+    def _derive_zhaban_from_realtime_mainline(self) -> Optional[dict]:
+        converted: list[list[Any]] = []
+        seen_codes: set[str] = set()
+
+        morning = self.get_morning_bidding_list()
+        morning_rows = morning.get("info", []) if isinstance(morning, dict) else []
+        if isinstance(morning_rows, list):
+            for item in morning_rows:
+                if not isinstance(item, list) or len(item) < 2:
+                    continue
+                code = str(item[0]) if item[0] else ""
+                if not code or code in seen_codes:
+                    continue
+                name = str(item[1]) if len(item) > 1 and item[1] else code
+                latest_pct = item[3] if len(item) > 3 else item[2] if len(item) > 2 else 0
+                sector = item[11] if len(item) > 11 else ""
+                board_label = item[16] if len(item) > 16 else "竞价强势"
+                converted.append([code, name, "auction", 0, latest_pct, sector, board_label, "MorningBiddingList"])
+                seen_codes.add(code)
+
+        limitup = self.get_limitup_performance()
+        limitup_rows = limitup.get("info", []) if isinstance(limitup, dict) else []
+        if isinstance(limitup_rows, list):
+            for group in limitup_rows:
+                if not isinstance(group, list):
+                    continue
+                for item in group:
+                    if not isinstance(item, list) or len(item) < 2:
+                        continue
+                    code = str(item[0]) if item[0] else ""
+                    if not code or code in seen_codes:
+                        continue
+                    name = str(item[1]) if len(item) > 1 and item[1] else code
+                    broken_at = item[4] if len(item) > 4 else ""
+                    latest_pct = item[22] if len(item) > 22 else item[21] if len(item) > 21 else 0
+                    sector = item[12] if len(item) > 12 else item[5] if len(item) > 5 else ""
+                    reason = item[5] if len(item) > 5 else "涨停表现"
+                    converted.append([code, name, broken_at, 0, latest_pct, sector, reason, "DailyLimitPerformance"])
+                    seen_codes.add(code)
+
+        if not converted:
+            return None
+        return {
+            "list": converted,
+            "_degraded": True,
+            "_note": "derived_from_morning_bidding_and_limitup_performance",
+        }
+
     def _rate_limit(self):
         """请求频率控制"""
         interval = self._cfg.get("request_interval_ms", 200) / 1000.0
@@ -122,6 +337,25 @@ class KaipanlaClient:
         if elapsed < interval:
             time.sleep(interval - elapsed)
         self._last_request_time = time.time()
+
+    def _request_public(self, host: str, params: dict, use_get: bool = False) -> Optional[dict]:
+        param_str = "&".join(f"{k}={v}" for k, v in params.items())
+        url = f"{host}{BASE_PATH}?{param_str}&"
+        self._rate_limit()
+        timeout = self._cfg.get("timeout", 15)
+        try:
+            if use_get:
+                resp = self._session.get(url, headers=HEADERS, timeout=timeout)
+            else:
+                resp = self._session.post(url, headers=HEADERS, timeout=timeout)
+            if resp.status_code != 200:
+                return None
+            raw_body = (resp.text or "").strip()
+            if not raw_body:
+                return None
+            return json.loads(raw_body)
+        except Exception:
+            return None
 
     def _request(self, host: str, params: dict,
                  cache_key: str = None, cache_ttl: int = 300) -> Optional[dict]:
@@ -585,6 +819,20 @@ class KaipanlaClient:
             "IsBS": "0",
         }, cache_key=f"redball_{sid}", cache_ttl=120)
 
+    def get_stock_main_monitor(self, stock_id: str) -> Optional[dict]:
+        """
+        主力监控明细（实时）
+        返回: List[[档位, 时间戳, 手数, 金额, 价格], ...]
+        """
+        sid = stock_id.split(".")[0]
+        return self._request(HOST_REALTIME, {
+            "a": "StockMainMonitor",
+            "st": "1000",
+            "c": "StockYiDongKanPan",
+            "Type": "1",
+            "StockID": sid,
+        }, cache_key=f"stock_main_monitor_{sid}", cache_ttl=120)
+
     def get_auction_bid(self, stock_id: str) -> Optional[dict]:
         """
         竞价数据（含未匹配量） — 实时
@@ -619,11 +867,19 @@ class KaipanlaClient:
     def get_dragon_tiger_realtime(self) -> Optional[dict]:
         """实时龙虎榜"""
         return self._request(HOST_REALTIME, {
-            "a": "DLHBBoard",
-            "st": "100",
-            "apiv": "w33",
-            "c": "HomeDingPan",
-            "Index": "0",
+            "Order": "1",
+            "a": "RealRankingInfo_W8",
+            "st": "60",
+            "c": "NewStockRanking",
+            "index": "0",
+            "apiv": "w29",
+            "Type": "1",
+            "FilterMotherboard": "0",
+            "Filter": "0",
+            "Ratio": "6",
+            "FilterTIB": "0",
+            "FilterGem": "0",
+            "Date": "",
         }, cache_key="dragon_rt", cache_ttl=120)
 
     def get_dragon_tiger_auction(self, page: int = 0) -> Optional[dict]:
@@ -781,52 +1037,99 @@ class KaipanlaClient:
         type: 90=急拉, 91=急跌, 92=大买, 93=大卖
         返回: {list: [[代码,名称,时间,涨幅,异动描述,板块,...], ...]}
         """
-        return self._request(
+        data = self._request(
             HOST_REALTIME,
-            {"a": "YiDong", "st": "200", "c": "HomeDingPan", "Type": str(anomaly_type),
-             "PhoneOSNew": "1"},
+            {
+                "a": "GetPianLiZhi_Index",
+                "apiv": "w33",
+                "c": "StockBidYiDong",
+                "IsZT": "0",
+            },
             cache_key=f"anomaly_{anomaly_type}",
             cache_ttl=25  # 25秒缓存(30秒轮询间隔)
         )
+        if data or not self._is_blacklisted("get_severe_anomaly"):
+            return data
+        keyword_map = {
+            90: ("急拉", "拉升", "异动"),
+            91: ("急跌", "跳水", "异动"),
+            92: ("大买", "净流入", "异动"),
+            93: ("大卖", "净流出", "异动"),
+        }
+        return self._degraded_events_from_radar(keyword_map.get(anomaly_type, ("异动",)), "derived_from_radar")
 
     def get_zhaban_realtime(self) -> Optional[dict]:
         """
         [V17.2+] 炸板实时列表
         返回: {list: [[代码,名称,炸板时间,炸板前封单,炸板后跌幅,板块,...], ...]}
         """
-        return self._request(
+        data = self._request(
             HOST_REALTIME,
-            {"a": "ZhaBan", "st": "200", "c": "HomeDingPan",
-             "PhoneOSNew": "1"},
+            {
+                "Order": "1",
+                "a": "DaBanList",
+                "st": "60",
+                "c": "HomeDingPan",
+                "Type": "4",
+                "Is_st": "1",
+                "Index": "0",
+                "PidType": "2",
+                "FilterMotherboard": "0",
+                "Filter": "0",
+                "FilterTIB": "0",
+                "FilterGem": "0",
+            },
             cache_key="zhaban",
             cache_ttl=25
         )
+        rows = data.get("list", []) if isinstance(data, dict) else []
+        if isinstance(rows, list) and self._has_effective_rows(rows):
+            return data
+        if data and not isinstance(rows, list):
+            return data
+        degraded = self._derive_zhaban_from_realtime_mainline()
+        if degraded:
+            return degraded
+        return self._degraded_events_from_radar(("炸板", "开板"), "derived_from_radar")
 
     def get_big_retreat(self) -> Optional[dict]:
         """
         [V17.2+] 大幅回撤(高开低走)
         返回: {list: [[代码,名称,开盘涨幅,最新涨幅,回撤幅度,板块,...], ...]}
         """
-        return self._request(
+        data = self._request(
             HOST_REALTIME,
-            {"a": "DaFuHuiChe", "st": "200", "c": "HomeDingPan",
-             "Type": "1", "PhoneOSNew": "1"},
+            {
+                "Order": "0",
+                "a": "SharpWithdrawalList",
+                "st": "20",
+                "c": "HomeDingPan",
+                "Index": "7",
+                "apiv": "w37",
+                "Type": "5",
+            },
             cache_key="big_retreat",
             cache_ttl=25
         )
+        if data or not self._is_blacklisted("get_big_retreat"):
+            return data
+        return self._degraded_events_from_radar(("回撤", "跳水", "冲高回落"), "derived_from_radar")
 
     def get_about_to_limit_up(self) -> Optional[dict]:
         """
         [V17.2+] 即将涨停(同花顺源)
         返回: {list: [[代码,名称,价格,涨幅,封单金额,板块,...], ...]}
         """
-        return self._request(
+        data = self._request(
             HOST_REALTIME,
             {"a": "JJZT_THS", "st": "200", "c": "HomeDingPan",
              "PhoneOSNew": "1"},
             cache_key="about_to_zt",
             cache_ttl=25
         )
+        if data or not self._is_blacklisted("get_about_to_limit_up"):
+            return data
+        return self._degraded_events_from_radar(("涨停", "冲板", "封板"), "derived_from_radar")
 
     def get_lianban_distribution(self) -> Optional[dict]:
         """
@@ -854,6 +1157,18 @@ class KaipanlaClient:
             cache_ttl=60
         )
 
+    def get_money_effect_history(self, n: int) -> Optional[dict]:
+        """
+        赚钱效应历史（近N日）
+        返回: ZY=[{CGL, YLL, Day}, ...]
+        """
+        return self._request(
+            HOST_HISTORY,
+            {"a": "GetMoneyDate", "st": str(n), "apiv": "w29", "c": "Emotion"},
+            cache_key=f"money_effect_hist_{n}",
+            cache_ttl=3600
+        )
+
     def get_limitup_performance(self) -> Optional[dict]:
         """
         [V17.2+] 涨停表现(含涨停原因、封单、几板)
@@ -861,10 +1176,10 @@ class KaipanlaClient:
         比 get_limit_up_pool 数据更丰富
         """
         return self._request(
-            HOST_REALTIME,
+            HOST_L2,
             {"a": "DailyLimitPerformance", "st": "2000", "c": "HomeDingPan",
              "PidType": "1", "Type": "4", "Order": "0", "Index": "0",
-             "PhoneOSNew": "1"},
+             "PhoneOSNew": "1", "apiv": "w39"},
             cache_key="limitup_perf",
             cache_ttl=30
         )
@@ -923,36 +1238,57 @@ class KaipanlaClient:
         [V25.1] 全板块竞价强弱排名（09:15-09:25）
         返回: 各板块竞价阶段涨跌幅/资金净流入排名
         """
-        return self._request(HOST_L2, {
+        if not self._is_auction_window():
+            return self._empty_payload("List", "outside_auction_window")
+        data = self._request(HOST_L2, {
             "a": "GetBKJJ_W36",
             "apiv": "w41",
-            "c": "ZhiShuL2Data",
+            "c": "StockBidYiDong",
         }, cache_key="sector_auction", cache_ttl=300)
+        if data or not self._is_blacklisted("get_sector_auction"):
+            return data
+        return self._degraded_sector_auction_from_sector_list()
 
     def get_sector_stock_auction(self, plate_id: str) -> Optional[dict]:
         """
         [V25.1] 板块下个股竞价数据（60+字段）
         plate_id: 板块代码，如 '801001'
         """
-        return self._request(HOST_L2, {
+        if not self._is_auction_window():
+            return self._empty_payload("List", "outside_auction_window")
+        data = self._request(HOST_L2, {
             "a": "GetBKJJBL",
+            "Order": "1",
+            "st": "20",
+            "IsLB": "0",
+            "IsZT": "0",
             "apiv": "w41",
-            "c": "ZhiShuL2Data",
-            "PlateID": plate_id,
+            "c": "StockBidYiDong",
+            "Isst": "1",
+            "Index": "0",
+            "filter": "1",
+            "Type": "1",
+            "StockID": plate_id,
         }, cache_key=f"sector_stock_auction_{plate_id}", cache_ttl=300)
+        if data or not self._is_blacklisted("get_sector_stock_auction"):
+            return data
+        return self._empty_payload("List", "sector_stock_auction_unavailable")
 
     def get_morning_bidding_list(self) -> Optional[dict]:
         """
         [V25.1] 早盘竞价列表
         返回: 竞价阶段个股排名
         """
-        return self._request(HOST_REALTIME, {
+        return self._request(HOST_L2, {
+            "Order": "1",
             "a": "MorningBiddingList",
             "st": "60",
-            "apiv": "w33",
             "c": "HomeDingPan",
             "Index": "0",
-        }, cache_key="morning_bidding", cache_ttl=300)
+            "PidType": "0",
+            "apiv": "w41",
+            "Type": "4",
+        }, cache_key="morning_bidding_l2", cache_ttl=300)
 
     # ================================================================
     #           V25.1: 板块深度数据（覆盖率 25% → 60%）
@@ -973,11 +1309,12 @@ class KaipanlaClient:
         """
         [V25.1] 板块盘口详情（换手/PE/主买卖/涨跌家数/总市值）
         """
-        return self._request(HOST_L2, {
+        return self._request(HOST_L2_SH, {
             "a": "GetPanKou",
-            "apiv": "w41",
+            "apiv": "w42",
             "c": "ZhiShuL2Data",
-            "PlateID": plate_id,
+            "StockID": plate_id,
+            "Day": "",
         }, cache_key=f"sector_pankou_{plate_id}", cache_ttl=60)
 
     def get_new_high_curve(self, plate_id: str, days: int = 360) -> Optional[dict]:
@@ -988,10 +1325,11 @@ class KaipanlaClient:
         return self._request(HOST_HISTORY, {
             "a": "GetDayNewHigh_W28",
             "st": str(days),
-            "apiv": "w33",
-            "c": "HisHomeDingPan",
-            "PlateID": plate_id,
+            "apiv": "w41",
+            "c": "StockNewHigh",
+            "GroupID": plate_id,
             "Index": "0",
+            "Type": "0_0_0_0_0",
         }, cache_key=f"new_high_{plate_id}", cache_ttl=3600)
 
     def get_all_sector_interval(self, start_date: str, end_date: str) -> Optional[dict]:
@@ -999,15 +1337,26 @@ class KaipanlaClient:
         [V25.1] 所有板块区间涨幅排名
         start_date/end_date: '2026-04-10' 格式
         """
-        return self._request(HOST_REALTIME, {
-            "a": "GetInterviewsByDateZS",
-            "apiv": "w26",
+        data = self._request(HOST_HISTORY, {
+            "Order": "1",
+            "a": "RealRankingInfo",
+            "st": "60",
             "c": "ZhiShuRanking",
-            "DStart": start_date,
-            "DEnd": end_date,
+            "RStart": "0925",
+            "Index": "0",
+            "Date": end_date,
+            "REnd": "1500",
+            "apiv": "w41",
             "Order": "1",
             "Type": "1",
+            "ZSType": "7",
         }, cache_key=f"all_sector_{start_date}_{end_date}", cache_ttl=300)
+        if isinstance(data, dict):
+            data.setdefault("_degraded", True)
+            data.setdefault("_note", "historical_sector_snapshot_as_interval_proxy")
+            data.setdefault("_start_date", start_date)
+            data.setdefault("_end_date", end_date)
+        return data
 
     # ================================================================
     #           V25.1: 个股增强（覆盖率 50% → 75%）
@@ -1045,13 +1394,15 @@ class KaipanlaClient:
         返回: 分时主力净额+成交额时间序列
         """
         sid = stock_id.split(".")[0]
-        return self._request(HOST_L2, {
-            "a": "StockChouMaByTimeNew_W5",
-            "apiv": "w41",
-            "c": "StockL2Data",
+        data = self._request(HOST_REALTIME, {
+            "a": "StockDPRealData",
+            "apiv": "w33",
+            "c": "StockYiDongKanPan",
             "StockID": sid,
-            "Money": "0",
         }, cache_key=f"main_flow_{sid}", cache_ttl=60)
+        if data or not self._is_blacklisted("get_stock_main_flow"):
+            return data
+        return self._degraded_main_flow_from_red_ball(sid)
 
     # ================================================================
     #           V25.1: 人气/热榜（覆盖率 20% → 60%）
@@ -1086,6 +1437,8 @@ class KaipanlaClient:
                     return data.get("data", {})
         except Exception as e:
             logger.debug(f"[KPL] 同花顺概念热度获取失败: {e}")
+        if self._is_blacklisted("get_ths_hot_concepts"):
+            return self._degraded_hot_concepts_from_sector_list()
         return None
 
     # ================================================================
@@ -1097,17 +1450,29 @@ class KaipanlaClient:
         [V25.1] 市场量能
         day: '2026-04-25' 格式，None则实时
         """
-        if day:
-            return self._request(HOST_HISTORY, {
-                "a": "MarketCapacity",
-                "apiv": self._cfg["apiv"],
-                "c": "HisHomeDingPan",
-                "Day": day,
-            }, cache_key=f"volume_{day}", cache_ttl=86400)
+        target_day = day or self._latest_completed_market_day()
+        public_data = self._request_public(HOST_HISTORY, {
+            "a": "MarketCapacity",
+            "apiv": "w34",
+            "Type": "0",
+            "c": "HisHomeDingPan",
+            "PhoneOSNew": "1",
+            "VerSion": "5.13.0.0",
+            "DeviceID": "8e9a0636-0d76-4bd5-b32f-bdf8d3e59922",
+            "UserID": "0",
+            "Token": "0",
+            "Date": target_day,
+        })
+        if public_data and str(public_data.get("errcode", "0")) in ("0", ""):
+            public_data.setdefault("_degraded", True)
+            public_data.setdefault("_note", "historical_market_capacity")
+            public_data.setdefault("_date", target_day)
+            return public_data
         return self._request(HOST_REALTIME, {
             "a": "MarketCapacity",
-            "apiv": "w33",
+            "apiv": "w34",
             "c": "HomeDingPan",
+            "Type": "0",
         }, cache_key="volume_rt", cache_ttl=60)
 
     def get_zhangfu_detail(self) -> Optional[dict]:
@@ -1138,29 +1503,40 @@ class KaipanlaClient:
         返回: {concepts: [{name, reason, ...}]}
         """
         sid = stock_id.split(".")[0]
-        return self._request(
+        data = self._request(
             "https://apparticle.longhuvip.com",
             {"a": "GetConceptJXBKw23",
-             "c": "StockConcept",
+             "c": "StockF10Basic",
              "StockID": sid,
-             "apiv": "w37"},
+             "apiv": "w39"},
             cache_key=f"f10_concept_{sid}",
             cache_ttl=3600
         )
+        if data or not self._is_blacklisted("get_stock_f10_concepts"):
+            return data
+        return self._degraded_f10_concepts_from_static(sid)
 
     def get_theme_list(self) -> Optional[dict]:
         """
         [V25.1] 题材库列表
         返回: 所有题材的ID和名称
         """
-        return self._request(
+        data = self._request_public(
             "https://applhb.longhuvip.com",
-            {"a": "InfoList",
-             "c": "Theme",
-             "apiv": "w43"},
-            cache_key="theme_list",
-            cache_ttl=86400
+            {
+                "a": "InfoList",
+                "apiv": "w35",
+                "c": "Theme",
+                "PhoneOSNew": "1",
+                "DeviceID": "e204e370-f5f1-4964-8660-7f38015e3c60",
+                "VerSion": "5.13.0.0",
+                "Token": "0",
+            },
+            use_get=True,
         )
+        if data and str(data.get("errcode", "0")) in ("0", ""):
+            return data
+        return self._empty_payload("List", "theme_list_service_unavailable")
 
     def get_theme_detail(self, theme_id: str) -> Optional[dict]:
         """

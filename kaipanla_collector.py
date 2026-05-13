@@ -28,6 +28,24 @@ def _save(name, data):
     with open(fp, "w") as f:
         json.dump(data, f, ensure_ascii=False)
 
+
+def _load_watch_targets():
+    try:
+        sys.path.insert(0, BASE)
+        import yoga_state
+        targets = {}
+        for item in yoga_state.get_top10():
+            ts_code = item.get("ts_code", "")
+            if ts_code:
+                targets[ts_code] = item.get("name", "")
+        for item in yoga_state.get_positions():
+            ts_code = item.get("ts_code", "")
+            if ts_code and ts_code not in targets:
+                targets[ts_code] = item.get("name", "")
+        return targets
+    except Exception:
+        return {}
+
 def collect_auction_snapshot():
     """09:25 竞价最终快照（top10候选股）"""
     _log("📸 竞价快照采集...")
@@ -54,6 +72,54 @@ def collect_auction_snapshot():
     
     _save("auction_snapshot", results)
     _log(f"📸 竞价快照完成: {len(results)}只")
+    return results
+
+
+def collect_lupm_micro_snapshot():
+    """采集重点票微观快照，供晚间 LUPM 优先复用。"""
+    watch_targets = _load_watch_targets()
+    if not watch_targets:
+        _log("🧩 LUPM快照跳过: 当前无重点票")
+        return {}
+
+    kpl = get_client()
+    try:
+        from yoga_microstructure_factors import (
+            build_intraday_micro_snapshot,
+            save_intraday_micro_snapshot,
+        )
+    except Exception as e:
+        _log(f"⚠️ LUPM快照模块不可用: {e}")
+        return {}
+
+    try:
+        limit_up_pool = kpl.get_limit_up_pool()
+    except Exception:
+        limit_up_pool = None
+    try:
+        limitup_performance = kpl.get_limitup_performance()
+    except Exception:
+        limitup_performance = None
+
+    results = {}
+    for ts_code, name in watch_targets.items():
+        payload = build_intraday_micro_snapshot(
+            kpl,
+            ts_code,
+            name=name,
+            limit_up_pool=limit_up_pool,
+            limitup_performance=limitup_performance,
+        )
+        if not payload:
+            continue
+        saved = save_intraday_micro_snapshot(ts_code, payload, source="kpl_collector")
+        if saved:
+            results[ts_code] = {
+                "collected_at": saved.get("collected_at", ""),
+                "source": saved.get("source", ""),
+            }
+
+    _log(f"🧩 LUPM快照完成: {len(results)}/{len(watch_targets)}只")
     return results
 
 def collect_market_snapshot():
@@ -240,6 +306,7 @@ def run_collector():
                 _log(f"⚠️ 板块竞价采集异常: {_e}")
         if hm == "09:25":
             collect_auction_snapshot()
+            collect_lupm_micro_snapshot()
         
         # 盘中(09:30~14:57)
         if "09:30" <= hm <= "14:57":
@@ -258,6 +325,7 @@ def run_collector():
             
             if t - last_l2 >= l2_interval:
                 collect_l2_for_top10()
+                collect_lupm_micro_snapshot()
                 last_l2 = t
         
         # 收盘汇总
@@ -291,6 +359,8 @@ if __name__ == "__main__":
             collect_market_snapshot()
         elif cmd == "l2":
             collect_l2_for_top10()
+        elif cmd == "lupm":
+            collect_lupm_micro_snapshot()
         elif cmd == "sentiment":
             collect_sentiment_snapshot()
         elif cmd == "sectors":
@@ -300,7 +370,7 @@ if __name__ == "__main__":
         elif cmd == "concept_heat":
             collect_concept_heat_snapshot()
         else:
-            print("用法: kaipanla_collector.py [auction|summary|market|l2|sentiment|sectors|sector_auction|concept_heat]")
+            print("用法: kaipanla_collector.py [auction|summary|market|l2|lupm|sentiment|sectors|sector_auction|concept_heat]")
     else:
         run_collector()
 

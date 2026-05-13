@@ -21,13 +21,13 @@
 ============================================================
 """
 import csv
-import os, sys, time, datetime, json, signal, shlex
+import os, sys, time, datetime, json, signal, shlex, tempfile
 
 BASE_PATH = os.environ.get('YOGA_BASE_PATH', '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base')
 sys.path.insert(0, BASE_PATH)
 
 import yoga_state
-from yoga_runtime import run_python_script
+from yoga_runtime import run_python_script, resolve_python_interpreter, task_status_is_ok
 from yoga_scheduler_specs import build_task_specs, make_task_id
 from yoga_scheduler_store import SchedulerStore
 
@@ -101,9 +101,12 @@ SCHEDULE = [
     ("09:20", "竞价快照预热",    "select", "auction-warmup"),  # V12.8: 封单基线快照（供09:25对比趋势）
     ("09:25", "竞价扫描",        "select", "scan"),      # 竞价数据 → 异动预警
     ("09:24", "叙事确认(竞价)",  "intel",  "narrative-confirm"),  # V14.1: 竞价叙事确认
+    ("09:24", "DaBanList探针",    "direct", "kpl_dabanlist_smoke.py"),
     ("09:26", "次日确认",        "intel",  "nextday-confirm"),   # V14.1: 昨日龙头次日确认
     ("09:26", "KPL竞价裁决",       "intel",  "kpl-auction-judge"),    # V17.0: 与brain同slot但列表靠前确保先执行
+    ("09:26", "DaBanList探针",    "direct", "kpl_dabanlist_smoke.py"),
     ("09:27", "AI决策(早)",      "select", "brain"),    # V17.3fix: 等KPL裁决完成后再跑brain
+    ("09:28", "DaBanList探针",    "direct", "kpl_dabanlist_smoke.py"),
 
     # ─────────────────────────────────────────────────────────
     # ── 盘中监控 (09:30 - 15:00) ──
@@ -156,9 +159,12 @@ SCHEDULE = [
     ("07:48", "rsync盘前同步",     "intel",  "rsync-vps"),          # V18.1
     ("15:10", "rsync收盘同步",     "intel",  "rsync-vps"),          # V18.1
     ("17:00", "盘后数据刷新",    "intel",  "data"),
-    ("17:18", "叙事选股挖掘",    "intel",  "narrative-mine"),  # V14.4: 预判→候选股(三层受益链)
+    # ("17:18", "叙事选股挖掘",    "intel",  "narrative-mine"),  # 停用: narrative_mining 策略下线
     ("17:23", "信号验证写回",    "intel",  "pick-result"),  # V14.3++: 回填pick.json result      # Tushare 17:00后才有当日数据
-    ("17:30", "S1 趋势骑手",     "select", "strategy-s1"), # jaeger_trend_rider.py
+    ("17:29", "SBVB真值回放",     "intel",  "sbvb-replay"),       # SBVB: shadow T+1/T+3/T+5 回放
+    ("17:31", "催化T1T2回放",     "intel",  "catalyst-t1t2-replay"),  # Catalyst: T+1/T+2 shadow replay
+    ("17:33", "催化前向验收",     "intel",  "catalyst-walk-forward"),  # Catalyst: walk-forward acceptance
+    # ("17:30", "S1 趋势骑手",     "select", "strategy-s1"), # 停用: trend_rider 高胜率可行性不足
     # [V17.1 停用] S2龙回头 震荡市长期零产出，暂停调度
     # ("18:00", "S2 龙回头",       "select", "strategy-s2"), # jaeger_dragon_return.py
     ("18:20", "情绪阶段判断",    "intel",  "emotion"),  # V12.6: 涨停/连板数 → market_regime.json emotion_phase
@@ -185,6 +191,8 @@ SCHEDULE = [
     ("19:18", "市场叙事推演",    "intel",  "narrative"), # V12.6: AI全局逻辑推演
     ("19:22", "逻辑线选股(P9)",  "select", "logic-screen"),      # V13.1 P9: 收盘后选股
     ("19:27", "资金合力检测(P12)", "intel",  "capital-convergence"),  # V13.1 P12
+    ("19:31", "SBVB影子扫描",     "intel",  "sbvb-shadow"),       # SBVB: shadow-only 板块底部倍量
+    ("19:33", "催化影子扫描",     "intel",  "catalyst-shadow"),    # Catalyst: selected-rule shadow-only
     ("19:35", "消息雷达(晚)",    "intel",  "news"),
     ("19:55", "信号追踪(P5.1)", "intel",  "signal-track"),
     ("17:12", "绩效回写(V17.3)", "intel",  "performance"),   # V17.3-P0: 信号T+1/T+3收益自动追踪
@@ -243,6 +251,9 @@ SCHEDULE = [
     # [V23.1精简] Copilot盯盘: 4次→2次 (10:30+14:00足够)
     ("10:30", "Copilot盯盘摘要",  "intel",  "copilot-summary"),    # V20.0
     ("14:00", "Copilot盯盘摘要",  "intel",  "copilot-summary"),    # V20.0
+    ("10:33", "Tushare分钟价量审计", "direct", "yoga_data_port_adapters_tushare_rt.py build --ts-code 600000.SH,000001.SZ --freq 1MIN"),
+    ("14:33", "Tushare分钟价量审计", "direct", "yoga_data_port_adapters_tushare_rt.py build --ts-code 600000.SH,000001.SZ --freq 1MIN"),
+    ("15:02", "Tushare分钟价量审计", "direct", "yoga_data_port_adapters_tushare_rt.py build --ts-code 600000.SH,000001.SZ --freq 1MIN"),
     ("17:15", "预测验证(V20)",   "intel",  "prediction-verify"),  # V20.0 Phase3
     # [V23.1删除] Copilot收盘复盘 — 与晚间战报重复
     ("23:00", "训练数据编译(V20)",  "intel",  "training-compile"),   # V20: 等投喂文件就位后编译
@@ -354,6 +365,7 @@ TASK_TIMEOUT = {
     "kpl-auction-warmup": 60,    # V15.0
     "kpl-auction-snapshot": 120,  # V15.0
     "kpl-auction-judge": 120,     # V17.0
+    "kpl_dabanlist_smoke.py": 60,
     "kpl-collector-start": 60,   # V15.0（仅启动）
     "kpl-collector-stop": 120,   # V15.0
     "hunter-cycle": 180,     # V16.0
@@ -379,6 +391,8 @@ TASK_TIMEOUT = {
     "backtest-hub": 120,       # V20.2 回测聚合引擎
     "pattern-scan": 60,        # V22 全A股模式扫描(~26s)
     "shadow-trade": 120,       # V22 龙虎榜跟单
+    "sbvb-shadow": 180,        # SBVB shadow-only 扫描
+    "sbvb-replay": 120,        # SBVB shadow 真值回放
     "confluence": 120,         # V22 三河汇流（读多源候选，偶发I/O抖动）
     "distill-correct": 300,    # V23 蒸馏纠偏 5min
     "distill-cross": 300,      # V23 交叉验证 5min
@@ -395,6 +409,7 @@ DEFAULT_TIMEOUT = 300   # 默认 5min
 # V14.3++ P2: 任务依赖关系（前置任务必须在当天已完成才触发后续任务）
 TASK_DEPS = {
     "narrative": "evening",       # 叙事推演 依赖 盘后情报编译
+    "sbvb-shadow": "evening",      # SBVB 依赖当日 sector_rotation
     "brain-eve": "pipeline",      # Brain决策 依赖 选股管线
     "opus-brain": "pipeline",      # V22.1: 晚场终审 依赖 管线
     "confluence": "pipeline",      # V22: 汇合引擎 依赖 管线(河流3)
@@ -408,14 +423,14 @@ TASK_DEP_ARTIFACTS = {
 }
 
 NEEDS_MARKET_DATA = {
-    'strategy-s1', 'strategy-s2', 'strategy-s6',
+    'strategy-s2', 'strategy-s6',
     'data', 'emotion', 'volatility', 'evening',
     'finbert', 'pick-result', 'performance',
     'paper-trading', 'signal-track', 'evolution',
     'kline-render', 'evening-report', 'prediction-verify',
     'training-compile', 'capital-convergence',
     'logic-screen', 'narrative',
-    'pattern-scan', 'shadow-trade', 'confluence',
+    'pattern-scan', 'shadow-trade', 'sbvb-shadow', 'sbvb-replay', 'confluence',
     'auction-veto', 'signal-enrich',
 }
 
@@ -499,8 +514,38 @@ def _wait_for_dependency(method: str, executed_today: set, today: str, timeout_s
     return False
 
 
-def _run_task(engine_name: str, method: str) -> bool:
+def _run_task(engine_name: str, method: str) -> dict:
     """执行引擎任务（带超时保护）"""
+    def _finalize_result(result, target: str, kind: str) -> dict:
+        task_status = result.task_status or {}
+        status_name = str(task_status.get("status", "")).strip().lower()
+        ok = task_status_is_ok(task_status) if task_status else result.ok
+        message = str(task_status.get("message", "")).strip()
+
+        if result.timed_out:
+            _log(f"⏰ {kind}超时且已终止进程组: {target}", "ERROR")
+            return {"ok": False, "status": "failed", "exit_code": result.returncode, "error": f"timeout:{target}"}
+        if result.missing:
+            _log(f"❌ {kind}不存在: {result.missing}", "ERROR")
+            return {"ok": False, "status": "failed", "exit_code": result.returncode, "error": f"missing:{result.missing}"}
+        if not ok:
+            _log(f"❌ {kind}失败 (exit={result.returncode}): {target}", "ERROR")
+            return {
+                "ok": False,
+                "status": status_name or "failed",
+                "exit_code": result.returncode if result.returncode is not None else 1,
+                "error": message or f"failed:{target}",
+            }
+
+        if status_name in {"partial_success", "budget_completed", "skipped", "deferred"}:
+            _log(f"ℹ️ {target} 状态={status_name}: {message or 'non-blocking'}")
+        return {
+            "ok": True,
+            "status": status_name or "success",
+            "exit_code": result.returncode if result.returncode is not None else 0,
+            "error": message,
+        }
+
     engine_map = {
         "intel":  "yoga_engine_intel.py",
         "select": "yoga_engine_select.py",
@@ -511,36 +556,60 @@ def _run_task(engine_name: str, method: str) -> bool:
         parts = shlex.split(method)
         if not parts:
             _log("direct 任务为空", "ERROR")
-            return False
+            return {"ok": False, "status": "failed", "exit_code": 1, "error": "direct task empty"}
         script = parts[0]
         args = parts[1:]
         timeout = TASK_TIMEOUT.get(method, DEFAULT_TIMEOUT)
         arg_text = " ".join(args)
-        _log(f"▶ 直接执行: python3 {script} {arg_text} (超时={timeout}s)")
-        result = run_python_script(script, args, timeout=timeout, cwd=BASE_PATH, python="python3", log=lambda m: _log(m, "ERROR"))
-        if result.timed_out:
-            _log(f"⏰ 直接脚本超时({timeout}s)且已终止进程组: {script}", "ERROR")
-        elif result.missing:
-            _log(f"❌ 直接脚本不存在: {result.missing}", "ERROR")
-        elif not result.ok:
-            _log(f"❌ 直接脚本失败 (exit={result.returncode}): {script}", "ERROR")
-        return result.ok
+        runtime_python = resolve_python_interpreter("python3", BASE_PATH)
+        _log(f"▶ 直接执行: {runtime_python} {script} {arg_text} (超时={timeout}s)")
+        status_fd, status_path = tempfile.mkstemp(prefix="yoga_sched_status_", suffix=".json")
+        os.close(status_fd)
+        try:
+            result = run_python_script(
+                script,
+                args,
+                timeout=timeout,
+                cwd=BASE_PATH,
+                python=runtime_python,
+                log=lambda m: _log(m, "ERROR"),
+                task_status_file=status_path,
+            )
+        finally:
+            if os.path.exists(status_path):
+                try:
+                    os.remove(status_path)
+                except OSError:
+                    pass
+        return _finalize_result(result, script, "直接脚本")
 
     script = engine_map.get(engine_name)
     if not script:
         _log(f"未知引擎: {engine_name}", "ERROR")
-        return False
+        return {"ok": False, "status": "failed", "exit_code": 1, "error": f"unknown engine:{engine_name}"}
 
     timeout = TASK_TIMEOUT.get(method, DEFAULT_TIMEOUT)
-    _log(f"▶ 执行: {sys.executable} {script} {method} (超时={timeout}s)")
-    result = run_python_script(script, [method], timeout=timeout, cwd=BASE_PATH, python=sys.executable, log=lambda m: _log(m, "ERROR"))
-    if result.timed_out:
-        _log(f"⏰ 任务超时({timeout}s)且已终止进程组: {engine_name}.{method}", "ERROR")
-    elif result.missing:
-        _log(f"❌ 引擎脚本不存在: {result.missing}", "ERROR")
-    elif not result.ok:
-        _log(f"❌ 任务失败 (exit={result.returncode}): {engine_name}.{method}", "ERROR")
-    return result.ok
+    runtime_python = resolve_python_interpreter(sys.executable, BASE_PATH)
+    _log(f"▶ 执行: {runtime_python} {script} {method} (超时={timeout}s)")
+    status_fd, status_path = tempfile.mkstemp(prefix="yoga_sched_status_", suffix=".json")
+    os.close(status_fd)
+    try:
+        result = run_python_script(
+            script,
+            [method],
+            timeout=timeout,
+            cwd=BASE_PATH,
+            python=runtime_python,
+            log=lambda m: _log(m, "ERROR"),
+            task_status_file=status_path,
+        )
+    finally:
+        if os.path.exists(status_path):
+            try:
+                os.remove(status_path)
+            except OSError:
+                pass
+    return _finalize_result(result, f"{engine_name}.{method}", "任务")
 
 
 def _run_task_with_ledger(engine_name: str, method: str, task_name: str = "manual-run",
@@ -561,9 +630,19 @@ def _run_task_with_ledger(engine_name: str, method: str, task_name: str = "manua
         metadata={"manual": True, "timeout": TASK_TIMEOUT.get(method, DEFAULT_TIMEOUT)},
     )
     store.mark_started(date=today, task_key=task_key, started_at=_now_str())
-    ok = _run_task(engine_name, method)
-    store.mark_finished(date=today, task_key=task_key, ok=ok, finished_at=_now_str(), exit_code=0 if ok else 1)
-    return ok
+    task_result = _run_task(engine_name, method)
+    if task_result["status"] == "skipped":
+        store.mark_skipped(date=today, task_key=task_key, reason=task_result.get("error", "skipped"), finished_at=_now_str())
+    else:
+        store.mark_finished(
+            date=today,
+            task_key=task_key,
+            ok=task_result["ok"],
+            finished_at=_now_str(),
+            exit_code=task_result["exit_code"],
+            error=task_result.get("error", ""),
+        )
+    return task_result["ok"]
 
 
 # ============================================================
@@ -690,8 +769,24 @@ def run_scheduler():
 
                 _log(f"🔔 触发: [{sched_time}] {task_name}")
                 store.mark_started(date=today_str, task_key=task_key, started_at=_now_str())
-                ok = _run_task(engine, method)
-                store.mark_finished(date=today_str, task_key=task_key, ok=ok, finished_at=_now_str(), exit_code=0 if ok else 1)
+                task_result = _run_task(engine, method)
+                ok = task_result["ok"]
+                if task_result["status"] == "skipped":
+                    store.mark_skipped(
+                        date=today_str,
+                        task_key=task_key,
+                        reason=task_result.get("error", "skipped"),
+                        finished_at=_now_str(),
+                    )
+                else:
+                    store.mark_finished(
+                        date=today_str,
+                        task_key=task_key,
+                        ok=ok,
+                        finished_at=_now_str(),
+                        exit_code=task_result["exit_code"],
+                        error=task_result.get("error", ""),
+                    )
                 executed_today.add(task_key)
 
                 if not ok:
@@ -704,7 +799,8 @@ def run_scheduler():
                             import time as _t
                             _t.sleep(300)  # 等5分钟
                             _log(f"🔄 重试中: {tname}")
-                            ok2 = _run_task(eng, meth)
+                            retry_result = _run_task(eng, meth)
+                            ok2 = retry_result["ok"]
                             executed_today.add(rk)
                             if not ok2:
                                 _log(f"❌ 重试仍失败: {tname}", "ERROR")

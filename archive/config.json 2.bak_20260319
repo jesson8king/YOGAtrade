@@ -1,0 +1,9 @@
+{
+  "relay_url":      "http://127.0.0.1:5088",
+  "relay_secret":   "jaeger_2026_zygz",
+  "sct_key":        "SCT312120TFpI5LhMo5M48mPt9dlC3xNH0",
+  "tushare_token":  "3ead7fef37444171131558660d8f2a6d9dff1e24457dc2e2ceea7536b122",
+  "tushare_url":    "http://127.0.0.1:5088/api/tushare",
+  "qwen_key":       "sk-8b2d8fb7238d4805a87007b03d793c2e",
+  "deepseek_key":   "sk-efb8465efb9c4cb39028cbdfbb8b25cd"
+}

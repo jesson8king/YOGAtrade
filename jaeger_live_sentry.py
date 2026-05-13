@@ -35,6 +35,7 @@ sys.path.insert(0, BASE_DIR)
 
 import jaeger_core
 from kaipanla_client import KaipanlaClient
+from yoga_data_contracts import attach_data_freshness, build_daily_freshness, build_empty_freshness
 
 # ─── 日志（stdout + 文件双写） ───
 LOG_FILE = os.path.join(BASE_DIR, 'logs', 'sentry.log')
@@ -101,6 +102,35 @@ def _init_tushare():
         return None
 
 
+def _read_tushare_quote(ts_mod, ts_code):
+    try:
+        df = ts_mod.realtime_quote(ts_code=ts_code)
+    except Exception as e:
+        logger.warning(f"Tushare realtime {ts_code} 失败: {e}")
+        return {}
+
+    if df is None or not hasattr(df, 'iloc') or len(df) == 0:
+        logger.warning(f"Tushare realtime {ts_code} 返回异常类型: {type(df).__name__}")
+        return {}
+
+    row = df.iloc[0]
+    try:
+        price = float(row.get('PRICE', 0))
+        if price <= 0:
+            return {}
+        return {
+            'price': price,
+            'pre_close': float(row.get('PRE_CLOSE', 0)),
+            'open': float(row.get('OPEN', 0)),
+            'high': float(row.get('HIGH', 0)),
+            'low': float(row.get('LOW', 0)),
+            'source': 'Tushare',
+        }
+    except Exception as e:
+        logger.warning(f"Tushare realtime {ts_code} 解析失败: {e}")
+        return {}
+
+
 def fetch_realtime_price(ts_code: str, kpl_client=None) -> dict:
     """
     获取实时股价（双保险）：
@@ -128,20 +158,9 @@ def fetch_realtime_price(ts_code: str, kpl_client=None) -> dict:
     if not result.get('price'):
         ts_mod = _init_tushare()
         if ts_mod:
-            try:
-                df = ts_mod.realtime_quote(ts_code=ts_code)
-                if df is not None and len(df) > 0:
-                    row = df.iloc[0]
-                    price = float(row.get('PRICE', 0))
-                    if price > 0:
-                        result['price'] = price
-                        result['pre_close'] = float(row.get('PRE_CLOSE', 0))
-                        result['open'] = float(row.get('OPEN', 0))
-                        result['high'] = float(row.get('HIGH', 0))
-                        result['low'] = float(row.get('LOW', 0))
-                        result['source'] = 'Tushare'
-            except Exception as e:
-                logger.warning(f"Tushare realtime {ts_code} 失败: {e}")
+            quote = _read_tushare_quote(ts_mod, ts_code)
+            if quote:
+                result.update(quote)
 
     # ─── 补全昨收和涨跌幅（如果 KPL 主路径拿到了价格但缺少昨收） ───
     if result.get('price') and not result.get('pre_close'):
@@ -157,12 +176,12 @@ def fetch_realtime_price(ts_code: str, kpl_client=None) -> dict:
             # 如果拿不到 pre_close，用 Tushare 补一次
             ts_mod = _init_tushare()
             if ts_mod and not result.get('pre_close'):
-                df = ts_mod.realtime_quote(ts_code=ts_code)
-                if df is not None and len(df) > 0:
-                    result['pre_close'] = float(df.iloc[0].get('PRE_CLOSE', 0))
-                    result['open'] = float(df.iloc[0].get('OPEN', 0))
-                    result['high'] = float(df.iloc[0].get('HIGH', 0))
-                    result['low'] = float(df.iloc[0].get('LOW', 0))
+                quote = _read_tushare_quote(ts_mod, ts_code)
+                if quote:
+                    result['pre_close'] = quote.get('pre_close', 0)
+                    result['open'] = quote.get('open', 0)
+                    result['high'] = quote.get('high', 0)
+                    result['low'] = quote.get('low', 0)
         except Exception:
             pass
 
@@ -631,12 +650,32 @@ def check_limit_up_pool(query_code: str, target_name: str, kpl_client, seal_trac
 def get_emotion_phase() -> dict:
     """读取当日情绪阶段 [V28: +相变预警增强]"""
     today_str = datetime.datetime.now().strftime('%Y%m%d')
-    ep_file = os.path.join(TRACK_DIR, f'emotion_phase_{today_str}.json')
+    now_value = datetime.datetime.now()
     result = {}
+    freshness = build_empty_freshness(now_value, [f'emotion_phase_{today_str}.json', 'empty_default'])
+    selected_date = ''
     try:
-        if os.path.exists(ep_file):
+        for offset in range(0, 4):
+            date_str = (now_value - datetime.timedelta(days=offset)).strftime('%Y%m%d')
+            ep_file = os.path.join(TRACK_DIR, f'emotion_phase_{date_str}.json')
+            if not os.path.exists(ep_file):
+                continue
             with open(ep_file, 'r', encoding='utf-8') as f:
-                result = json.load(f)
+                loaded = json.load(f)
+            if not isinstance(loaded, dict) or not loaded:
+                continue
+            result = loaded
+            selected_date = str(loaded.get('date', '') or date_str)
+            produced_at = str(loaded.get('generated_at', '') or f'{date_str[:4]}-{date_str[4:6]}-{date_str[6:8]} 00:00:00')
+            freshness = build_daily_freshness(
+                selected_date,
+                produced_at,
+                now_value,
+                [f'emotion_phase_{today_str}.json', f'emotion_phase_{date_str}.json'],
+            )
+            if offset > 0:
+                logger.warning(f"🌡️ emotion_phase fallback T-{offset}: emotion_phase_{date_str}.json")
+            break
     except Exception:
         pass
 
@@ -691,6 +730,9 @@ def get_emotion_phase() -> dict:
     except Exception as _pt_err:
         logger.debug(f"[V28] phase_transition 增强跳过: {_pt_err}")
 
+    result = attach_data_freshness(result, {'emotion_phase': freshness})
+    if result.get('stale_flags'):
+        logger.warning(f"🌡️ emotion_phase stale flags: {','.join(result['stale_flags'])}")
     return result
 
 
@@ -856,8 +898,40 @@ def get_macro_context() -> dict:
     return ctx
 
 
+def summarize_stock_main_monitor(main_monitor: dict) -> str:
+    """将主力监控明细压缩为一行观察摘要，供日志和 AI prompt 使用。"""
+    rows = main_monitor.get('List', []) if isinstance(main_monitor, dict) else []
+    if not isinstance(rows, list) or not rows:
+        return '（主力监控暂无有效数据）'
+
+    prices = []
+    amounts = []
+    for row in rows[:20]:
+        if not isinstance(row, list) or len(row) < 5:
+            continue
+        try:
+            amounts.append(float(row[3]))
+        except (TypeError, ValueError):
+            pass
+        try:
+            prices.append(float(row[4]))
+        except (TypeError, ValueError):
+            pass
+
+    if not amounts and not prices:
+        return '（主力监控结构存在，但可解析字段不足）'
+
+    total_amount = sum(amounts) / 10000 if amounts else 0
+    min_price = min(prices) if prices else 0
+    max_price = max(prices) if prices else 0
+    return (
+        f"主力监控近{min(len(rows), 20)}笔 | 金额{total_amount:.0f}万 | "
+        f"价格区间{min_price:.2f}-{max_price:.2f}"
+    )
+
+
 def run_ai_reasoning(ts_code: str, target: dict, trigger: str,
-                     realtime: dict, macro: dict, flow_tracker=None):
+                     realtime: dict, macro: dict, flow_tracker=None, main_monitor_text: str = ''):
     """调用大模型，生成操盘建议并推送企微（全维度上下文注入）"""
 
     nature = "⚔️ 今日进攻目标" if target.get('is_attack') else "🛡️ 核心防守底仓"
@@ -986,6 +1060,9 @@ def run_ai_reasoning(ts_code: str, target: dict, trigger: str,
 
 【L2微观资金流速（多时间窗口切片）】：
 {flow_report}
+
+【主力监控补充】：
+{main_monitor_text or '（主力监控未注入）'}
 
 你的任务：用不超过90个字，给我下达操盘判断。
 必须包含：①定性（洗盘/出货/抢筹/假突破？看穿资金流的真实意图）②战术指令（清仓/减仓/加仓/持有观望/挂单止盈？）③一句话逻辑。
@@ -1444,6 +1521,13 @@ def sentry_loop():
                     # 2. 获取 KPL 红球微观资金
                     query_code = ts_code.split('.')[0]
                     redball = kpl.get_red_ball(query_code)
+                    main_monitor_text = ''
+                    try:
+                        main_monitor = kpl.get_stock_main_monitor(query_code)
+                        if main_monitor:
+                            main_monitor_text = summarize_stock_main_monitor(main_monitor)
+                    except Exception as _mm_err:
+                        logger.debug(f"主力监控摘要跳过 {ts_code}: {_mm_err}")
 
                     # 3. 更新滑窗
                     tracker.update(ts_code, redball, realtime)
@@ -1482,7 +1566,8 @@ def sentry_loop():
                             continue
 
                         run_ai_reasoning(ts_code, info, trigger, realtime, macro,
-                                         flow_tracker=tracker)
+                                         flow_tracker=tracker,
+                                         main_monitor_text=main_monitor_text)
                         ALERT_COOLDOWN[ts_code] = time.time()
 
                 except Exception as e:

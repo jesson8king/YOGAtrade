@@ -265,7 +265,7 @@ def gather_context():
     candidates = pipe.get('candidates', [])
     positions = pipe.get('positions', [])
     pos_tac = brief.get('tactics', {}).get('position_tactics', {})
-    conf_candidates = conf.get('candidates', [])
+    conf_candidates = conf.get('candidates', []) if conf.get('selection_mode') == 'strict_multi_river_no_fallback' else []
     hw = brief.get('highwin_stocks', [])
     intel = brief.get('intelligence', {})
     themes = narr.get('active_themes', narr.get('narratives', []))
@@ -317,7 +317,7 @@ def gather_context():
     if conf_candidates:
         sections.append(f"\n## 三河汇流 ({len(conf_candidates)}只交叉)")
         for c in conf_candidates[:5]:
-            sections.append(f"- {c.get('name','?')} rivers={c.get('rivers',[])} score={c.get('total_score',0)}")
+            sections.append(f"- {c.get('name','?')} rivers={c.get('rivers',[])} score={c.get('final_score',0)}")
 
     # 情报
     sections.append(f"\n## 情报\n热点: {intel.get('hot_sectors', [])}")

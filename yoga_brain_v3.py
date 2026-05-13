@@ -12,7 +12,7 @@ V2.1 → V3.0 升级:
 ============================================================
 """
 
-import os, glob, sys, time
+import os, glob, sys, time, hashlib
 import pandas as pd
 import requests
 import json
@@ -20,6 +20,8 @@ import tushare as ts
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from yoga_quant_models import sector_lifecycle_judge
+from yoga_data_contracts import attach_data_freshness, build_daily_freshness, build_empty_freshness
+from yoga_operating_posture import action_outputs_blocked
 
 # [V32] LUPM 接入
 try:
@@ -33,6 +35,12 @@ try:
     STATE_OK = True
 except ImportError:
     STATE_OK = False
+
+try:
+    from jaeger_core import to_ts_code
+except ImportError:
+    def to_ts_code(code: str) -> str:
+        return code
 
 
 # === V13.5 Alpha 因子异常标注 ===
@@ -345,6 +353,112 @@ TUSHARE_URL   = get_config('tushare_url', 'http://api.tushare.pro')
 OUTPUT_PATH = '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base/output'
 BASE_PATH  = '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base'
 TRACK_PATH  = '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base/track'
+BRAIN_RESULT_CACHE_FILE = os.path.join(TRACK_PATH, 'brain_result_cache.json')
+BRAIN_RESULT_CACHE_TTL_SECONDS = 1800
+BRAIN_RESULT_CACHE_MAX_ENTRIES = 32
+
+
+def _brain_cache_signature(auction_summary, stock_data_list, env_info, gate_direct_picks):
+    normalized_candidates = []
+    for name_ts, _data_text, extras in stock_data_list or []:
+        normalized_candidates.append({
+            'name_ts': str(name_ts or ''),
+            'ts_code': str(extras.get('ts_code', '') or ''),
+            'source': str(extras.get('source', '') or ''),
+            'trade_style': str(extras.get('trade_style', '') or ''),
+            'inst_score': extras.get('inst_score'),
+            'prefilter_score': extras.get('prefilter_score'),
+            'prefilter_status': extras.get('prefilter_status'),
+            'lupm_score': extras.get('lupm_score'),
+            'lupm_data_quality': extras.get('lupm_data_quality'),
+            'l2_risk_label': extras.get('l2_risk_label'),
+            'l2_veto': bool(extras.get('l2_veto', False)),
+            'recall_path_count': extras.get('recall_path_count'),
+        })
+
+    normalized_gate = []
+    for pick in gate_direct_picks or []:
+        normalized_gate.append({
+            'ts_code': str(pick.get('ts_code', '') or ''),
+            'action': str(pick.get('action', '') or ''),
+            'reason': str(pick.get('reason', '') or ''),
+            'decision': str((pick.get('ai_gate') or {}).get('decision', '') or ''),
+        })
+
+    payload = {
+        'auction_summary': str(auction_summary or ''),
+        'env_score': env_info.get('env_score'),
+        'env_desc': env_info.get('env_desc'),
+        'stale_flags': env_info.get('stale_flags', []),
+        'data_freshness': env_info.get('data_freshness', {}),
+        'candidates': normalized_candidates,
+        'gate_direct_picks': normalized_gate,
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+    return hashlib.md5(raw.encode('utf-8')).hexdigest()
+
+
+def _brain_cache_load():
+    try:
+        if os.path.exists(BRAIN_RESULT_CACHE_FILE):
+            with open(BRAIN_RESULT_CACHE_FILE, 'r', encoding='utf-8') as fh:
+                data = json.load(fh)
+            if isinstance(data, dict) and isinstance(data.get('entries'), list):
+                return data
+    except Exception:
+        pass
+    return {'entries': []}
+
+
+def _brain_cache_save(cache_data):
+    os.makedirs(TRACK_PATH, exist_ok=True)
+    tmp_path = BRAIN_RESULT_CACHE_FILE + '.tmp'
+    with open(tmp_path, 'w', encoding='utf-8') as fh:
+        json.dump(cache_data, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, BRAIN_RESULT_CACHE_FILE)
+
+
+def _brain_cache_get(signature, now_ts):
+    cache_data = _brain_cache_load()
+    fresh_entries = []
+    hit_entry = None
+    for entry in cache_data.get('entries', []):
+        created_ts = float(entry.get('created_ts', 0) or 0)
+        if now_ts - created_ts > BRAIN_RESULT_CACHE_TTL_SECONDS:
+            continue
+        fresh_entries.append(entry)
+        if entry.get('signature') == signature:
+            hit_entry = entry
+
+    if len(fresh_entries) != len(cache_data.get('entries', [])):
+        cache_data['entries'] = fresh_entries
+        _brain_cache_save(cache_data)
+
+    if not hit_entry:
+        return None
+    return hit_entry
+
+
+def _brain_cache_put(signature, decision, readable_result, now_ts, candidate_count, gate_direct_count):
+    cache_data = _brain_cache_load()
+    fresh_entries = []
+    for entry in cache_data.get('entries', []):
+        created_ts = float(entry.get('created_ts', 0) or 0)
+        if now_ts - created_ts <= BRAIN_RESULT_CACHE_TTL_SECONDS and entry.get('signature') != signature:
+            fresh_entries.append(entry)
+
+    fresh_entries.append({
+        'signature': signature,
+        'created_ts': now_ts,
+        'created_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        'candidate_count': int(candidate_count),
+        'gate_direct_count': int(gate_direct_count),
+        'decision': decision,
+        'readable_result': readable_result,
+    })
+    fresh_entries = sorted(fresh_entries, key=lambda item: float(item.get('created_ts', 0) or 0), reverse=True)
+    cache_data['entries'] = fresh_entries[:BRAIN_RESULT_CACHE_MAX_ENTRIES]
+    _brain_cache_save(cache_data)
 TOP_N = 5  # 给AI看5只，让AI自己挑最多3只推荐
 
 END_DATE      = datetime.now().strftime('%Y%m%d')
@@ -419,9 +533,21 @@ def safe_fetch(func, desc, **kwargs):
                 return pd.DataFrame()
 
 
+def _produced_at_from_file(file_path: str, trade_date: str) -> str:
+    try:
+        return datetime.fromtimestamp(os.path.getmtime(file_path)).strftime('%Y-%m-%d %H:%M:%S')
+    except OSError:
+        try:
+            return datetime.strptime(trade_date, '%Y%m%d').strftime('%Y-%m-%d 00:00:00')
+        except ValueError:
+            return ''
+
+
 def read_env_data():
     env_file = os.path.join(OUTPUT_PATH, 'env_today.txt')
     env_info = {}
+    freshness_map = {}
+    now_value = datetime.now()
     if os.path.exists(env_file):
         try:
             with open(env_file, 'r') as f:
@@ -431,7 +557,8 @@ def read_env_data():
                         env_info[key] = val
             # 日期校验：超过2天的旧数据降级为中性
             _env_date = env_info.get('trade_date', '')
-            _today_str = datetime.now().strftime('%Y%m%d')
+            _today_str = now_value.strftime('%Y%m%d')
+            _env_fallback_chain = ['env_today.txt']
             if _env_date and _env_date != _today_str:
                 try:
                     _gap = (datetime.strptime(_today_str,'%Y%m%d') - datetime.strptime(_env_date,'%Y%m%d')).days
@@ -439,13 +566,23 @@ def read_env_data():
                         print(f"⚠️ env_today.txt 已过期{_gap}天({_env_date})，降级为中性")
                         env_info['env_score'] = '50'
                         env_info['env_desc'] = f'⚠️数据过期({_env_date}),中性默认'
+                        _env_fallback_chain = ['env_today.txt', 'neutral_default']
                     else:
                         print(f"📅 env_today.txt 为{_gap}日前数据({_env_date})，跨日正常")
                 except ValueError:
                     pass
+            _env_trade_date = str(_env_date or _today_str)
+            freshness_map['env_today'] = build_daily_freshness(
+                _env_trade_date,
+                _produced_at_from_file(env_file, _env_trade_date),
+                now_value,
+                _env_fallback_chain,
+            )
             print(f"🌡️ 环境: {env_info.get('env_desc', '未知')}")
         except:
             pass
+    else:
+        freshness_map['env_today'] = build_empty_freshness(now_value, ['env_today.txt', 'neutral_default'])
 
     # -- intraday index tracking data injection --
     try:
@@ -486,6 +623,7 @@ def read_env_data():
         _base_dir = os.path.dirname(OUTPUT_PATH) or "/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base"
         _track_dir = os.path.join(_base_dir, "track")
         _mr_path = os.path.join(_track_dir, "market_regime.json")
+        _emotion_freshness = build_empty_freshness(now_value, ['market_regime.json', 'emotion_phase_cache', 'unknown_default'])
         _ep = "未知"
         _adr = True
         _luc = 0
@@ -497,6 +635,14 @@ def read_env_data():
             _adr = _mr.get("allow_dragon", True)
             _luc = _mr.get("limit_up_count", 0)
             _mxs = _mr.get("max_streak", 0)
+            _mr_trade_date = str(_mr.get("date", "") or now_value.strftime('%Y%m%d'))
+            _mr_produced_at = str(_mr.get("generated_at", "") or _produced_at_from_file(_mr_path, _mr_trade_date))
+            _emotion_freshness = build_daily_freshness(
+                _mr_trade_date,
+                _mr_produced_at,
+                now_value,
+                ['market_regime.json'],
+            )
         # [V20.2] T-1 fallback: emotion任务18:20才跑，早盘从独立文件兜底
         if _ep == "未知":
             from datetime import timedelta as _td
@@ -512,6 +658,13 @@ def read_env_data():
                     _luc = _ed.get("stats", {}).get("limit_up_count", 0)
                     _mxs = _ed.get("stats", {}).get("max_streak", 0)
                     if _ep != "未知":
+                        _emotion_trade_date = str(_ed.get("date", "") or _ds)
+                        _emotion_freshness = build_daily_freshness(
+                            _emotion_trade_date,
+                            str(_ed.get("generated_at", "") or _produced_at_from_file(_ef, _emotion_trade_date)),
+                            now_value,
+                            ['market_regime.json', f'emotion_phase_{_ds}.json'],
+                        )
                         _fb = f"(T-{_off}回退)" if _off > 0 else ""
                         print(f"  🌡️ 情绪fallback{_fb}: 从 emotion_phase_{_ds}.json 加载")
                         break
@@ -519,6 +672,7 @@ def read_env_data():
         env_info["allow_dragon"]   = str(_adr)
         env_info["limit_up_count"] = str(_luc)
         env_info["max_streak"]     = str(_mxs)
+        freshness_map['emotion_phase'] = _emotion_freshness
         # 追加到 env_desc，让AI看到
         _dragon_warn = "" if _adr else "，allow_dragon=False(禁止推荐连板)"
         env_info["env_desc"] = env_info.get("env_desc", "") + f" | 情绪:{_ep}{_dragon_warn}"
@@ -577,6 +731,17 @@ def read_env_data():
     except Exception as _e3:
         print(f"  ⚠️ 黑天鹅/财报注入异常: {_e3}")
     # ──────────────────────────────────────────────────────
+
+    if 'env_today' not in freshness_map:
+        freshness_map['env_today'] = build_empty_freshness(now_value, ['env_today.txt', 'read_error'])
+    if 'emotion_phase' not in freshness_map:
+        freshness_map['emotion_phase'] = build_empty_freshness(now_value, ['market_regime.json', 'emotion_phase_cache', 'read_error'])
+
+    env_info = attach_data_freshness(env_info, freshness_map)
+    if env_info.get('stale_flags'):
+        stale_text = ', '.join(env_info['stale_flags'])
+        env_info["env_desc"] = env_info.get("env_desc", "") + f" | stale:{stale_text}"
+        print(f"  ⚠️ 数据新鲜度: {stale_text}")
 
     return env_info
 
@@ -1359,8 +1524,7 @@ def _build_local_evening_candidates():
         ts_code = str(item.get('ts_code') or item.get('code') or '').strip()
         if not ts_code:
             return
-        if '.' not in ts_code:
-            ts_code = ts_code + ('.SH' if ts_code.startswith(('6', '5')) else '.SZ')
+        ts_code = to_ts_code(ts_code)
         if ts_code in seen:
             return
         seen.add(ts_code)
@@ -1406,8 +1570,8 @@ def _build_offline_stock_data_list(top_picks):
     stock_data_list = []
     for pick in top_picks:
         ts_code = pick.get('ts_code') or pick.get('code', '')
-        if ts_code and '.' not in ts_code:
-            ts_code = ts_code + ('.SH' if ts_code.startswith(('6', '5')) else '.SZ')
+        if ts_code:
+            ts_code = to_ts_code(ts_code)
         name = pick.get('name', ts_code)
         extras = {
             'composite_score': round(float(pick.get('inst_score', 0) or 0), 1),
@@ -1740,7 +1904,7 @@ def _pick_name_from_section(name_ts: str, extras: dict) -> str:
 def _gate_direct_pick(name_ts: str, extras: dict, verdict) -> dict:
     decision_value = getattr(verdict.decision, "value", str(verdict.decision))
     action = verdict.suggested_action or ("WATCH" if decision_value == "BUDGET_BLOCK" else "REJECT")
-    return {
+    return _merge_v32_pick_fields({
         "ts_code": str(extras.get("ts_code", "") or ""),
         "name": _pick_name_from_section(name_ts, extras),
         "action": action,
@@ -1752,7 +1916,36 @@ def _gate_direct_pick(name_ts: str, extras: dict, verdict) -> dict:
             "composite_score": verdict.composite_score,
             "reason": verdict.reason,
         },
-    }
+    }, extras)
+
+
+def _merge_v32_pick_fields(pick: dict, extras: dict) -> dict:
+    merged = dict(pick)
+    if extras.get("_ai_gate"):
+        merged["ai_gate"] = dict(extras.get("_ai_gate") or {})
+
+    direct_keys = (
+        "prefilter_score",
+        "prefilter_status",
+        "lupm_score",
+        "lupm_data_quality",
+        "limit_up_prob",
+        "overnight_premium_score",
+        "l2_risk_label",
+        "recall_path_count",
+        "source",
+        "trade_style",
+    )
+    for key in direct_keys:
+        if key in extras:
+            merged[key] = extras.get(key)
+
+    merged["l2_veto"] = bool(extras.get("l2_veto", merged.get("l2_veto", False)))
+    if extras.get("data_freshness") and "data_freshness" not in merged:
+        merged["data_freshness"] = extras.get("data_freshness")
+    if extras.get("stale_flags") and "stale_flags" not in merged:
+        merged["stale_flags"] = extras.get("stale_flags")
+    return merged
 
 
 def _build_xgb_features_for_pick(pick: dict, extras: dict) -> dict:
@@ -1787,6 +1980,7 @@ def _apply_v32_decision_guards(decision_json: dict, stock_data_list: list, env_i
     guard_count = 0
     for pick in decision_json.get("picks", []):
         extras = _extras_for_pick(pick, lookup)
+        pick.update(_merge_v32_pick_fields(pick, extras))
         pick["action"] = str(pick.get("action", "WATCH") or "WATCH").upper()
         notes = []
 
@@ -2748,6 +2942,19 @@ def ai_decision(auction_summary, stock_data_list, env_info):
                 return node_c
             return None
 
+    cache_now_ts = time.time()
+    cache_signature = _brain_cache_signature(auction_summary, stock_data_list, env_info, _gate_direct_picks)
+    cached_brain_result = _brain_cache_get(cache_signature, cache_now_ts)
+    if cached_brain_result:
+        cached_decision = cached_brain_result.get('decision')
+        cached_readable = cached_brain_result.get('readable_result', '')
+        print(
+            f"  ♻️ [V32] Brain结果缓存命中: "
+            f"{cached_brain_result.get('candidate_count', 0)}只候选 / "
+            f"{cached_brain_result.get('gate_direct_count', 0)}只门禁直出"
+        )
+        return cached_decision, cached_readable
+
     def _parse_one_json_result(raw_text):
         """解析单次 R1 返回的 JSON，返回 picks list 或 None"""
         payload = _extract_decision_payload(raw_text)
@@ -3045,6 +3252,19 @@ def ai_decision(auction_summary, stock_data_list, env_info):
     # V18.1: 合并溢出候选的自动REJECT到 decision 中
     # V18.1: 分批策略下无需溢出合并（所有候选均已被AI分析）
 
+    if decision:
+        try:
+            _brain_cache_put(
+                cache_signature,
+                decision,
+                readable_result,
+                cache_now_ts,
+                len(stock_data_list),
+                len(_gate_direct_picks),
+            )
+        except Exception as cache_err:
+            print(f"  ⚠️ [V32] Brain结果缓存写入失败: {cache_err}")
+
     return decision, readable_result
 
 
@@ -3083,6 +3303,8 @@ def save_track_record(decision, env_info):
         'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
         'env_score': env_info.get('env_score', '?'),
         'env_desc': env_info.get('env_desc', '?'),
+        'data_freshness': env_info.get('data_freshness', {}),
+        'stale_flags': env_info.get('stale_flags', []),
         'decision': decision,
         'result': None  # 收盘后由回测模块填入
     }
@@ -3119,10 +3341,12 @@ def save_investment_signals(decision, env_info):
     today = datetime.now().strftime('%Y%m%d')
     signals = []
 
+    research_only = action_outputs_blocked()
     for i, pick in enumerate(decision.get('picks', []), 1):
         ts_code = pick.get('ts_code', '')
         name = pick.get('name', ts_code)
-        action = pick.get('action', 'UNKNOWN')
+        raw_action = str(pick.get('action', 'UNKNOWN') or 'UNKNOWN').upper()
+        action = 'RESEARCH_ONLY' if research_only and raw_action in ('BUY', 'WATCH') else raw_action
 
         # 构建 InvestmentSignal
         signal = {
@@ -3135,6 +3359,7 @@ def save_investment_signals(decision, env_info):
             'ts_code': ts_code,
             'name': name,
             'action': action,
+            'raw_action': raw_action,
             'confidence': int(pick.get('confidence', 0) or 0),
 
             # P4.2 标准化情绪评分
@@ -3170,9 +3395,26 @@ def save_investment_signals(decision, env_info):
             # 环境快照
             'env_score': env_info.get('env_score', 50),
             'env_desc': env_info.get('env_desc', ''),
+            'data_freshness': env_info.get('data_freshness', {}),
+            'stale_flags': env_info.get('stale_flags', []),
 
             # P2 覆盖标记
             'p2_override': pick.get('p2_override', ''),
+
+            # V32 审计透传
+            'v32_audit': {
+                'ai_gate': pick.get('ai_gate', {}),
+                'prefilter_score': pick.get('prefilter_score'),
+                'prefilter_status': pick.get('prefilter_status', ''),
+                'lupm_score': pick.get('lupm_score'),
+                'lupm_data_quality': pick.get('lupm_data_quality'),
+                'l2_risk_label': pick.get('l2_risk_label', ''),
+                'l2_veto': bool(pick.get('l2_veto', False)),
+                'recall_path_count': pick.get('recall_path_count'),
+                'source': pick.get('source', ''),
+                'trade_style': pick.get('trade_style', ''),
+                'research_only_block': research_only and raw_action in ('BUY', 'WATCH'),
+            },
 
             # 信号生命周期（P5 Signal Tracker 预留）
             'status': 'ACTIVE',            # ACTIVE/STRENGTHENED/WEAKENED/FALSIFIED
@@ -3190,7 +3432,11 @@ def save_investment_signals(decision, env_info):
         'total_signals': len(signals),
         'market_ok': decision.get('market_ok', False),
         'market_comment': decision.get('market_comment', ''),
+        'data_freshness': env_info.get('data_freshness', {}),
+        'stale_flags': env_info.get('stale_flags', []),
         'signals': signals,
+        'operating_posture': 'research_mode_until_strategy_audits_pass' if research_only else 'operation_allowed',
+        'must_not_operate_from_yoga_outputs': bool(research_only),
     }
 
     try:
@@ -3203,6 +3449,9 @@ def save_investment_signals(decision, env_info):
 
 def push_wechat(title, content):
     # V14.3: 统一使用 jaeger_core 的推送（从 config.json 读取最新 key）
+    if action_outputs_blocked() and ("V3" in str(title) or "决策" in str(title) or "买" in str(title)):
+        print(f"🧊 [POSTURE] Brain push suppressed in research-only mode: {title}")
+        return
     from jaeger_core import push_wechat as _core_push
     _core_push(title, content, module="Brain")
 
@@ -3214,6 +3463,39 @@ def push_wechat(title, content):
 # ============================================================
 # 晚场决策：读取 stock_pipeline 的 Top10 + 策略候选
 # ============================================================
+def _verified_confluence_candidates(confluence):
+    if confluence.get('selection_mode') != 'strict_multi_river_no_fallback':
+        return [], f"selection_mode={confluence.get('selection_mode', '')}"
+    candidates = confluence.get('candidates', [])
+    if not isinstance(candidates, list):
+        return [], 'candidates_not_list'
+
+    verified = []
+    rejected = 0
+    for cc in candidates:
+        if not isinstance(cc, dict):
+            rejected += 1
+            continue
+        rivers = cc.get('rivers', [])
+        if not isinstance(rivers, list):
+            rivers = []
+        river_count = int(cc.get('river_count', len(rivers)) or 0)
+        weight_audit = cc.get('weight_audit', {})
+        if not isinstance(weight_audit, dict):
+            weight_audit = {}
+        eligibility = cc.get('eligibility', {})
+        if not isinstance(eligibility, dict):
+            eligibility = {}
+        has_fallback = bool(weight_audit.get('has_fallback', False))
+        if river_count >= 2 and not has_fallback and eligibility.get('active', False):
+            verified.append(cc)
+        else:
+            rejected += 1
+    if not verified:
+        return [], f"no_verified_candidates rejected={rejected}"
+    return verified, ''
+
+
 def run_evening(force=False):
     """
     晚场 AI 决策 (22:00)
@@ -3252,7 +3534,7 @@ def run_evening(force=False):
         try:
             with open(confluence_file, 'r', encoding='utf-8') as _cf:
                 _confluence = json.load(_cf)
-            _conf_candidates = _confluence.get('candidates', [])
+            _conf_candidates, _conf_reject_reason = _verified_confluence_candidates(_confluence)
             if _conf_candidates:
                 # 将 confluence 候选转为 pipeline top_picks 格式
                 _v22_picks = []
@@ -3261,10 +3543,14 @@ def run_evening(force=False):
                         'code': cc['ts_code'].split('.')[0],
                         'ts_code': cc['ts_code'],
                         'name': cc.get('name', cc['ts_code']),
-                        'source': f"V22-confluence({cc['river_count']}河)",
+                        'source': f"V22-confluence-verified({cc['river_count']}河)",
                         'inst_score': cc.get('final_score', 0),
                         'factor_score': cc.get('final_score', 0),
                         'factor_signal': ' + '.join(cc.get('rivers', [])),
+                        'river_count': int(cc.get('river_count', 0) or 0),
+                        'confluence_score': cc.get('final_score', 0),
+                        'confluence_selection_mode': _confluence.get('selection_mode', ''),
+                        'confluence_verified': True,
                     }
                     # 注入模式匹配详情
                     _pat = cc.get('details', {}).get('pattern', {})
@@ -3287,6 +3573,8 @@ def run_evening(force=False):
                 print(f"🌊 [V22] 三河汇流模式: {len(_v22_picks)}只精选候选 (原18只→精选{len(_v22_picks)}只)")
                 for _vp in _v22_picks:
                     print(f"   ⚡ {_vp['name']} ({_vp['ts_code']}) | {_vp.get('theory_summary','')}")
+            else:
+                print(f"⚠️ [V22] confluence 不满足强信号契约: {_conf_reject_reason}，回退Pipeline")
         except Exception as _cfe:
             print(f"⚠️ [V22] confluence 读取失败: {_cfe}")
 
@@ -3367,9 +3655,8 @@ def run_evening(force=False):
     for i, pick in enumerate(top_picks):
         ts_code = pick.get('code', '')
         # 补全 ts_code 格式
-        if ts_code and '.' not in ts_code:
-            suffix = '.SH' if ts_code.startswith(('6', '5')) else '.SZ'
-            ts_code = ts_code + suffix
+        if ts_code:
+            ts_code = to_ts_code(ts_code)
 
         name = pick.get('name', ts_code)
         print(f"📥 [{i+1}/{len(top_picks)}] {name} ({ts_code}) "
