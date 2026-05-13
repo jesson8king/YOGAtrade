@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.yoga.next-day-execution-guard</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base/deploy/next_day_execution_guard_launchd/run_next_day_execution_guard.sh</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>YOGA_BASE_PATH</key>
+        <string>/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base</string>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+        <key>PYTHONUNBUFFERED</key>
+        <string>1</string>
+    </dict>
+
+    <key>StartCalendarInterval</key>
+    <array>
+        <dict>
+            <key>Hour</key>
+            <integer>9</integer>
+            <key>Minute</key>
+            <integer>40</integer>
+        </dict>
+        <dict>
+            <key>Hour</key>
+            <integer>10</integer>
+            <key>Minute</key>
+            <integer>35</integer>
+        </dict>
+        <dict>
+            <key>Hour</key>
+            <integer>13</integer>
+            <key>Minute</key>
+            <integer>35</integer>
+        </dict>
+        <dict>
+            <key>Hour</key>
+            <integer>14</integer>
+            <key>Minute</key>
+            <integer>55</integer>
+        </dict>
+        <dict>
+            <key>Hour</key>
+            <integer>23</integer>
+            <key>Minute</key>
+            <integer>20</integer>
+        </dict>
+    </array>
+
+    <key>StandardOutPath</key>
+    <string>/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base/logs/next_day_execution_guard_launchd.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base/logs/next_day_execution_guard_launchd.err.log</string>
+</dict>
+</plist>
