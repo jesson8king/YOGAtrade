@@ -85,6 +85,13 @@ def _task_artifacts_for_method(scheduler, method: str) -> List[str]:
     artifacts = list(produced.get(method, []))
     if method.startswith("yoga_data_port_adapters_tushare_rt.py "):
         artifacts.append("track/tushare_minute_price_volume_port_{date}.json")
+    if method.startswith("yoga_data_harbor_daily_review.py "):
+        artifacts.extend(
+            [
+                "output/data_harbor_daily_review_{date}.md",
+                "track/data_harbor_daily_review_{date}.json",
+            ]
+        )
     deduped = []
     for item in artifacts:
         if item not in deduped:

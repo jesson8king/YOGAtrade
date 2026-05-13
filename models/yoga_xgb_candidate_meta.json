@@ -1,7 +1,7 @@
 {
-  "trained_at": "2026-05-11 23:50:27",
-  "samples": 1260,
-  "positive": 805,
+  "trained_at": "2026-05-13 23:50:12",
+  "samples": 1288,
+  "positive": 837,
   "feature_names": [
     "rsi14",
     "volume_ratio",
@@ -24,16 +24,16 @@
     "eta": 0.08,
     "subsample": 0.85,
     "colsample_bytree": 0.85,
-    "scale_pos_weight": 0.5579598145285936,
+    "scale_pos_weight": 0.5558912386706949,
     "verbosity": 0,
     "tree_method": "hist"
   },
   "metrics": {
-    "train_size": 1008,
-    "test_size": 252,
-    "auc_test": 0.4643,
-    "acc_test": 0.373,
-    "winrate@P>0.6_test": 0.5455,
+    "train_size": 1030,
+    "test_size": 258,
+    "auc_test": 0.4506,
+    "acc_test": 0.3295,
+    "winrate@P>0.6_test": 0.6364,
     "hits@P>0.6_test": 11
   },
   "elapsed_seconds": 0.03,
@@ -42,6 +42,6 @@
   "promotion": {
     "promoted": false,
     "min_auc": 0.55,
-    "reason": "auc_test=0.4643 below promotion floor 0.55"
+    "reason": "auc_test=0.4506 below promotion floor 0.55"
   }
 }

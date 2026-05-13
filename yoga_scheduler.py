@@ -191,7 +191,6 @@ SCHEDULE = [
     ("19:18", "市场叙事推演",    "intel",  "narrative"), # V12.6: AI全局逻辑推演
     ("19:22", "逻辑线选股(P9)",  "select", "logic-screen"),      # V13.1 P9: 收盘后选股
     ("19:27", "资金合力检测(P12)", "intel",  "capital-convergence"),  # V13.1 P12
-    ("19:31", "SBVB影子扫描",     "intel",  "sbvb-shadow"),       # SBVB: shadow-only 板块底部倍量
     ("19:33", "催化影子扫描",     "intel",  "catalyst-shadow"),    # Catalyst: selected-rule shadow-only
     ("19:35", "消息雷达(晚)",    "intel",  "news"),
     ("19:55", "信号追踪(P5.1)", "intel",  "signal-track"),
@@ -206,6 +205,8 @@ SCHEDULE = [
     ("20:17", "回测聚合(V20.2)",  "intel",  "backtest-hub"),        # V20.2: 统一聚合+策略权重
     ("20:19", "数据契约校验(P0)",  "intel",  "schema-guard"),        # P0: track schema contract guard
     ("20:20", "晚间战报(V17.2)",  "intel",  "evening-report"),  # V17.2: 晚间战报汇总推送
+    ("20:22", "SBVB影子扫描",     "intel",  "sbvb-shadow"),       # SBVB: after sector_rotation is available
+    ("20:30", "数据港每日复盘",    "direct", "yoga_data_harbor_daily_review.py build --write"),
     ("16:35", "概念板块缓存(V14.1)", "intel",  "concept-cache"),
     ("16:30", "增减持监测(V14.1)", "intel",  "holder-monitor"),  # V14.1: 879板块成分股更新
     ("23:35", "隔夜新闻采集(晚)", "intel",  "overnight-news"),   # V13.1 隔夜新闻
@@ -401,6 +402,7 @@ TASK_TIMEOUT = {
     "signal-enrich": 600,      # V23 信号富化 10min
     "schema-guard": 90,        # P0 数据契约校验 1.5min
     "kpl_intraday_tracker.py verify": 120,  # V26 共振雷达验证 2min
+    "yoga_data_harbor_daily_review.py build --write": 120,
 
       # 隔夜新闻采集 2min  # P12 资金合力 3min     # P9 逻辑线选股 2min # 研报生成 3min
 }
@@ -409,7 +411,7 @@ DEFAULT_TIMEOUT = 300   # 默认 5min
 # V14.3++ P2: 任务依赖关系（前置任务必须在当天已完成才触发后续任务）
 TASK_DEPS = {
     "narrative": "evening",       # 叙事推演 依赖 盘后情报编译
-    "sbvb-shadow": "evening",      # SBVB 依赖当日 sector_rotation
+    "sbvb-shadow": "sbvb-sector",  # SBVB 依赖当日 sector_rotation
     "brain-eve": "pipeline",      # Brain决策 依赖 选股管线
     "opus-brain": "pipeline",      # V22.1: 晚场终审 依赖 管线
     "confluence": "pipeline",      # V22: 汇合引擎 依赖 管线(河流3)
@@ -420,6 +422,7 @@ TASK_DEP_ARTIFACTS = {
     "pipeline": ["track/pipeline_report_{date}.json", "track/ai_focus.json"],
     "brain-eve": ["track/brain_evening_{date}.json"],
     "evening": ["regime_today.json", "track/sector_filter.json"],
+    "sbvb-sector": ["track/sector_rotation_{date}.json"],
 }
 
 NEEDS_MARKET_DATA = {
@@ -432,6 +435,7 @@ NEEDS_MARKET_DATA = {
     'logic-screen', 'narrative',
     'pattern-scan', 'shadow-trade', 'sbvb-shadow', 'sbvb-replay', 'confluence',
     'auction-veto', 'signal-enrich',
+    'yoga_data_harbor_daily_review.py build --write',
 }
 
 TASK_SPECS = build_task_specs(
@@ -490,7 +494,8 @@ def _dependency_satisfied(method: str, executed_today: set, today: str, store: S
     dep_method = TASK_DEPS.get(method)
     if not dep_method:
         return True
-    dep_done = any(_task_key_contains_method(k, dep_method) for k in executed_today)
+    dep_done = dep_method not in TASK_DEPS
+    dep_done = dep_done or any(_task_key_contains_method(k, dep_method) for k in executed_today)
     if store is not None:
         dep_done = dep_done or dep_method in store.successful_methods(today)
     artifacts = TASK_DEP_ARTIFACTS.get(dep_method, [])
