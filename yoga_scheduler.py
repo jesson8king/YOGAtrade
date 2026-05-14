@@ -104,6 +104,7 @@ SCHEDULE = [
     ("09:24", "DaBanList探针",    "direct", "kpl_dabanlist_smoke.py"),
     ("09:26", "次日确认",        "intel",  "nextday-confirm"),   # V14.1: 昨日龙头次日确认
     ("09:26", "KPL竞价裁决",       "intel",  "kpl-auction-judge"),    # V17.0: 与brain同slot但列表靠前确保先执行
+    ("09:26", "KPL观察验收(竞价)", "direct", "kpl_observation_acceptance.py confirm --stage auction --write"),
     ("09:26", "DaBanList探针",    "direct", "kpl_dabanlist_smoke.py"),
     ("09:27", "AI决策(早)",      "select", "brain"),    # V17.3fix: 等KPL裁决完成后再跑brain
     ("09:28", "DaBanList探针",    "direct", "kpl_dabanlist_smoke.py"),
@@ -114,6 +115,7 @@ SCHEDULE = [
 
     # ── V15.0: 开盘啦盘中数据采集 ──
     ("09:15", "KPL竞价预热",       "intel",  "kpl-auction-warmup"),   # V15.0
+    ("09:16", "KPL观察清单",       "direct", "kpl_observation_acceptance.py build-watchlist --write"),
     ("09:23", "KPL竞价快照",       "intel",  "kpl-auction-snapshot"), # V15.0
     ("09:30", "KPL采集启动",       "intel",  "kpl-collector-start"),  # V15.0
     ("15:05", "KPL采集汇总",       "intel",  "kpl-collector-stop"),   # V15.0
@@ -123,6 +125,8 @@ SCHEDULE = [
     ("15:10", "每日状态快照",       "intel",  "state-snapshot"),        # V20.1: 快照yoga_state+positions
 
     ("09:30", "开盘监控",        "trade",  "morning"),
+    ("09:46", "KPL观察验收(分时)", "direct", "kpl_observation_acceptance.py confirm --stage minute --write"),
+    ("09:50", "KPL观察验收(补跑)", "direct", "kpl_observation_acceptance.py confirm --stage minute-late --write"),
     # [V23.1精简] 龙头扫描: 14次→7次 (30min间隔足够)
     ("10:00", "龙头扫描",        "intel",  "leader-scan"),
     ("10:30", "龙头扫描",        "intel",  "leader-scan"),
@@ -403,6 +407,10 @@ TASK_TIMEOUT = {
     "schema-guard": 90,        # P0 数据契约校验 1.5min
     "kpl_intraday_tracker.py verify": 120,  # V26 共振雷达验证 2min
     "yoga_data_harbor_daily_review.py build --write": 120,
+    "kpl_observation_acceptance.py build-watchlist --write": 90,
+    "kpl_observation_acceptance.py confirm --stage auction --write": 120,
+    "kpl_observation_acceptance.py confirm --stage minute --write": 120,
+    "kpl_observation_acceptance.py confirm --stage minute-late --write": 120,
 
       # 隔夜新闻采集 2min  # P12 资金合力 3min     # P9 逻辑线选股 2min # 研报生成 3min
 }
@@ -436,6 +444,10 @@ NEEDS_MARKET_DATA = {
     'pattern-scan', 'shadow-trade', 'sbvb-shadow', 'sbvb-replay', 'confluence',
     'auction-veto', 'signal-enrich',
     'yoga_data_harbor_daily_review.py build --write',
+    'kpl_observation_acceptance.py build-watchlist --write',
+    'kpl_observation_acceptance.py confirm --stage auction --write',
+    'kpl_observation_acceptance.py confirm --stage minute --write',
+    'kpl_observation_acceptance.py confirm --stage minute-late --write',
 }
 
 TASK_SPECS = build_task_specs(
