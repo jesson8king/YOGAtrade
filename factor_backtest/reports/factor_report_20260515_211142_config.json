@@ -1,0 +1,28 @@
+{
+  "version": "1.0",
+  "selected_factors": [
+    "price_volume_corr",
+    "ma_convergence",
+    "net_mf_amount"
+  ],
+  "factor_details": {
+    "price_volume_corr": {
+      "name": "price_volume_corr",
+      "ic_mean_5d": -0.036188309809876966,
+      "ir_5d": -0.3986630814084549,
+      "direction": "negative"
+    },
+    "ma_convergence": {
+      "name": "ma_convergence",
+      "ic_mean_5d": 0.03322165394835206,
+      "ir_5d": 0.3114060975944301,
+      "direction": "positive"
+    },
+    "net_mf_amount": {
+      "name": "net_mf_amount",
+      "ic_mean_5d": 0.032880880733548376,
+      "ir_5d": 0.3871047034679676,
+      "direction": "positive"
+    }
+  }
+}

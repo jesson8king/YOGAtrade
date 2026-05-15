@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import os
 import re
@@ -48,6 +49,16 @@ THEME_BRIDGE_PROFILES: dict[str, dict[str, Any]] = {
         "bridge_keywords": ("通信", "光模块", "PCB", "算力", "服务器", "数据中心"),
         "sector_weights": {"算力": 24, "芯片": 18, "电源": 14, "智能电网": 12},
     },
+}
+SECTOR_CONCEPT_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "机器人": ("机器人", "人形机器人", "减速器", "工业母机", "新型工业化", "机器视觉", "伺服", "智能制造"),
+    "化工": ("化工", "氟", "有机硅", "环氧", "化学", "新材料", "氢氟酸", "制冷剂"),
+    "芯片": ("芯片", "半导体", "中芯", "存储", "封装", "光刻", "第三代半导体"),
+    "文化传媒": ("文化", "传媒", "影视", "游戏", "短剧", "广告", "出版"),
+    "体育产业": ("体育", "足球", "赛事", "健身"),
+    "地产链": ("地产", "家居", "建材", "装修", "物业"),
+    "汽车": ("汽车", "零部件", "整车", "无人驾驶", "特斯拉"),
+    "算力": ("算力", "数据中心", "服务器", "液冷", "光模块", "通信"),
 }
 
 
@@ -156,6 +167,49 @@ class MarketCapacitySummary(TypedDict):
     s_zrtj: str
 
 
+class SectorConceptStrength(TypedDict):
+    name: str
+    strength: float
+    amount: float
+    net_amount: float
+    pct: float
+
+
+class SectorConceptGroup(TypedDict):
+    sector_name: str
+    concepts: list[SectorConceptStrength]
+
+
+class SourceReliabilityRow(TypedDict):
+    label: str
+    tier: str
+    role: str
+    ready: bool
+    path: str
+    evidence_age_seconds: int
+
+
+class MarketStrengthSummary(TypedDict):
+    label: str
+    score: float
+    index_avg_pct: float
+    breadth_ratio: float
+    kpl_strength: float
+    drivers: list[str]
+
+
+class ContinuationCandidate(TypedDict):
+    name: str
+    classification: str
+    evidence_tier: str
+    confidence: float
+    reason: str
+    risk: str
+    anchor: str
+    confirm_condition: dict[str, str]
+    invalidate_condition: dict[str, str]
+
+
 class KPLSupplement(TypedDict):
     disk_review: dict[str, Any]
     disk_review_path: str
@@ -178,6 +232,16 @@ class KPLSupplement(TypedDict):
     sharp_withdrawal_path: str
     market_capacity: MarketCapacitySummary
     market_capacity_path: str
+    mood_count: dict[str, Any]
+    mood_count_path: str
+    sentiment_history: dict[str, Any]
+    sentiment_history_path: str
+    radar_digest: dict[str, Any]
+    radar_path: str
+    sector_concepts: list[SectorConceptGroup]
+    source_reliability: list[SourceReliabilityRow]
+    deterministic_baseline_ready: bool
+    degradation_level: str
     warnings: list[str]
 
 
@@ -199,6 +263,7 @@ class LoadedArtifact:
 @dataclass(frozen=True)
 class ReportContext:
     date_key: str
+    stage: str
     generated_at: str
     evening_report: LoadedArtifact
     post_review: LoadedArtifact
@@ -216,6 +281,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Build YOGA daily data-harbor review markdown.")
     parser.add_argument("command", choices=("build",))
     parser.add_argument("--date", required=False)
+    parser.add_argument("--stage", choices=("first", "refresh"), default="refresh", required=False)
     parser.add_argument("--write", action="store_true")
     return parser.parse_args(list(argv))
 
@@ -263,9 +329,10 @@ def load_text_artifact(label: str, path: Path) -> LoadedArtifact:
     return LoadedArtifact(label=label, path=path, exists=True, data=None, text=text, generated_at=file_generated_at(path))
 
 
-def build_context(date_key: str) -> ReportContext:
+def build_context(date_key: str, stage: str) -> ReportContext:
     return ReportContext(
         date_key=date_key,
+        stage=stage,
         generated_at=datetime.now().isoformat(timespec="seconds"),
         evening_report=load_text_artifact("evening_report", OUTPUT_PATH / f"evening_report_{date_key}.txt"),
         post_review=load_json_artifact("kpl_post_review", TRACK_PATH / f"kpl_post_review_{date_key}.json"),
@@ -282,6 +349,26 @@ def build_context(date_key: str) -> ReportContext:
 
 def read_dict(data: LoadedArtifact) -> dict[str, Any]:
     return data.data if isinstance(data.data, dict) else {}
+
+
+def safe_float(value: Any, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def safe_int(value: Any, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def parse_pct_text(value: str) -> float:
+    if value == "未知":
+        return 0.0
+    return safe_float(value.replace("%", ""), 0.0)
 
 
 def parse_pct(direction: str, value: str) -> float:
@@ -309,6 +396,8 @@ def parse_news_list(post_market_news: LoadedArtifact) -> list[dict[str, Any]]:
 
 def parse_sector_names(text: str) -> list[str]:
     cleaned = text.replace("板块", "").replace("概念", "")
+    if "，" in cleaned:
+        cleaned = cleaned.split("，")[-1]
     parts = re.split(r"[、，,；; ]+", cleaned)
     return [part.strip() for part in parts if part.strip()]
 
@@ -335,6 +424,14 @@ def find_close_summary(post_market_news: LoadedArtifact) -> CloseSummary:
         if "收评" in title and "创业板指" in content:
             chosen = item
             break
+        if (
+            "沪指" in content
+            and ("深证成指" in content or "深成指" in content)
+            and "创业板指" in content
+            and "成交额" in content
+        ):
+            chosen = item
+            break
     if chosen is None:
         return {
             "sh_pct": "未知",
@@ -359,9 +456,11 @@ def find_close_summary(post_market_news: LoadedArtifact) -> CloseSummary:
         r"(?:沪深(?:京)?两市|沪深京三市)成交额(?:达到)?(?P<value>[\d.]+)(?P<unit>万亿|亿)",
         content,
     )
+    if not turnover_match:
+        turnover_match = re.search(r"成交额(?:超|近|达|达到|为)?(?P<value>[\d.]+)(?P<unit>万亿|亿)", content)
     up_match = re.search(r"(?:上涨股票数量超过|全市场超)(?P<value>\d+)只(?:个)?股上涨", content)
     down_match = re.search(r"(?:全市场超|有超)(?P<value>\d+)只(?:个)?股下跌", content)
-    limit_match = re.search(r"(?:近|超)(?P<value>\d+)只股票涨停", content)
+    limit_match = re.search(r"(?:近|超|共计)(?P<value>\d+)只(?:股票|个股)涨停", content)
     if not (sh_match and sz_match and cy_match and turnover_match):
         return {
             "sh_pct": "未知",
@@ -378,9 +477,11 @@ def find_close_summary(post_market_news: LoadedArtifact) -> CloseSummary:
         }
 
     lead_lag_match = re.search(
-        r"行业板块涨多跌少，(?P<lead>.+?)板块涨幅居前，(?P<lag>.+?)板块跌幅居前",
+        r"行业板块[^。；;]*?，(?P<lead>[^。；;]+?)板块涨幅居前，(?P<lag>[^。；;]+?)板块跌幅居前",
         content,
     )
+    if not lead_lag_match:
+        lead_lag_match = re.search(r"(?P<lead>[^。]+?)板块涨幅居前，(?P<lag>[^。]+?)板块跌幅居前", content)
     leading_sectors = parse_sector_names(lead_lag_match.group("lead")) if lead_lag_match else []
     lagging_sectors = parse_sector_names(lead_lag_match.group("lag")) if lead_lag_match else []
     if not up_match:
@@ -412,7 +513,7 @@ def find_lianban_article(post_market_news: LoadedArtifact) -> str:
     for item in news:
         title = str(item.get("title", ""))
         content = str(item.get("content", ""))
-        if "连板股分析" in title or "连板股" in content:
+        if "连板股分析" in title or "连板股" in content or "涨停复盘" in title:
             return content
     return ""
 
@@ -424,8 +525,9 @@ def parse_lianban_summary(post_market_news: LoadedArtifact) -> dict[str, str]:
     total_match = re.search(r"连板股总数(?P<value>\d+)只", content)
     high_match = re.search(r"三连板及以上个股(?P<value>\d+)只", content)
     rate_match = re.search(r"晋级率(?P<value>[\d.]+)%", content)
+    limit_up_match = re.search(r"(?:今日共计|共计)(?P<value>\d+)股涨停", content)
     return {
-        "连板股总数": total_match.group("value") if total_match else "未知",
+        "连板股总数": total_match.group("value") if total_match else (limit_up_match.group("value") if limit_up_match else "未知"),
         "三连板及以上": high_match.group("value") if high_match else "未知",
         "晋级率": f"{rate_match.group('value')}%" if rate_match else "未知",
     }
@@ -623,6 +725,11 @@ def fetch_morning_bidding_history(date_key: str) -> tuple[dict[str, Any], Path]:
     if cached:
         return (cached, path)
 
+    fallback_path = TRACK_PATH / "kaipanla" / f"morning_bidding_l2_{date_key}.json"
+    fallback_cached = read_json_path(fallback_path)
+    if fallback_cached:
+        return (fallback_cached, fallback_path)
+
     payload = fetch_raw_kpl_history(
         {
             "Order": "1",
@@ -639,6 +746,8 @@ def fetch_morning_bidding_history(date_key: str) -> tuple[dict[str, Any], Path]:
     if payload and payload_day_matches(payload, date_key):
         save_json_path(path, payload)
         return (payload, path)
+    if fallback_cached:
+        return (fallback_cached, fallback_path)
     return ({}, path)
 
 
@@ -1014,23 +1123,426 @@ def summarize_market_capacity(payload: dict[str, Any]) -> MarketCapacitySummary:
     }
 
 
+def fetch_mood_count(date_key: str) -> tuple[dict[str, Any], Path]:
+    path = TRACK_PATH / "kaipanla" / f"mood_count_{date_key}.json"
+    cached = read_json_path(path)
+    if cached:
+        return (cached, path)
+    if date_key != current_date_key():
+        return ({}, path)
+    client = get_kpl_client()
+    payload = client.get_mood_count()
+    data = payload if isinstance(payload, dict) else {}
+    if data:
+        save_json_path(path, data)
+    return (data, path)
+
+
+def fetch_sentiment_history_artifact(date_key: str) -> tuple[dict[str, Any], Path]:
+    path = TRACK_PATH / "kaipanla" / f"sentiment_hist_{date_key}.json"
+    cached = read_json_path(path)
+    if cached:
+        return (cached, path)
+    if date_key != current_date_key():
+        return ({}, path)
+    client = get_kpl_client()
+    payload = client.get_sentiment_history(30)
+    data = payload if isinstance(payload, dict) else {}
+    if data:
+        save_json_path(path, data)
+    return (data, path)
+
+
+def fetch_radar_artifact(date_key: str) -> tuple[dict[str, Any], Path]:
+    path = TRACK_PATH / "kaipanla" / f"radar_{date_key}.json"
+    cached = read_json_path(path)
+    if cached:
+        return (cached, path)
+    if date_key != current_date_key():
+        return ({}, path)
+    client = get_kpl_client()
+    payload = client.get_radar()
+    data = payload if isinstance(payload, dict) else {}
+    if data:
+        save_json_path(path, data)
+    return (data, path)
+
+
+def summarize_mood_count(payload: dict[str, Any]) -> dict[str, Any]:
+    data = payload.get("list", {}) if isinstance(payload, dict) else {}
+    if not isinstance(data, dict) or not data:
+        return {}
+
+    def int_value(key: str) -> int:
+        try:
+            return int(data.get(key, 0) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    def float_value(key: str) -> float:
+        try:
+            return float(data.get(key, 0.0) or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    turnover_yi = float_value("qscln") / 10000.0
+    return {
+        "up_count": int_value("SZJS"),
+        "down_count": int_value("XDJS"),
+        "limit_up_count": int_value("ZTJS"),
+        "limit_down_count": int_value("DTJS"),
+        "turnover_text": f"{turnover_yi / 10000.0:.2f}万亿" if turnover_yi else "",
+        "turnover_change_pct": float_value("bl"),
+        "turnover_prev_yi": float_value("q_zrcs") / 10000.0,
+    }
+
+
+def summarize_sentiment_history(payload: dict[str, Any], date_key: str) -> dict[str, Any]:
+    rows = payload.get("info", []) if isinstance(payload, dict) else []
+    if not isinstance(rows, list) or not rows:
+        return {}
+
+    normalized: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        normalized.append(
+            {
+                "day": str(row.get("Day", "")),
+                "strong": int(row.get("strong", 0) or 0),
+                "limit_up_count": int(row.get("ztjs", 0) or 0),
+                "lianban_height": int(row.get("lbgd", 0) or 0),
+                "loss_count": int(row.get("df_num", 0) or 0),
+            }
+        )
+    if not normalized:
+        return {}
+
+    latest = next((row for row in normalized if row["day"] == iso_date(date_key)), normalized[0])
+    latest_index = normalized.index(latest)
+    previous = normalized[latest_index + 1] if latest_index + 1 < len(normalized) else {}
+    recent = normalized[latest_index:latest_index + 5]
+    if not recent:
+        recent = normalized[:5]
+
+    def avg(key: str) -> float:
+        values = [float(row.get(key, 0) or 0) for row in recent]
+        return round(sum(values) / len(values), 1) if values else 0.0
+
+    return {
+        "latest": latest,
+        "previous": previous,
+        "avg_limit_up_count_5": avg("limit_up_count"),
+        "avg_strong_5": avg("strong"),
+        "avg_loss_count_5": avg("loss_count"),
+        "avg_lianban_height_5": avg("lianban_height"),
+    }
+
+
+def summarize_radar_digest(payload: dict[str, Any]) -> dict[str, Any]:
+    rows = payload.get("list", []) if isinstance(payload, dict) else []
+    if not isinstance(rows, list) or not rows:
+        return {}
+    normalized = [row for row in rows if isinstance(row, dict)]
+    if not normalized:
+        return {}
+
+    counts = Counter(str(row.get("status", "")).strip() for row in normalized if str(row.get("status", "")).strip())
+    representatives: list[dict[str, str]] = []
+    seen_statuses: set[str] = set()
+    for row in normalized:
+        status = str(row.get("status", "")).strip()
+        name = str(row.get("stock_name", "")).strip()
+        if not status or not name or status in seen_statuses:
+            continue
+        representatives.append(
+            {
+                "status": status,
+                "stock_name": name,
+                "board_text": str(row.get("LBstatus", "")).strip(),
+                "content": str(row.get("content2", "") or row.get("content", "")).strip(),
+            }
+        )
+        seen_statuses.add(status)
+        if len(representatives) >= 4:
+            break
+
+    return {
+        "total_events": len(normalized),
+        "status_counts": dict(counts.most_common()),
+        "representatives": representatives,
+    }
+
+
+def sector_concept_keywords(sector_name: str) -> tuple[str, ...]:
+    for key, keywords in SECTOR_CONCEPT_KEYWORDS.items():
+        if key in sector_name:
+            return keywords
+    return (sector_name,)
+
+
+def parse_sector_concept_strengths(post_review: LoadedArtifact) -> list[SectorConceptStrength]:
+    raw = read_dict(post_review).get("sector_dragons", {})
+    if not isinstance(raw, dict):
+        return []
+
+    concepts: list[SectorConceptStrength] = []
+    for name, payload in raw.items():
+        if not isinstance(payload, dict):
+            continue
+        rows = payload.get("List", [])
+        if not isinstance(rows, list) or len(rows) < 5:
+            continue
+        concept_name = str(name).strip()
+        if not concept_name or "kaipanla" in concept_name.lower():
+            continue
+        strength = float_at(rows, 1)
+        amount = float_at(rows, 2)
+        net_amount = float_at(rows, 3)
+        pct = float_at(rows, 4)
+        if strength == 0.0 and amount == 0.0 and net_amount == 0.0 and pct == 0.0:
+            continue
+        concepts.append(
+            {
+                "name": concept_name,
+                "strength": strength,
+                "amount": amount,
+                "net_amount": net_amount,
+                "pct": pct,
+            }
+        )
+    return sorted(concepts, key=lambda row: row["strength"], reverse=True)
+
+
+def build_sector_concept_groups(context: ReportContext) -> list[SectorConceptGroup]:
+    concepts = parse_sector_concept_strengths(context.post_review)
+    if not concepts:
+        return []
+
+    groups: list[SectorConceptGroup] = []
+    used_names: set[str] = set()
+    for sector in top_sectors(context.post_review)[:5]:
+        sector_name = str(sector.get("name", "")).strip()
+        if not sector_name:
+            continue
+        keywords = sector_concept_keywords(sector_name)
+        matched = [
+            concept
+            for concept in concepts
+            if concept["name"] not in used_names
+            and any(keyword and keyword in concept["name"] for keyword in keywords)
+        ]
+        if not matched:
+            continue
+        selected = matched[:4]
+        used_names.update(concept["name"] for concept in selected)
+        groups.append({"sector_name": sector_name, "concepts": selected})
+    return groups
+
+
+def enrich_close_summary_from_kpl(close_summary: CloseSummary, supplement: KPLSupplement) -> CloseSummary:
+    mood_count = supplement.get("mood_count", {})
+    if not mood_count:
+        return close_summary
+
+    enriched = dict(close_summary)
+    if enriched.get("turnover") == "未知" and mood_count.get("turnover_text"):
+        enriched["turnover"] = str(mood_count["turnover_text"])
+    if enriched.get("up_count") == "未知" and mood_count.get("up_count"):
+        enriched["up_count"] = str(mood_count["up_count"])
+    if enriched.get("down_count") == "未知" and mood_count.get("down_count"):
+        enriched["down_count"] = str(mood_count["down_count"])
+    if enriched.get("limit_up_count") == "未知" and mood_count.get("limit_up_count"):
+        enriched["limit_up_count"] = str(mood_count["limit_up_count"])
+    return enriched  # type: ignore[return-value]
+
+
+def evidence_age_seconds(path: str) -> int:
+    if not path:
+        return -1
+    path_obj = Path(path.split(",", maxsplit=1)[0])
+    if not path_obj.exists():
+        return -1
+    return max(0, int(datetime.now().timestamp() - path_obj.stat().st_mtime))
+
+
+def source_reliability_row(label: str, tier: str, role: str, ready: bool, path: str) -> SourceReliabilityRow:
+    return {
+        "label": label,
+        "tier": tier,
+        "role": role,
+        "ready": ready,
+        "path": path,
+        "evidence_age_seconds": evidence_age_seconds(path),
+    }
+
+
+def source_tier_counts(rows: list[SourceReliabilityRow]) -> dict[str, str]:
+    tiers = ("core_stable", "supporting_stable", "experimental")
+    counts: dict[str, str] = {}
+    for tier in tiers:
+        tier_rows = [row for row in rows if row["tier"] == tier]
+        ready_count = len([row for row in tier_rows if row["ready"]])
+        counts[tier] = f"{ready_count}/{len(tier_rows)}"
+    return counts
+
+
+def deterministic_baseline_ready(rows: list[SourceReliabilityRow]) -> bool:
+    core_rows = [row for row in rows if row["tier"] == "core_stable"]
+    return bool(core_rows) and all(row["ready"] for row in core_rows)
+
+
+def radar_coverage_end_time(payload: dict[str, Any]) -> str:
+    rows = payload.get("list", []) if isinstance(payload, dict) else []
+    if not isinstance(rows, list):
+        return ""
+    timestamps = [safe_int(row.get("time"), 0) for row in rows if isinstance(row, dict)]
+    valid_timestamps = [value for value in timestamps if value > 0]
+    if not valid_timestamps:
+        return ""
+    return datetime.fromtimestamp(max(valid_timestamps)).strftime("%H:%M:%S")
+
+
+def radar_has_full_day_coverage(payload: dict[str, Any]) -> bool:
+    end_time = radar_coverage_end_time(payload)
+    return bool(end_time) and end_time >= "14:50:00"
+
+
+def close_summary_core_ready(close_summary: CloseSummary) -> bool:
+    return (
+        close_summary["sh_pct"] != "未知"
+        and close_summary["sz_pct"] != "未知"
+        and close_summary["cy_pct"] != "未知"
+        and close_summary["turnover"] != "未知"
+        and close_summary["up_count"] != "未知"
+        and close_summary["down_count"] != "未知"
+        and bool(close_summary["leading_sectors"])
+        and bool(close_summary["lagging_sectors"])
+    )
+
+
+def build_source_reliability_rows(context: ReportContext, supplement: KPLSupplement) -> list[SourceReliabilityRow]:
+    tushare_ready = bool(read_dict(context.tushare_port).get("summary", {}).get("read_only_port_ready", False))
+    kpl_summary = read_dict(context.kpl_http_port).get("summary", {})
+    kpl_closed_ready = bool(kpl_summary.get("read_only_port_ready_same_day_closed", False))
+    close_summary = find_close_summary(context.post_market_news)
+    radar_payload = read_json_path(Path(supplement["radar_path"]))
+    radar_full_day_ready = bool(supplement["radar_digest"]) and radar_has_full_day_coverage(radar_payload)
+    radar_tier = "core_stable" if radar_full_day_ready and context.stage == "refresh" else "supporting_stable"
+    return [
+        source_reliability_row(
+            "kpl_post_review",
+            "core_stable",
+            "盘后主线与涨停结构",
+            context.post_review.exists,
+            str(context.post_review.path),
+        ),
+        source_reliability_row(
+            "post_market_news",
+            "core_stable",
+            "指数、成交额与收评文本",
+            context.post_market_news.exists and close_summary_core_ready(close_summary),
+            str(context.post_market_news.path),
+        ),
+        source_reliability_row(
+            "kpl_same_day_closed",
+            "core_stable",
+            "KPL 盘后同日闭环状态",
+            kpl_closed_ready,
+            str(context.kpl_http_port.path),
+        ),
+        source_reliability_row(
+            "kpl_mood_count",
+            "core_stable" if context.stage == "refresh" else "supporting_stable",
+            "涨跌家数、涨跌停家数与成交额补强",
+            bool(supplement["mood_count"]),
+            supplement["mood_count_path"],
+        ),
+        source_reliability_row(
+            "kpl_sentiment_hist",
+            "core_stable" if context.stage == "refresh" else "supporting_stable",
+            "情绪强弱的历史对照",
+            bool(supplement["sentiment_history"]),
+            supplement["sentiment_history_path"],
+        ),
+        source_reliability_row(
+            "kpl_radar",
+            radar_tier,
+            f"盘中事件侧样本归因，coverage_end={radar_coverage_end_time(radar_payload) or '未知'}",
+            radar_full_day_ready,
+            supplement["radar_path"],
+        ),
+        source_reliability_row(
+            "tushare_minute",
+            "supporting_stable",
+            "分钟价量与分时结构",
+            tushare_ready,
+            str(context.tushare_port.path),
+        ),
+        source_reliability_row(
+            "kpl_disk_review_hist",
+            "supporting_stable",
+            "盘后情绪与连板结构补充",
+            bool(supplement["disk_review"]),
+            supplement["disk_review_path"],
+        ),
+        source_reliability_row(
+            "kpl_sector_pankou",
+            "supporting_stable",
+            "主线板块盘口细节",
+            bool(supplement["sector_pankou"]),
+            ",".join(supplement["sector_pankou_paths"]),
+        ),
+        source_reliability_row(
+            "kpl_morning_bidding",
+            "supporting_stable",
+            "集合竞价强度样本",
+            bool(supplement["morning_bidding"]),
+            supplement["morning_bidding_path"],
+        ),
+        source_reliability_row(
+            "kpl_rise_fall_analysis",
+            "supporting_stable",
+            "连板和涨跌分析序列",
+            bool(supplement["rise_fall_analysis"]["target_date_present"]),
+            supplement["rise_fall_analysis_path"],
+        ),
+        source_reliability_row(
+            "kpl_all_sector_interval",
+            "experimental",
+            "区间榜观察，不进入主结论",
+            bool(supplement["all_sector_interval"]),
+            supplement["all_sector_interval_path"],
+        ),
+    ]
+
+
 def build_kpl_supplement(context: ReportContext) -> KPLSupplement:
     warnings: list[str] = []
     disk_review, disk_review_path = fetch_disk_review_history(context.date_key)
     money_hist, money_hist_path = fetch_money_effect_history(context.date_key)
     zhangfu, zhangfu_path = fetch_zhangfu_detail(context.date_key)
-    all_sector_interval, all_sector_interval_path = fetch_all_sector_interval(context.date_key)
+    all_sector_interval, all_sector_interval_path = ({}, TRACK_PATH / "kaipanla" / f"all_sector_interval_{context.date_key}.json")
+    if context.stage == "refresh":
+        all_sector_interval, all_sector_interval_path = fetch_all_sector_interval(context.date_key)
     morning_bidding, morning_bidding_path = fetch_morning_bidding_history(context.date_key)
     sector_auction, sector_auction_path = fetch_sector_auction_for_day(context.date_key)
     rise_fall, rise_fall_path = fetch_rise_fall_analysis_history(context.date_key)
     sharp_withdrawal, sharp_withdrawal_path = fetch_sharp_withdrawal_history(context.date_key)
     market_capacity, market_capacity_path = fetch_market_capacity_history(context.date_key)
+    mood_count, mood_count_path = ({}, TRACK_PATH / "kaipanla" / f"mood_count_{context.date_key}.json")
+    sentiment_history, sentiment_history_path = ({}, TRACK_PATH / "kaipanla" / f"sentiment_hist_{context.date_key}.json")
+    radar, radar_path = ({}, TRACK_PATH / "kaipanla" / f"radar_{context.date_key}.json")
+    if context.stage == "refresh":
+        mood_count, mood_count_path = fetch_mood_count(context.date_key)
+        sentiment_history, sentiment_history_path = fetch_sentiment_history_artifact(context.date_key)
+        radar, radar_path = fetch_radar_artifact(context.date_key)
 
     sector_paths: list[str] = []
     sector_snapshots: list[SectorPankouSnapshot] = []
     sector_stock_auction: list[SectorStockAuctionSnapshot] = []
     plate_map = sector_plate_id_map(context.date_key)
-    for row in top_sectors(context.post_review)[:3]:
+    for row in top_sectors(context.post_review)[:3] if context.stage == "refresh" else []:
         name = str(row.get("name", ""))
         plate_id = plate_map.get(name, "")
         if not name or not plate_id:
@@ -1054,6 +1566,8 @@ def build_kpl_supplement(context: ReportContext) -> KPLSupplement:
 
     if not disk_review:
         warnings.append("KPL DiskReview 盘后总结接口未返回有效载荷，市场强弱只能回退到新闻收评与 post_review。")
+    if context.stage == "first":
+        warnings.append("当前为 19:30 首版，只使用首版允许证据；20:30 refresh-only 证据不进入本版主结论。")
     if not all_sector_interval:
         warnings.append("KPL all_sector_interval 区间榜当前未稳定返回，因此主线强弱仍以收盘口径为主。")
     if not morning_bidding:
@@ -1066,10 +1580,18 @@ def build_kpl_supplement(context: ReportContext) -> KPLSupplement:
         warnings.append("KPL SharpWithdrawalList 未返回目标日期载荷，冲高回落风险样本暂缺。")
     if not market_capacity:
         warnings.append("KPL MarketCapacity 未返回有效载荷，容量侧补充维持原成交额口径。")
+    if not mood_count:
+        warnings.append("KPL MoodNumCount 未返回有效载荷，涨跌家数与涨停家数只能依赖新闻口径。")
+    if not sentiment_history:
+        warnings.append("KPL ChangeStatistics 历史序列缺失，情绪强弱只能展示静态截面。")
+    if not radar:
+        warnings.append("KPL Radar 盘中异动摘要缺失，分时结构无法补充事件侧证据。")
+    elif not radar_has_full_day_coverage(radar):
+        warnings.append(f"KPL Radar 覆盖到 {radar_coverage_end_time(radar) or '未知'}，不足以代表全天盘中事件，只能作为辅助证据。")
     if top_sectors(context.post_review) and not sector_snapshots:
         warnings.append("KPL sector_pankou 未能补齐主线盘口详情，持续性判断缺少板块级换手与主买卖证据。")
 
-    return {
+    supplement: KPLSupplement = {
         "disk_review": disk_review,
         "disk_review_path": str(disk_review_path),
         "money_effect_hist": summarize_money_effect_history(money_hist),
@@ -1091,8 +1613,32 @@ def build_kpl_supplement(context: ReportContext) -> KPLSupplement:
         "sharp_withdrawal_path": str(sharp_withdrawal_path),
         "market_capacity": summarize_market_capacity(market_capacity),
         "market_capacity_path": str(market_capacity_path),
+        "mood_count": summarize_mood_count(mood_count),
+        "mood_count_path": str(mood_count_path),
+        "sentiment_history": summarize_sentiment_history(sentiment_history, context.date_key),
+        "sentiment_history_path": str(sentiment_history_path),
+        "radar_digest": summarize_radar_digest(radar),
+        "radar_path": str(radar_path),
+        "sector_concepts": build_sector_concept_groups(context),
+        "source_reliability": [],
+        "deterministic_baseline_ready": False,
+        "degradation_level": "unknown",
         "warnings": warnings,
     }
+    source_reliability = build_source_reliability_rows(context, supplement)
+    supplement["source_reliability"] = source_reliability
+    supplement["deterministic_baseline_ready"] = deterministic_baseline_ready(source_reliability)
+    core_missing = [row["label"] for row in source_reliability if row["tier"] == "core_stable" and not row["ready"]]
+    supporting_missing = [row["label"] for row in source_reliability if row["tier"] == "supporting_stable" and not row["ready"]]
+    if core_missing:
+        supplement["degradation_level"] = "degraded"
+    elif supporting_missing or warnings:
+        supplement["degradation_level"] = "partial_success"
+    else:
+        supplement["degradation_level"] = "ready"
+    if not supplement["deterministic_baseline_ready"]:
+        warnings.append("数据港确定性主干未全部就绪，本次复盘必须按降级口径阅读。")
+    return supplement
 
 
 def theme_bridge_profile(strongest_sector: str) -> dict[str, Any]:
@@ -1256,6 +1802,49 @@ def nearest_market_delta(trends: list[list[Any]], target_time: str) -> float:
     return chosen_delta
 
 
+def classify_market_strength(close_summary: CloseSummary, supplement: KPLSupplement) -> MarketStrengthSummary:
+    sh_pct = parse_pct_text(close_summary["sh_pct"])
+    sz_pct = parse_pct_text(close_summary["sz_pct"])
+    cy_pct = parse_pct_text(close_summary["cy_pct"])
+    index_avg_pct = round((sh_pct + sz_pct + cy_pct) / 3.0, 2)
+    up_count = safe_int(close_summary["up_count"], 0)
+    down_count = safe_int(close_summary["down_count"], 0)
+    breadth_ratio = round(up_count / down_count, 2) if down_count else 0.0
+    disk_review = supplement.get("disk_review", {}).get("info", {})
+    kpl_strength = safe_float(disk_review.get("strong") if isinstance(disk_review, dict) else None, 50.0)
+
+    score = 50.0 + index_avg_pct * 18.0 + (breadth_ratio - 1.0) * 18.0 + (kpl_strength - 50.0) * 0.25
+    if index_avg_pct <= -0.8 and breadth_ratio < 0.7:
+        score -= 12.0
+    if index_avg_pct >= 0.8 and breadth_ratio > 1.3:
+        score += 10.0
+    bounded_score = max(0.0, min(100.0, round(score, 1)))
+
+    if bounded_score >= 72.0:
+        label = "强"
+    elif bounded_score >= 58.0:
+        label = "偏强"
+    elif bounded_score >= 45.0:
+        label = "中性"
+    elif bounded_score >= 30.0:
+        label = "偏弱"
+    else:
+        label = "弱"
+
+    return {
+        "label": label,
+        "score": bounded_score,
+        "index_avg_pct": index_avg_pct,
+        "breadth_ratio": breadth_ratio,
+        "kpl_strength": kpl_strength,
+        "drivers": [
+            f"三大指数均值 {index_avg_pct:+.2f}%",
+            f"上涨/下跌比 {breadth_ratio:.2f}",
+            f"KPL盘后强度 {kpl_strength:.0f}/100",
+        ],
+    }
+
+
 def build_minute_segments(tushare_port: LoadedArtifact, post_review: LoadedArtifact) -> tuple[str, list[MinuteSegment]]:
     data = read_dict(tushare_port)
     rows = data.get("daily_bars", [])
@@ -1317,10 +1906,12 @@ def build_market_summary_lines(
     profit_pct = money_effect(context.post_review).get("profit_pct", "未知")
     sector_rows = top_sectors(context.post_review)
     top_names = [str(row.get("name", "")) for row in sector_rows[:3] if row.get("name")]
+    market_strength = classify_market_strength(close_summary, supplement)
 
     first_line = (
-        f"{iso_date(context.date_key)} 的市场强度偏强，沪指 {close_summary['sh_pct']}、深成指 {close_summary['sz_pct']}、"
-        f"创业板指 {close_summary['cy_pct']}，成交额 {close_summary['turnover']}。"
+        f"{iso_date(context.date_key)} 的市场强度为{market_strength['label']}，"
+        f"沪指 {close_summary['sh_pct']}、深成指 {close_summary['sz_pct']}、创业板指 {close_summary['cy_pct']}，"
+        f"成交额 {close_summary['turnover']}；定性依据：{'; '.join(market_strength['drivers'])}。"
     )
     second_line = (
         f"热点集中在 {', '.join(top_names) if top_names else '主线未识别'}，情绪阶段为 {emotion_phase}，"
@@ -1365,6 +1956,16 @@ def build_data_health_lines(context: ReportContext, supplement: KPLSupplement) -
 
     socket_status = str(data_port_summary.get("summary", {}).get("socket_route_status", "paused"))
     summary_rows.append(f"Socket shadow：status=`{socket_status}`，仅作审计展示，不进入次日主判断链。")
+    reliability_counts = source_tier_counts(supplement["source_reliability"])
+    summary_rows.append(
+        "确定性数据源："
+        f"stage=`{context.stage}`，"
+        f"baseline=`{'ready' if supplement['deterministic_baseline_ready'] else 'not_ready'}`，"
+        f"degradation=`{supplement['degradation_level']}`，"
+        f"core_stable=`{reliability_counts['core_stable']}`，"
+        f"supporting_stable=`{reliability_counts['supporting_stable']}`，"
+        f"experimental=`{reliability_counts['experimental']}`。"
+    )
     summary_rows.append(
         f"KPL 盘后补强：DiskReview path=`{supplement['disk_review_path']}`；"
         f"sector_pankou 样本数=`{len(supplement['sector_pankou'])}`；"
@@ -1401,12 +2002,12 @@ def build_sector_groups(close_summary: CloseSummary, context: ReportContext) -> 
     }
 
 
-def continuation_candidates(context: ReportContext, supplement: KPLSupplement) -> list[dict[str, str]]:
+def continuation_candidates(context: ReportContext, supplement: KPLSupplement) -> list[ContinuationCandidate]:
     sector_rows = top_sectors(context.post_review)
     emotion = read_dict(context.emotion_phase)
     money = money_effect(context.post_review)
     sector_pankou_by_name = {row["name"]: row for row in supplement.get("sector_pankou", [])}
-    candidates: list[dict[str, str]] = []
+    candidates: list[ContinuationCandidate] = []
     for row in sector_rows[:3]:
         name = str(row.get("name", ""))
         count = int(row.get("count", 0))
@@ -1415,28 +2016,59 @@ def continuation_candidates(context: ReportContext, supplement: KPLSupplement) -
             reasons.append("与硬科技主线共振")
         if "电力" in name or "电网" in name or "电源" in name:
             reasons.append("算电协同/电力扩散仍在加强")
+        classification = "待验证候选"
+        evidence_tier = "core_stable"
+        confidence = 0.45
         risk = "若次日高开后炸板增多，持续性会明显减弱"
         anchor = "观察竞价后 30 分钟同题材是否继续扩板"
         if str(emotion.get("emotion_phase", "")) == "回暖" and float(money.get("profit_pct", 0.0)) >= 60:
             reasons.append("情绪回暖且赚钱效应不差")
         sector_pankou = sector_pankou_by_name.get(name)
         if sector_pankou is not None:
+            evidence_tier = "supporting_stable"
             reasons.append(f"板块换手 {sector_pankou['turnover_pct']:.2f}%")
             if sector_pankou["main_net"] > 0:
+                reasons.append(f"主买净额 {format_amount(sector_pankou['main_net'])}")
+            else:
                 reasons.append(f"主买净额 {format_amount(sector_pankou['main_net'])}")
             if sector_pankou["up_count"] > sector_pankou["down_count"]:
                 reasons.append(
                     f"板块上涨家数 {sector_pankou['up_count']} > 下跌家数 {sector_pankou['down_count']}"
                 )
             else:
+                reasons.append(
+                    f"板块上涨家数 {sector_pankou['up_count']} <= 下跌家数 {sector_pankou['down_count']}"
+                )
                 risk = "若板块上涨家数优势不足或主买净额翻负，持续性更容易弱化"
+            if sector_pankou["main_net"] > 0 and sector_pankou["up_count"] >= sector_pankou["down_count"]:
+                classification = "延续候选"
+                confidence = 0.68 if count >= 8 else 0.58
+            elif sector_pankou["main_net"] > 0 or sector_pankou["up_count"] >= sector_pankou["down_count"]:
+                classification = "分歧候选"
+                confidence = 0.45
+            else:
+                classification = "风险候选"
+                confidence = 0.30
             anchor = "观察次日板块主买净额与上涨家数优势能否继续维持"
         candidates.append(
             {
                 "name": name,
+                "classification": classification,
+                "evidence_tier": evidence_tier,
+                "confidence": confidence,
                 "reason": "；".join(reasons),
                 "risk": risk,
                 "anchor": anchor,
+                "confirm_condition": {
+                    "09:45": "同题材涨停家数不低于前日核心样本的一半，且核心股未出现批量炸板。",
+                    "10:30": "板块主买净额维持为正，上涨家数不低于下跌家数。",
+                    "close": "收盘涨停家数维持前三梯队，且高标或容量核心至少保留一个强承接样本。",
+                },
+                "invalidate_condition": {
+                    "09:45": "高开后快速炸板扩散，或核心样本低于预期且无回封。",
+                    "10:30": "板块主买净额转负，且下跌家数显著多于上涨家数。",
+                    "close": "收盘退出涨停主线前三，或冲高回落风险样本扩散到同题材。",
+                },
             }
         )
     return candidates
@@ -1460,6 +2092,10 @@ def signal_metric(signal: dict[str, Any], key: str) -> float:
     return float(signal.get("tracking", {}).get(key, 0.0))
 
 
+def signal_is_entry_action(signal: dict[str, Any]) -> bool:
+    return signal_action_text(signal) in {"BUY", "ADD", "ENTRY", "AUTO_PASS"}
+
+
 def pick_signal_candidate(signal_tracking: LoadedArtifact, bucket: str) -> dict[str, Any] | None:
     rows = normalized_signal_rows(signal_tracking)
     if not rows:
@@ -1469,7 +2105,8 @@ def pick_signal_candidate(signal_tracking: LoadedArtifact, bucket: str) -> dict[
         candidates = [
             row
             for row in rows
-            if ("达标" in str(row.get("tracking_note", "")) or str(row.get("tracking_status", "")) == "RAW_WIN")
+            if signal_is_entry_action(row)
+            and ("达标" in str(row.get("tracking_note", "")) or str(row.get("tracking_status", "")) == "RAW_WIN")
             and signal_metric(row, "net_gain_t1_t2_pct") > 0
             and "REJECT" not in str(row.get("tracking_status", ""))
         ]
@@ -1487,7 +2124,8 @@ def pick_signal_candidate(signal_tracking: LoadedArtifact, bucket: str) -> dict[
         candidates = [
             row
             for row in rows
-            if ("未达标" in str(row.get("tracking_note", "")) or str(row.get("tracking_status", "")) == "RAW_LOSS")
+            if signal_is_entry_action(row)
+            and ("未达标" in str(row.get("tracking_note", "")) or str(row.get("tracking_status", "")) == "RAW_LOSS")
             and signal_metric(row, "net_gain_t1_t2_pct") < 0
             and "拒绝正确" not in str(row.get("tracking_note", ""))
             and "谨慎正确" not in str(row.get("tracking_note", ""))
@@ -1535,6 +2173,20 @@ def find_auction_row_by_name(supplement: KPLSupplement, name: str) -> MorningBid
     return None
 
 
+def pick_representative_stock_name(context: ReportContext, supplement: KPLSupplement, sector_row: dict[str, Any]) -> str:
+    stocks = [str(item) for item in sector_row.get("stocks", []) if str(item)]
+    if not stocks:
+        return str(sector_row.get("name", "未知样本"))
+    perf_names = {row["name"] for row in limitup_perf_rows(context.date_key)}
+    for stock_name in stocks:
+        if find_auction_row_by_name(supplement, stock_name) is not None:
+            return stock_name
+    for stock_name in stocks:
+        if stock_name in perf_names:
+            return stock_name
+    return representative_stock_name(sector_row)
+
+
 def auction_evidence_text(row: MorningBiddingRow | None) -> str:
     if row is None:
         return "当前没有日期匹配的 KPL 竞价明细，只能用收盘生态替代竞价归因。"
@@ -1552,7 +2204,7 @@ def build_key_samples(context: ReportContext, supplement: KPLSupplement) -> list
 
     if sector_rows:
         first = sector_rows[0]
-        strongest_name = representative_stock_name(first)
+        strongest_name = pick_representative_stock_name(context, supplement, first)
         auction_row = find_auction_row_by_name(supplement, strongest_name)
         samples.append(
             {
@@ -1579,7 +2231,7 @@ def build_key_samples(context: ReportContext, supplement: KPLSupplement) -> list
         elif len(sector_rows) > 1:
             continuation_sector = sector_rows[1]
         if continuation_sector is not None:
-            second_name = representative_stock_name(continuation_sector)
+            second_name = pick_representative_stock_name(context, supplement, continuation_sector)
             samples.append(
                 {
                     "name": second_name,
@@ -1659,41 +2311,58 @@ def build_key_samples(context: ReportContext, supplement: KPLSupplement) -> list
     return samples[:5]
 
 
-def build_scenarios(close_summary: CloseSummary, context: ReportContext, warnings: list[str]) -> list[dict[str, str]]:
+def scenario_benefit_sectors(context: ReportContext, supplement: KPLSupplement) -> list[str]:
+    sector_pankou_by_name = {row["name"]: row for row in supplement.get("sector_pankou", [])}
+    benefits: list[str] = []
+    for row in top_sectors(context.post_review)[:5]:
+        name = str(row.get("name", ""))
+        sector_pankou = sector_pankou_by_name.get(name)
+        if sector_pankou is None:
+            continue
+        if sector_pankou["main_net"] > 0 and sector_pankou["up_count"] >= sector_pankou["down_count"]:
+            benefits.append(name)
+    return benefits
+
+
+def build_scenarios(close_summary: CloseSummary, context: ReportContext, supplement: KPLSupplement, warnings: list[str]) -> list[dict[str, str]]:
     sector_rows = top_sectors(context.post_review)
     main_sector = str(sector_rows[0].get("name", "主线")) if sector_rows else "主线"
     second_sector = str(sector_rows[1].get("name", "次主线")) if len(sector_rows) > 1 else "次主线"
-    third_sector = str(sector_rows[2].get("name", "补涨线")) if len(sector_rows) > 2 else "补涨线"
     kpl_summary = read_dict(context.kpl_http_port).get("summary", {})
+    benefits = scenario_benefit_sectors(context, supplement)
+    benefit_text = "、".join(benefits) if benefits else "无明确板块，优先观察高辨识度核心样本"
 
     main_scenario = {
         "label": "主情景",
         "description": f"主线继续围绕 `{main_sector}` 与 `{second_sector}` 演绎，市场更像高位强势轮动而不是全面退潮。",
         "trigger": "竞价后 30 分钟内最强主线仍能扩板，且成交额维持在高位，没有明显炸板潮。",
-        "benefit": f"{main_sector}、{second_sector}、{third_sector}",
+        "benefit": benefit_text,
         "risk": "猪肉、白酒等逆主线防御方向，或高位纯情绪补涨股",
+        "note": "benefit 只纳入主买净额为正且上涨家数不弱于下跌家数的板块。",
     }
     strong_scenario = {
         "label": "强情景",
         "description": f"如果创业板强势延续，资金可能继续朝 `{main_sector}` 的容量中军与 `{second_sector}` 的补涨端集中。",
         "trigger": "创业板继续走强，连板晋级率不低于前一日，且核心容量股高开后不被快速兑现。",
-        "benefit": f"{main_sector} 中军、{second_sector} 龙头、算电协同扩散链",
+        "benefit": benefit_text,
         "risk": "低位无辨识度跟风、纯消息套利票",
+        "note": "强情景需要次日早盘重新确认，不把今日强度直接外推。",
     }
-    weak_risk_text = (
+    weak_note = (
         "如果 `KPL HTTP` live 证据继续不足，盘中归因会更模糊；一旦早盘出现高开低走和连板反馈转弱，"
         "更可能演化成强分歧日。"
     )
     if not bool(kpl_summary.get("read_only_port_ready_live", False)):
-        weak_risk_text = weak_risk_text + " 当前就已经存在 live-ready 缺口。"
+        weak_note = weak_note + " 当前就已经存在 live-ready 缺口。"
     if warnings:
-        weak_risk_text = weak_risk_text + f" {warnings[0]}"
+        weak_note = weak_note + f" {warnings[0]}"
     weak_scenario = {
         "label": "弱情景",
         "description": "指数强、题材弱，或者主线冲高后快速分歧，赚钱效应重新向少数核心票集中。",
         "trigger": "早盘 30 分钟内最强主线扩板失败，炸板率明显抬升，成交额不再放大。",
         "benefit": "高辨识度核心龙头，少数有业绩或政策支撑的容量票",
-        "risk": weak_risk_text,
+        "risk": "高位无承接补涨、主买净额转负且下跌家数占优的板块",
+        "note": weak_note,
     }
     return [main_scenario, strong_scenario, weak_scenario]
 
@@ -1748,6 +2417,9 @@ def evidence_index(context: ReportContext, supplement: KPLSupplement) -> list[Ar
         ("kpl_disk_review_hist", supplement["disk_review_path"]),
         ("kpl_money_effect_hist", supplement["money_effect_hist_path"]),
         ("kpl_zhangfu_detail", supplement["zhangfu_detail_path"]),
+        ("kpl_mood_count", supplement["mood_count_path"]),
+        ("kpl_sentiment_hist", supplement["sentiment_history_path"]),
+        ("kpl_radar", supplement["radar_path"]),
         ("kpl_morning_bidding_hist", supplement["morning_bidding_path"]),
         ("kpl_sector_auction", supplement["sector_auction_path"]),
         ("kpl_rise_fall_analysis_hist", supplement["rise_fall_analysis_path"]),
@@ -1802,8 +2474,8 @@ def atomic_write_text(path: Path, text: str) -> None:
 
 
 def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[str]]:
-    close_summary = find_close_summary(context.post_market_news)
     supplement = build_kpl_supplement(context)
+    close_summary = enrich_close_summary_from_kpl(find_close_summary(context.post_market_news), supplement)
     health_lines, warning_messages = build_data_health_lines(context, supplement)
     market_lines = build_market_summary_lines(close_summary, context, supplement, warning_messages)
     sector_groups = build_sector_groups(close_summary, context)
@@ -1811,11 +2483,13 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
     proxy_code, minute_segments = build_minute_segments(context.tushare_port, context.post_review)
     continuation = continuation_candidates(context, supplement)
     samples = build_key_samples(context, supplement)
-    scenarios = build_scenarios(close_summary, context, warning_messages)
+    scenarios = build_scenarios(close_summary, context, supplement, warning_messages)
     watch_items = build_watchlist(context, close_summary, supplement)
 
     lines: list[str] = []
     lines.append(f"# 数据港每日复盘 | {iso_date(context.date_key)}")
+    lines.append("")
+    lines.append(f"> stage=`{context.stage}` degradation=`{supplement['degradation_level']}`")
     lines.append("")
     lines.append("## 市场结论摘要")
     for row in market_lines:
@@ -1871,6 +2545,26 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
             f"- 连板生态补充：连板股总数 `{lianban.get('连板股总数', '未知')}`，"
             f"三连板及以上 `{lianban.get('三连板及以上', '未知')}`，晋级率 `{lianban.get('晋级率', '未知')}`"
         )
+    mood_count = supplement.get("mood_count", {})
+    if mood_count:
+        lines.append(
+            f"- KPL 市场家数补充：上涨 `{mood_count.get('up_count', '未知')}`，"
+            f"下跌 `{mood_count.get('down_count', '未知')}`，涨停 `{mood_count.get('limit_up_count', '未知')}`，"
+            f"跌停 `{mood_count.get('limit_down_count', '未知')}`，成交额 `{mood_count.get('turnover_text', '未知')}`，"
+            f"较前日 `{float(mood_count.get('turnover_change_pct', 0.0)):+.2f}%`。"
+        )
+    sentiment_history = supplement.get("sentiment_history", {})
+    latest_sentiment = sentiment_history.get("latest", {})
+    previous_sentiment = sentiment_history.get("previous", {})
+    if latest_sentiment and previous_sentiment:
+        lines.append(
+            f"- KPL 情绪历史补充：较 `{previous_sentiment.get('day', '前一日')}` "
+            f"涨停家数 `{int(latest_sentiment.get('limit_up_count', 0)) - int(previous_sentiment.get('limit_up_count', 0)):+d}`，"
+            f"强势股数 `{int(latest_sentiment.get('strong', 0)) - int(previous_sentiment.get('strong', 0)):+d}`，"
+            f"连板高度 `{int(latest_sentiment.get('lianban_height', 0)) - int(previous_sentiment.get('lianban_height', 0)):+d}`，"
+            f"亏钱股数 `{int(latest_sentiment.get('loss_count', 0)) - int(previous_sentiment.get('loss_count', 0)):+d}`；"
+            f"近5日均值 涨停 `{sentiment_history.get('avg_limit_up_count_5', '未知')}` 只 / 强势股 `{sentiment_history.get('avg_strong_5', '未知')}` 只。"
+        )
     lines.append("")
     lines.append("## 3. 主线板块复盘")
     lines.append(f"- 最强主线：{', '.join(sector_groups['strongest']) if sector_groups['strongest'] else '证据不足'}")
@@ -1879,6 +2573,13 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
     lines.append(f"- 冲高回落题材：{', '.join(sector_groups['fading']) if sector_groups['fading'] else '本地收盘摘要未稳定给出'}")
     if close_summary["leading_sectors"]:
         lines.append(f"- 新闻收评侧确认的强势方向：{', '.join(close_summary['leading_sectors'])}")
+    for concept_group in supplement.get("sector_concepts", []):
+        concept_text = "；".join(
+            f"{concept['name']} 强度{concept['strength']:.0f} 涨幅{concept['pct']:+.2f}% 净额{format_amount(concept['net_amount'])}"
+            for concept in concept_group["concepts"][:4]
+        )
+        if concept_text:
+            lines.append(f"- KPL 主线细分概念 `{concept_group['sector_name']}`：{concept_text}")
     for sector_pankou in supplement.get("sector_pankou", []):
         lines.append(
             f"- KPL 板块盘口补充 `{sector_pankou['name']}`：换手 `{sector_pankou['turnover_pct']:.2f}%`，"
@@ -1926,7 +2627,9 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
     lines.append("## 4. 持续性判断")
     for item in continuation:
         lines.append(
-            f"- `{item['name']}`：延续理由={item['reason']}；削弱风险={item['risk']}；观察锚点={item['anchor']}"
+            f"- `{item['name']}` / {item['classification']}：confidence=`{item['confidence']:.2f}`，"
+            f"evidence_tier=`{item['evidence_tier']}`；理由={item['reason']}；削弱风险={item['risk']}；观察锚点={item['anchor']}；"
+            f"确认={item['confirm_condition']['10:30']}；失效={item['invalidate_condition']['10:30']}"
         )
     lines.append("")
     lines.append("## 5. 高标与核心股生态")
@@ -1959,10 +2662,31 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
     market_volume_text = str(volume_info(context.post_review).get("yclnstr", ""))
     if market_volume_text:
         lines.append(f"- 全市场成交额曲线补充：收盘口径 `{market_volume_text}`。")
+    radar_digest = supplement.get("radar_digest", {})
+    if radar_digest:
+        status_counts = radar_digest.get("status_counts", {})
+        if status_counts:
+            top_status_text = "，".join(
+                f"{name} `{count}` 次" for name, count in list(status_counts.items())[:4]
+            )
+            lines.append(f"- KPL 盘中雷达摘要：{top_status_text}。")
+        representatives = radar_digest.get("representatives", [])
+        if representatives:
+            rep_text = "；".join(
+                f"{row.get('stock_name', '未知')} {row.get('status', '未知')} ({row.get('content', '无附加说明')})"
+                for row in representatives[:3]
+            )
+            lines.append(f"- KPL 盘中事件样本：{rep_text}")
     lines.append("")
     lines.append("## 7. 数据港证据面板")
     for row in health_lines:
         lines.append(f"- {row}")
+    lines.append("- 稳定源契约：`core_stable` 参与复盘主结论，`supporting_stable` 只补强细节，`experimental` 只做风险观察。")
+    for row in supplement["source_reliability"]:
+        lines.append(
+            f"- `{row['label']}`：tier=`{row['tier']}` ready=`{row['ready']}` "
+            f"age_seconds=`{row['evidence_age_seconds']}` role={row['role']}"
+        )
     if warning_messages:
         for message in warning_messages:
             lines.append(f"- 风险提示：{message}")
@@ -1978,7 +2702,7 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
     for scenario in scenarios:
         lines.append(
             f"- {scenario['label']}：{scenario['description']} 触发条件={scenario['trigger']}；"
-            f"最受益板块={scenario['benefit']}；最危险板块={scenario['risk']}"
+            f"最受益板块={scenario['benefit']}；最危险板块={scenario['risk']}；备注={scenario.get('note', '无')}"
         )
     lines.append("")
     lines.append("## 10. 次日观察清单")
@@ -1994,7 +2718,10 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
     summary = {
         "schema_version": SCHEMA_VERSION,
         "date": context.date_key,
+        "stage": context.stage,
         "generated_at": context.generated_at,
+        "degradation_level": supplement["degradation_level"],
+        "market_strength": classify_market_strength(close_summary, supplement),
         "market_summary_lines": market_lines,
         "data_health_lines": health_lines,
         "warnings": warning_messages,
@@ -2007,6 +2734,8 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
         "watch_items": watch_items,
         "evidence_index": evidence_index(context, supplement),
         "kpl_supplement": supplement,
+        "deterministic_baseline_ready": supplement["deterministic_baseline_ready"],
+        "source_reliability": supplement["source_reliability"],
     }
     return ("\n".join(lines), summary, warning_messages)
 
@@ -2027,7 +2756,7 @@ def write_outputs(date_key: str, markdown_text: str, summary: dict[str, Any]) ->
 def main(argv: Sequence[str]) -> int:
     args = parse_args(argv)
     date_key = resolve_date_key(args.date)
-    context = build_context(date_key)
+    context = build_context(date_key, str(args.stage))
     markdown_text, summary, warnings = render_markdown(context)
     if args.write:
         outputs = write_outputs(date_key, markdown_text, summary)
@@ -2037,6 +2766,8 @@ def main(argv: Sequence[str]) -> int:
             f"built data harbor daily review for {date_key}",
             markdown_path=outputs["markdown_path"],
             summary_path=outputs["summary_path"],
+            stage=args.stage,
+            degradation_level=summary.get("degradation_level", "unknown"),
             warnings=warnings,
         )
         print(json.dumps(outputs, ensure_ascii=False))

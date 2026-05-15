@@ -208,9 +208,10 @@ SCHEDULE = [
     ("20:12", "持仓回测(V20.2)",  "intel",  "position-backtest"),  # V20.2: 持仓周期回测
     ("20:17", "回测聚合(V20.2)",  "intel",  "backtest-hub"),        # V20.2: 统一聚合+策略权重
     ("20:19", "数据契约校验(P0)",  "intel",  "schema-guard"),        # P0: track schema contract guard
-    ("20:20", "晚间战报(V17.2)",  "intel",  "evening-report"),  # V17.2: 晚间战报汇总推送
+    ("19:30", "数据港每日复盘",    "direct", "yoga_data_harbor_daily_review.py build --stage first --write"),  # 准时首版；允许缺少后续晚到证据
+    # ("20:20", "晚间战报(V17.2)",  "intel",  "evening-report"),  # 停用: 用户要求关闭 20:20 evening-report
     ("20:22", "SBVB影子扫描",     "intel",  "sbvb-shadow"),       # SBVB: after sector_rotation is available
-    ("20:30", "数据港每日复盘",    "direct", "yoga_data_harbor_daily_review.py build --write"),
+    ("20:30", "数据港每日复盘(刷新)", "direct", "yoga_data_harbor_daily_review.py build --stage refresh --write"),  # 晚到证据补齐后覆盖同日复盘
     ("16:35", "概念板块缓存(V14.1)", "intel",  "concept-cache"),
     ("16:30", "增减持监测(V14.1)", "intel",  "holder-monitor"),  # V14.1: 879板块成分股更新
     ("23:35", "隔夜新闻采集(晚)", "intel",  "overnight-news"),   # V13.1 隔夜新闻
