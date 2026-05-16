@@ -129,7 +129,9 @@ SCHEDULE = [
     ("09:30", "开盘监控",        "trade",  "morning"),
     ("09:30", "开盘人工建议守护", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write"),
     ("09:46", "KPL观察验收(分时)", "direct", "kpl_observation_acceptance.py confirm --stage minute --write"),
+    ("09:47", "KPL锁王执行线提醒", "direct", "kpl_lock_king_live_guard.py run --write"),
     ("09:50", "KPL观察验收(补跑)", "direct", "kpl_observation_acceptance.py confirm --stage minute-late --write"),
+    ("09:51", "KPL锁王执行线补提醒", "direct", "kpl_lock_king_live_guard.py run --write"),
     # [V23.1精简] 龙头扫描: 14次→7次 (30min间隔足够)
     ("10:00", "龙头扫描",        "intel",  "leader-scan"),
     ("10:30", "龙头扫描",        "intel",  "leader-scan"),
@@ -424,6 +426,7 @@ TASK_TIMEOUT = {
     "kpl_observation_acceptance.py confirm --stage auction --write": 120,
     "kpl_observation_acceptance.py confirm --stage minute --write": 120,
     "kpl_observation_acceptance.py confirm --stage minute-late --write": 120,
+    "kpl_lock_king_live_guard.py run --write": 90,
 
       # 隔夜新闻采集 2min  # P12 资金合力 3min     # P9 逻辑线选股 2min # 研报生成 3min
 }
@@ -472,6 +475,7 @@ NEEDS_MARKET_DATA = {
     'kpl_observation_acceptance.py confirm --stage auction --write',
     'kpl_observation_acceptance.py confirm --stage minute --write',
     'kpl_observation_acceptance.py confirm --stage minute-late --write',
+    'kpl_lock_king_live_guard.py run --write',
     'yoga_accelerated_evolution.py build --write',
     'kpl_lock_king_execution_ledger.py build --write',
     'yoga_opening_manual_advice_guard.py run --phase auction --write --no-push',
