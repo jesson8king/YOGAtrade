@@ -105,6 +105,7 @@ SCHEDULE = [
     ("09:26", "次日确认",        "intel",  "nextday-confirm"),   # V14.1: 昨日龙头次日确认
     ("09:26", "KPL竞价裁决",       "intel",  "kpl-auction-judge"),    # V17.0: 与brain同slot但列表靠前确保先执行
     ("09:26", "KPL观察验收(竞价)", "direct", "kpl_observation_acceptance.py confirm --stage auction --write"),
+    ("09:26", "KPL锁王预警", "direct", "kpl_lock_king_live_guard.py run --phase LOCK_WATCH --write"),
     ("09:26", "DaBanList探针",    "direct", "kpl_dabanlist_smoke.py"),
     ("09:27", "AI决策(早)",      "select", "brain"),    # V17.3fix: 等KPL裁决完成后再跑brain
     ("09:28", "DaBanList探针",    "direct", "kpl_dabanlist_smoke.py"),
@@ -128,10 +129,12 @@ SCHEDULE = [
     ("09:25", "开盘人工建议竞价定稿", "direct", "yoga_opening_manual_advice_guard.py run --phase auction --write --no-push"),
     ("09:30", "开盘监控",        "trade",  "morning"),
     ("09:30", "开盘人工建议守护", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write"),
+    ("09:31", "KPL锁王形成提醒", "direct", "kpl_lock_king_live_guard.py run --phase LOCK_FORMING --write"),
+    ("09:35", "KPL锁王执行提醒", "direct", "kpl_lock_king_live_guard.py run --phase LOCK_EXECUTION --write"),
     ("09:46", "KPL观察验收(分时)", "direct", "kpl_observation_acceptance.py confirm --stage minute --write"),
-    ("09:47", "KPL锁王执行线提醒", "direct", "kpl_lock_king_live_guard.py run --write"),
+    ("09:47", "KPL锁王确认提醒", "direct", "kpl_lock_king_live_guard.py run --phase LOCK_CONFIRMED --write"),
     ("09:50", "KPL观察验收(补跑)", "direct", "kpl_observation_acceptance.py confirm --stage minute-late --write"),
-    ("09:51", "KPL锁王执行线补提醒", "direct", "kpl_lock_king_live_guard.py run --write"),
+    ("09:51", "KPL锁王确认补提醒", "direct", "kpl_lock_king_live_guard.py run --phase LOCK_CONFIRMED --write"),
     # [V23.1精简] 龙头扫描: 14次→7次 (30min间隔足够)
     ("10:00", "龙头扫描",        "intel",  "leader-scan"),
     ("10:30", "龙头扫描",        "intel",  "leader-scan"),
@@ -426,7 +429,10 @@ TASK_TIMEOUT = {
     "kpl_observation_acceptance.py confirm --stage auction --write": 120,
     "kpl_observation_acceptance.py confirm --stage minute --write": 120,
     "kpl_observation_acceptance.py confirm --stage minute-late --write": 120,
-    "kpl_lock_king_live_guard.py run --write": 90,
+    "kpl_lock_king_live_guard.py run --phase LOCK_WATCH --write": 90,
+    "kpl_lock_king_live_guard.py run --phase LOCK_FORMING --write": 90,
+    "kpl_lock_king_live_guard.py run --phase LOCK_EXECUTION --write": 90,
+    "kpl_lock_king_live_guard.py run --phase LOCK_CONFIRMED --write": 90,
 
       # 隔夜新闻采集 2min  # P12 资金合力 3min     # P9 逻辑线选股 2min # 研报生成 3min
 }
@@ -475,7 +481,10 @@ NEEDS_MARKET_DATA = {
     'kpl_observation_acceptance.py confirm --stage auction --write',
     'kpl_observation_acceptance.py confirm --stage minute --write',
     'kpl_observation_acceptance.py confirm --stage minute-late --write',
-    'kpl_lock_king_live_guard.py run --write',
+    'kpl_lock_king_live_guard.py run --phase LOCK_WATCH --write',
+    'kpl_lock_king_live_guard.py run --phase LOCK_FORMING --write',
+    'kpl_lock_king_live_guard.py run --phase LOCK_EXECUTION --write',
+    'kpl_lock_king_live_guard.py run --phase LOCK_CONFIRMED --write',
     'yoga_accelerated_evolution.py build --write',
     'kpl_lock_king_execution_ledger.py build --write',
     'yoga_opening_manual_advice_guard.py run --phase auction --write --no-push',

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Push read-only live alerts for KPL Lock King minute-lock candidates."""
+"""Push phased read-only live alerts for KPL Lock King candidates."""
 
 from __future__ import annotations
 
@@ -16,21 +16,30 @@ from typing import Any, Sequence
 BASE_PATH = Path(os.environ.get("YOGA_BASE_PATH", Path(__file__).resolve().parent))
 TRACK_PATH = BASE_PATH / "track"
 KAIPANLA_TRACK_PATH = TRACK_PATH / "kaipanla"
-SCHEMA_VERSION = "kpl_lock_king_live_guard_v1"
+SCHEMA_VERSION = "kpl_lock_king_live_guard_v2"
 STRATEGY_NAME = "KPL 锁王执行线"
 STRATEGY_ID = "kpl_lock_king_execution_line"
-MODEL_ID = "deterministic_minute_lock_strength_v1"
+MODEL_ID = "deterministic_lock_king_phase_guard_v1"
+PHASES = ("LOCK_WATCH", "LOCK_FORMING", "LOCK_EXECUTION", "LOCK_CONFIRMED")
 
 sys.path.insert(0, str(BASE_PATH))
 
 from jaeger_core import urgent_push_wechat
+from kpl_nextday_minute_confirm import auction_score
+from kpl_nextday_minute_confirm import build_payload as build_confirm_payload
+from kpl_nextday_minute_confirm import minute_locked
+from kpl_nextday_minute_confirm import minute_metrics
+from kpl_nextday_minute_confirm import read_json as read_kpl_json
+from kpl_nextday_minute_confirm import trend_cache_payload
 from yoga_runtime import write_task_status
 
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run KPL Lock King live manual alert guard.")
+    parser = argparse.ArgumentParser(description="Run KPL Lock King phased live manual alert guard.")
     parser.add_argument("command", choices=("run",))
+    parser.add_argument("--phase", choices=PHASES, default="LOCK_CONFIRMED")
     parser.add_argument("--target-date", default="")
+    parser.add_argument("--watchlist", default="")
     parser.add_argument("--confirm-artifact", default="")
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--no-push", action="store_true")
@@ -74,6 +83,13 @@ def today_key() -> str:
     return dt.datetime.now().strftime("%Y%m%d")
 
 
+def latest_watchlist_artifact(target_date: str) -> Path:
+    candidates = sorted(KAIPANLA_TRACK_PATH.glob(f"nextday_watchlist_{target_date}_from_*.json"))
+    if not candidates:
+        raise FileNotFoundError(f"no nextday_watchlist artifact for target_date={target_date}")
+    return candidates[-1]
+
+
 def latest_confirm_artifact(target_date: str) -> Path:
     candidates = sorted(KAIPANLA_TRACK_PATH.glob(f"nextday_minute_confirm_{target_date}_from_*.json"))
     if not candidates:
@@ -83,91 +99,186 @@ def latest_confirm_artifact(target_date: str) -> Path:
 
 def role_boost(role: str) -> float:
     if "市场最强锚样本" in role:
-        return 8.0
+        return 10.0
     if "持续性观察样本" in role:
-        return 5.0
+        return 6.0
     return 0.0
 
 
-def strength_score(row: dict[str, Any]) -> float:
+def row_score(row: dict[str, Any], phase: str) -> float:
     metrics = row.get("minute_metrics") if isinstance(row.get("minute_metrics"), dict) else {}
-    score = 76.0
-    score += min(8.0, max(0.0, float_value(row.get("auction_score")) / 20.0))
-    score += role_boost(str(row.get("preferred_role", "")))
-    score += min(5.0, max(0.0, float_value(metrics.get("min_0931_0945_pct")) - 8.0))
-    score += min(3.0, max(0.0, float_value(metrics.get("avg_support_ratio")) * 3.0))
+    score = 62.0 + role_boost(str(row.get("preferred_role", "")))
+    score += min(12.0, max(0.0, float_value(row.get("auction_score")) / 12.0))
+    if bool(row.get("auction_positive")):
+        score += 8.0
+    if bool(row.get("minute_locked")):
+        score += 14.0
+    if bool(metrics.get("ready")):
+        score += min(8.0, max(0.0, float_value(metrics.get("min_0931_0945_pct")) - 5.0))
+        score += min(4.0, max(0.0, float_value(metrics.get("avg_support_ratio")) * 4.0))
+    if phase == "LOCK_WATCH":
+        score -= 8.0
+    if phase == "LOCK_CONFIRMED" and not bool(row.get("minute_locked")):
+        score -= 100.0
     return round(max(0.0, min(100.0, score)), 2)
 
 
-def locked_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
+def watch_rows(watchlist: dict[str, Any], target_date: str) -> list[dict[str, Any]]:
+    samples = watchlist.get("preferred_samples", [])
+    rows: list[dict[str, Any]] = []
+    if not isinstance(samples, list):
+        return rows
+    for sample in samples:
+        if not isinstance(sample, dict):
+            continue
+        code = str(sample.get("code", ""))
+        if not code:
+            continue
+        rows.append(
+            {
+                "code": code,
+                "name": str(sample.get("name", "")),
+                "source_sector": str(sample.get("source_sector", "")),
+                "preferred_role": str(sample.get("role", "")),
+                "candidate_source": "preferred_sample",
+                "target_date": target_date,
+                "auction_score": None,
+                "auction_positive": False,
+                "minute_locked": False,
+                "minute_metrics": {"ready": False, "reason": "pre_open_watch"},
+            }
+        )
+    return rows
+
+
+def early_confirm_rows(watchlist_path: Path, target_date: str) -> list[dict[str, Any]]:
+    payload = build_confirm_payload(watchlist_path, 3, False, None)
+    confirmed = payload.get("confirmed", [])
+    if not isinstance(confirmed, list):
+        return []
+    rows: list[dict[str, Any]] = []
+    for row in confirmed:
+        if not isinstance(row, dict):
+            continue
+        code = str(row.get("code", ""))
+        trend = trend_cache_payload(target_date, code)
+        metrics = minute_metrics(trend)
+        item = dict(row)
+        item["minute_metrics"] = metrics
+        item["minute_locked"] = minute_locked(metrics)
+        if item.get("auction_score") is None:
+            item["auction_score"] = round(auction_score(item), 4) if item.get("auction_row_present") else None
+        rows.append(item)
+    return rows
+
+
+def confirmed_rows(confirm_path: Path) -> list[dict[str, Any]]:
+    payload = read_json(confirm_path)
     rows = payload.get("confirmed", [])
     if not isinstance(rows, list):
         return []
-    locked = [row for row in rows if isinstance(row, dict) and bool(row.get("minute_locked"))]
-    return sorted(locked, key=strength_score, reverse=True)
+    return [row for row in rows if isinstance(row, dict)]
 
 
-def push_body(row: dict[str, Any], payload: dict[str, Any], output_path: Path) -> str:
+def rows_for_phase(phase: str, target_date: str, watchlist_path: Path | None, confirm_path: Path | None) -> tuple[str, list[dict[str, Any]]]:
+    if phase == "LOCK_WATCH":
+        path = watchlist_path or latest_watchlist_artifact(target_date)
+        return (str(path), watch_rows(read_kpl_json(path), target_date))
+    if phase in {"LOCK_FORMING", "LOCK_EXECUTION"}:
+        path = watchlist_path or latest_watchlist_artifact(target_date)
+        return (str(path), early_confirm_rows(path, target_date))
+    path = confirm_path or latest_confirm_artifact(target_date)
+    return (str(path), [row for row in confirmed_rows(path) if bool(row.get("minute_locked"))])
+
+
+def phase_candidates(rows: list[dict[str, Any]], phase: str) -> list[dict[str, Any]]:
+    candidates = [
+        row for row in rows
+        if phase != "LOCK_CONFIRMED" or bool(row.get("minute_locked"))
+    ]
+    return sorted(candidates, key=lambda row: row_score(row, phase), reverse=True)
+
+
+def phase_explanation(phase: str) -> str:
+    if phase == "LOCK_WATCH":
+        return "竞价后潜在锁王候选，尚未开盘确认。"
+    if phase == "LOCK_FORMING":
+        return "开盘强度正在形成，适合立刻盯排板/回封，但尚未完成 09:45 minute_lock。"
+    if phase == "LOCK_EXECUTION":
+        return "执行窗口阶段，重点判断排板、回封或松动可买；成交概率仍由你人工判断。"
+    return "09:45 后 minute_lock 已确认，这是强度复核，不应作为首次买点提醒。"
+
+
+def phase_title(phase: str, row: dict[str, Any]) -> str:
+    labels = {
+        "LOCK_WATCH": "锁王预警",
+        "LOCK_FORMING": "锁王形成",
+        "LOCK_EXECUTION": "锁王执行",
+        "LOCK_CONFIRMED": "锁王确认",
+    }
+    return f"{labels[phase]} {row.get('name')}"
+
+
+def push_body(phase: str, row: dict[str, Any], source_path: str, output_path: Path) -> str:
     metrics = row.get("minute_metrics") if isinstance(row.get("minute_metrics"), dict) else {}
     lines = [
         "人工拍板提醒，不自动下单。",
         f"策略：{STRATEGY_NAME}",
+        f"阶段：{phase}",
         f"模型：{MODEL_ID}",
         f"标的：{row.get('name')} {row.get('code')}",
         f"角色：{row.get('preferred_role') or row.get('candidate_source')}",
         f"板块：{row.get('source_sector')}",
-        f"强度分：{strength_score(row)}/100",
-        f"09:31-09:45最低涨幅：{metrics.get('min_0931_0945_pct')}%",
-        f"09:45涨幅：{metrics.get('close_0945_pct')}%",
+        f"阶段分：{row_score(row, phase)}/100",
+        f"minute_lock：{bool(row.get('minute_locked'))}",
+        f"09:31-09:45最低涨幅：{metrics.get('min_0931_0945_pct')}",
+        f"09:45涨幅：{metrics.get('close_0945_pct')}",
         f"均价支撑比例：{metrics.get('avg_support_ratio')}",
         f"竞价分：{row.get('auction_score')}",
-        "执行解释：minute_lock 已成立，属于最强票强度门；排板/成交仍需你人工判断。",
+        f"解释：{phase_explanation(phase)}",
         "失效条件：",
-        "- 封单明显撤弱或反复开板不能回封",
-        "- 跌破 09:45 附近均价支撑后不能快速收回",
-        "- 板块主买转负或锚样本先掉队",
-        "- 你无法确认排队位置/成交概率时不按确定成交处理",
+        "- 高开秒炸或封单撤弱后不能快速回封",
+        "- 跌破 VWAP 后两根 1MIN 不能收回",
+        "- 板块主买转负或龙头分歧时补涨票先掉队",
+        "- 排队位置/成交概率不清楚时，不按确定成交处理",
         f"证据文件：{output_path}",
-        f"源确认文件：{payload.get('output_path') or payload.get('watchlist_path')}",
+        f"源文件：{source_path}",
     ]
     return "\n".join(lines)
 
 
-def push_if_needed(payload: dict[str, Any], output_path: Path, no_push: bool) -> list[dict[str, Any]]:
-    target_date = str(payload.get("target_date", today_key()))
+def push_if_needed(phase: str, target_date: str, candidates: list[dict[str, Any]], source_path: str, output_path: Path, no_push: bool) -> list[dict[str, Any]]:
     state_path = TRACK_PATH / f"kpl_lock_king_live_guard_state_{target_date}.json"
     state = read_json(state_path)
     pushed_keys = set(str(item) for item in state.get("pushed_keys", []) if str(item)) if state else set()
     pushed: list[dict[str, Any]] = []
-    for row in locked_rows(payload):
-        key = f"{target_date}:{row.get('code')}:minute_lock"
+    for row in candidates:
+        key = f"{target_date}:{phase}:{row.get('code')}"
         if key in pushed_keys:
             continue
-        title = f"KPL锁王提醒 {row.get('name')}"
-        body = push_body(row, payload, output_path)
-        push_ok = False if no_push else urgent_push_wechat(title, body, module="KPLLockKing")
+        push_ok = False if no_push else urgent_push_wechat(phase_title(phase, row), push_body(phase, row, source_path, output_path), module="KPLLockKing")
         if not no_push:
             pushed_keys.add(key)
             write_json(state_path, {"target_date": target_date, "pushed_keys": sorted(pushed_keys)})
-        pushed.append({"key": key, "code": row.get("code"), "name": row.get("name"), "push_ok": push_ok})
+        pushed.append({"key": key, "code": row.get("code"), "name": row.get("name"), "phase": phase, "push_ok": push_ok})
         break
     return pushed
 
 
-def build_payload(confirm_path: Path, no_push: bool) -> dict[str, Any]:
-    source = read_json(confirm_path)
-    target_date = str(source.get("target_date", today_key()))
-    output_path = TRACK_PATH / f"kpl_lock_king_live_guard_{target_date}.json"
-    locked = locked_rows(source)
-    pushed = push_if_needed(source, output_path, no_push)
+def build_payload(phase: str, target_date: str, watchlist_path: Path | None, confirm_path: Path | None, no_push: bool) -> dict[str, Any]:
+    source_path, rows = rows_for_phase(phase, target_date, watchlist_path, confirm_path)
+    candidates = phase_candidates(rows, phase)
+    output_path = TRACK_PATH / f"kpl_lock_king_live_guard_{target_date}_{phase.lower()}.json"
+    pushed = push_if_needed(phase, target_date, candidates, source_path, output_path, no_push)
     return {
         "schema_version": SCHEMA_VERSION,
         "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
         "strategy_id": STRATEGY_ID,
         "strategy_name": STRATEGY_NAME,
         "model_id": MODEL_ID,
+        "phase": phase,
         "target_date": target_date,
-        "source_confirm_artifact": str(confirm_path),
+        "source_artifact": source_path,
         "output_path": str(output_path),
         "manual_decision_only": True,
         "auto_trade_eligible": False,
@@ -175,16 +286,18 @@ def build_payload(confirm_path: Path, no_push: bool) -> dict[str, Any]:
         "trading_chain_connected": False,
         "push_enabled": not no_push,
         "summary": {
-            "locked_count": len(locked),
+            "candidate_count": len(candidates),
             "pushed_count": len(pushed),
-            "top_name": str(locked[0].get("name", "")) if locked else "",
-            "top_code": str(locked[0].get("code", "")) if locked else "",
-            "top_strength_score": strength_score(locked[0]) if locked else 0.0,
+            "top_name": str(candidates[0].get("name", "")) if candidates else "",
+            "top_code": str(candidates[0].get("code", "")) if candidates else "",
+            "top_phase_score": row_score(candidates[0], phase) if candidates else 0.0,
         },
-        "locked_candidates": locked,
+        "candidates": candidates,
         "pushed": pushed,
         "notes": [
-            "This is a Fangtang manual alert only.",
+            "Fangtang alerts are manual prompts only.",
+            "Early phases are intentionally not fully confirmed; they exist to serve real execution timing.",
+            "LOCK_CONFIRMED is post-09:45 confirmation, not the first execution alert.",
             "No BUY, AUTO_PASS, AI Gate, broker action, or automated trading path is connected.",
         ],
     }
@@ -193,8 +306,9 @@ def build_payload(confirm_path: Path, no_push: bool) -> dict[str, Any]:
 def main(argv: Sequence[str]) -> int:
     args = parse_args(argv)
     target_date = str(args.target_date or today_key())
-    confirm_path = Path(str(args.confirm_artifact)) if str(args.confirm_artifact) else latest_confirm_artifact(target_date)
-    payload = build_payload(confirm_path, bool(args.no_push))
+    watchlist_path = Path(str(args.watchlist)) if str(args.watchlist) else None
+    confirm_path = Path(str(args.confirm_artifact)) if str(args.confirm_artifact) else None
+    payload = build_payload(str(args.phase), target_date, watchlist_path, confirm_path, bool(args.no_push))
     output_path = Path(str(payload["output_path"]))
     if bool(args.write):
         write_json(output_path, payload)
