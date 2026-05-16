@@ -217,6 +217,7 @@ SCHEDULE = [
     ("20:30", "数据港每日复盘(刷新)", "direct", "yoga_data_harbor_daily_review.py build --stage refresh --write"),  # 晚到证据补齐后覆盖同日复盘
     ("20:32", "加速进化影子账本",  "direct", "yoga_accelerated_evolution.py build --write"),  # 数据港样本 → T+1/T+2 影子收益闭环
     ("20:34", "加速进化验收看板",  "direct", "yoga_accelerated_evolution_dashboard.py build --write"),  # 多日汇总胜率/回撤/来源有效性
+    ("20:36", "KPL锁王执行线账本", "direct", "kpl_lock_king_execution_ledger.py build --write"),  # 锁王执行证据/成交真值待回填
     ("16:35", "概念板块缓存(V14.1)", "intel",  "concept-cache"),
     ("16:30", "增减持监测(V14.1)", "intel",  "holder-monitor"),  # V14.1: 879板块成分股更新
     ("23:35", "隔夜新闻采集(晚)", "intel",  "overnight-news"),   # V13.1 隔夜新闻
@@ -415,6 +416,7 @@ TASK_TIMEOUT = {
     "yoga_data_harbor_daily_review.py build --write": 120,
     "yoga_accelerated_evolution.py build --write": 120,
     "yoga_accelerated_evolution_dashboard.py build --write": 120,
+    "kpl_lock_king_execution_ledger.py build --write": 90,
     "yoga_data_port_adapters_tushare_rt.py build --from-accelerated-watch-set --freq 1MIN": 90,
     "yoga_opening_manual_advice_guard.py run --phase auction --write --no-push": 120,
     "yoga_opening_manual_advice_guard.py run --phase opening --write": 1080,
@@ -437,6 +439,7 @@ TASK_DEPS = {
     "distill-correct": "brain-eve",  # V23: 纠偏依赖晚场决策完成
     "yoga_accelerated_evolution.py build --write": "yoga_data_harbor_daily_review.py build --stage refresh --write",
     "yoga_accelerated_evolution_dashboard.py build --write": "yoga_accelerated_evolution.py build --write",
+    "kpl_lock_king_execution_ledger.py build --write": "yoga_accelerated_evolution_dashboard.py build --write",
 }
 
 TASK_DEP_ARTIFACTS = {
@@ -470,6 +473,7 @@ NEEDS_MARKET_DATA = {
     'kpl_observation_acceptance.py confirm --stage minute --write',
     'kpl_observation_acceptance.py confirm --stage minute-late --write',
     'yoga_accelerated_evolution.py build --write',
+    'kpl_lock_king_execution_ledger.py build --write',
     'yoga_opening_manual_advice_guard.py run --phase auction --write --no-push',
     'yoga_opening_manual_advice_guard.py run --phase opening --write',
 }

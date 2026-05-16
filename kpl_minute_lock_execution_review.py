@@ -21,6 +21,13 @@ OUTPUT_PATH = BASE_PATH / "output"
 SCHEMA_VERSION = "kpl_minute_lock_execution_review_v1"
 LIMIT_LIKE_PCT = 9.7
 MIN_SAMPLE_FOR_INFERENCE = 30
+OUTSTANDING_EXECUTION_EVIDENCE_GAP = [
+    "limit_order_amount",
+    "queue_position",
+    "cancel_rate",
+    "order_book_depth",
+    "intraday_open_close_cycle_count",
+]
 
 sys.path.insert(0, str(BASE_PATH))
 
@@ -521,13 +528,21 @@ def build_review() -> dict[str, Any]:
         "read_only": True,
         "production_behavior_changed": False,
         "trading_chain_connected": False,
+        "auto_trade_eligible": False,
+        "promotion_gate_ready": False,
+        "evaluation_mode": "in_sample_descriptive",
+        "out_of_sample_validation": False,
+        "holdout_required_before_inference": True,
         "execution_proxy_only": True,
+        "outstanding_execution_evidence_gap": OUTSTANDING_EXECUTION_EVIDENCE_GAP,
         "evaluation_time": "T+1 09:45 close for bucket labels; post-09:45 outcomes for outcome summaries",
         "min_sample_for_inference": MIN_SAMPLE_FOR_INFERENCE,
         "boundary": "This report classifies minute-lock samples by post-09:45 buyability proxy, not by actual order fill replay.",
         "bucket_caveats": {
             "one_word_queue": "Outcome rates are conditional on assumed fill; they are not realistic buy probability.",
             "queue_fill_tiers": "Experimental only; early_volume_ratio is not actual fill probability.",
+            "queue_fill_missing_fields": "No limit order amount, queue position, cancel rate, order book depth, or actual fill replay is available.",
+            "execution_cycles": "execution_difficulty_breakdown does not count intraday open-close cycles.",
             "pre_0930_queue_buy": "Bucket labels require 09:31-09:45 data and must not be used as pre-09:30 queue-buy decisions.",
             "next_day_metrics": "Aligned hit_3pct/hit_5pct/stop_2pct fields are T+1 only and do not include T+2.",
         },
@@ -562,6 +577,8 @@ def render_markdown(review: dict[str, Any]) -> str:
         f"- Evaluation time: `{review['evaluation_time']}`.",
         "- Bucket labels require 09:31-09:45 data; do not use them as pre-09:30 queue-buy rules.",
         "- One-word queue outcome rates are conditional on assumed fill, not realistic buy probability.",
+        "- Queue fill proxy lacks limit order amount, queue position, cancel rate, order book depth, and actual fill replay.",
+        "- Execution buckets do not count intraday open-close cycles.",
         f"- Bucket rates require at least `{review['min_sample_for_inference']}` samples; smaller buckets show `NA` for inference rates.",
         "- This is a read-only historical review. No BUY / AUTO_PASS / trading action is connected.",
         "",
