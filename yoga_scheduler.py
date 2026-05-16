@@ -191,6 +191,7 @@ SCHEDULE = [
     ("19:18", "市场叙事推演",    "intel",  "narrative"), # V12.6: AI全局逻辑推演
     ("19:22", "逻辑线选股(P9)",  "select", "logic-screen"),      # V13.1 P9: 收盘后选股
     ("19:27", "资金合力检测(P12)", "intel",  "capital-convergence"),  # V13.1 P12
+    ("19:30", "数据港每日复盘",    "direct", "yoga_data_harbor_daily_review.py build --stage first --write"),  # 首版：只用准时可得证据
     ("19:31", "SBVB影子扫描",     "intel",  "sbvb-shadow"),       # SBVB: shadow-only 板块底部倍量
     ("19:33", "催化影子扫描",     "intel",  "catalyst-shadow"),    # Catalyst: selected-rule shadow-only
     ("19:35", "消息雷达(晚)",    "intel",  "news"),
@@ -205,7 +206,8 @@ SCHEDULE = [
     ("20:12", "持仓回测(V20.2)",  "intel",  "position-backtest"),  # V20.2: 持仓周期回测
     ("20:17", "回测聚合(V20.2)",  "intel",  "backtest-hub"),        # V20.2: 统一聚合+策略权重
     ("20:19", "数据契约校验(P0)",  "intel",  "schema-guard"),        # P0: track schema contract guard
-    ("20:20", "晚间战报(V17.2)",  "intel",  "evening-report"),  # V17.2: 晚间战报汇总推送
+    # ("20:20", "晚间战报(V17.2)",  "intel",  "evening-report"),  # 停用：数据港复盘接管晚间审计视图
+    ("20:30", "数据港每日复盘(刷新)", "direct", "yoga_data_harbor_daily_review.py build --stage refresh --write"),  # 刷新版：允许盘后补强证据
     ("16:35", "概念板块缓存(V14.1)", "intel",  "concept-cache"),
     ("16:30", "增减持监测(V14.1)", "intel",  "holder-monitor"),  # V14.1: 879板块成分股更新
     ("23:35", "隔夜新闻采集(晚)", "intel",  "overnight-news"),   # V13.1 隔夜新闻
@@ -401,6 +403,8 @@ TASK_TIMEOUT = {
     "signal-enrich": 600,      # V23 信号富化 10min
     "schema-guard": 90,        # P0 数据契约校验 1.5min
     "kpl_intraday_tracker.py verify": 120,  # V26 共振雷达验证 2min
+    "yoga_data_harbor_daily_review.py build --stage first --write": 120,
+    "yoga_data_harbor_daily_review.py build --stage refresh --write": 120,
 
       # 隔夜新闻采集 2min  # P12 资金合力 3min     # P9 逻辑线选股 2min # 研报生成 3min
 }
