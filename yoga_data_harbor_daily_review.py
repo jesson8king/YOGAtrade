@@ -481,7 +481,7 @@ def find_close_summary(post_market_news: LoadedArtifact) -> CloseSummary:
         content,
     )
     if not lead_lag_match:
-        lead_lag_match = re.search(r"(?P<lead>[^。]+?)板块涨幅居前，(?P<lag>[^。]+?)板块跌幅居前", content)
+        lead_lag_match = re.search(r"(?P<lead>[^。]+?)板块涨幅居前，(?P<lag>[^。]+?)跌幅居前", content)
     leading_sectors = parse_sector_names(lead_lag_match.group("lead")) if lead_lag_match else []
     lagging_sectors = parse_sector_names(lead_lag_match.group("lag")) if lead_lag_match else []
     if not up_match:
@@ -1414,8 +1414,6 @@ def close_summary_core_ready(close_summary: CloseSummary) -> bool:
         and close_summary["sz_pct"] != "未知"
         and close_summary["cy_pct"] != "未知"
         and close_summary["turnover"] != "未知"
-        and close_summary["up_count"] != "未知"
-        and close_summary["down_count"] != "未知"
         and bool(close_summary["leading_sectors"])
         and bool(close_summary["lagging_sectors"])
     )
@@ -1519,21 +1517,28 @@ def build_source_reliability_rows(context: ReportContext, supplement: KPLSupplem
 
 def build_kpl_supplement(context: ReportContext) -> KPLSupplement:
     warnings: list[str] = []
-    disk_review, disk_review_path = fetch_disk_review_history(context.date_key)
-    money_hist, money_hist_path = fetch_money_effect_history(context.date_key)
-    zhangfu, zhangfu_path = fetch_zhangfu_detail(context.date_key)
+    disk_review, disk_review_path = ({}, TRACK_PATH / "kaipanla" / f"disk_review_hist_{context.date_key}.json")
+    money_hist, money_hist_path = ({}, TRACK_PATH / "kaipanla" / f"money_effect_hist_30_{context.date_key}.json")
+    zhangfu, zhangfu_path = ({}, TRACK_PATH / "kaipanla" / f"zhangfu_detail_{context.date_key}.json")
     all_sector_interval, all_sector_interval_path = ({}, TRACK_PATH / "kaipanla" / f"all_sector_interval_{context.date_key}.json")
-    if context.stage == "refresh":
-        all_sector_interval, all_sector_interval_path = fetch_all_sector_interval(context.date_key)
-    morning_bidding, morning_bidding_path = fetch_morning_bidding_history(context.date_key)
-    sector_auction, sector_auction_path = fetch_sector_auction_for_day(context.date_key)
-    rise_fall, rise_fall_path = fetch_rise_fall_analysis_history(context.date_key)
-    sharp_withdrawal, sharp_withdrawal_path = fetch_sharp_withdrawal_history(context.date_key)
-    market_capacity, market_capacity_path = fetch_market_capacity_history(context.date_key)
+    morning_bidding, morning_bidding_path = ({}, TRACK_PATH / "kaipanla" / f"morning_bidding_hist_{context.date_key}.json")
+    sector_auction, sector_auction_path = ({}, TRACK_PATH / "kaipanla" / f"sector_auction_{context.date_key}.json")
+    rise_fall, rise_fall_path = ({}, TRACK_PATH / "kaipanla" / f"rise_fall_analysis_{context.date_key}.json")
+    sharp_withdrawal, sharp_withdrawal_path = ({}, TRACK_PATH / "kaipanla" / f"sharp_withdrawal_{context.date_key}.json")
+    market_capacity, market_capacity_path = ({}, TRACK_PATH / "kaipanla" / f"market_capacity_hist_{context.date_key}.json")
     mood_count, mood_count_path = ({}, TRACK_PATH / "kaipanla" / f"mood_count_{context.date_key}.json")
     sentiment_history, sentiment_history_path = ({}, TRACK_PATH / "kaipanla" / f"sentiment_hist_{context.date_key}.json")
     radar, radar_path = ({}, TRACK_PATH / "kaipanla" / f"radar_{context.date_key}.json")
     if context.stage == "refresh":
+        disk_review, disk_review_path = fetch_disk_review_history(context.date_key)
+        money_hist, money_hist_path = fetch_money_effect_history(context.date_key)
+        zhangfu, zhangfu_path = fetch_zhangfu_detail(context.date_key)
+        all_sector_interval, all_sector_interval_path = fetch_all_sector_interval(context.date_key)
+        morning_bidding, morning_bidding_path = fetch_morning_bidding_history(context.date_key)
+        sector_auction, sector_auction_path = fetch_sector_auction_for_day(context.date_key)
+        rise_fall, rise_fall_path = fetch_rise_fall_analysis_history(context.date_key)
+        sharp_withdrawal, sharp_withdrawal_path = fetch_sharp_withdrawal_history(context.date_key)
+        market_capacity, market_capacity_path = fetch_market_capacity_history(context.date_key)
         mood_count, mood_count_path = fetch_mood_count(context.date_key)
         sentiment_history, sentiment_history_path = fetch_sentiment_history_artifact(context.date_key)
         radar, radar_path = fetch_radar_artifact(context.date_key)
@@ -2324,17 +2329,20 @@ def scenario_benefit_sectors(context: ReportContext, supplement: KPLSupplement) 
     return benefits
 
 
-def build_scenarios(close_summary: CloseSummary, context: ReportContext, supplement: KPLSupplement, warnings: list[str]) -> list[dict[str, str]]:
-    sector_rows = top_sectors(context.post_review)
-    main_sector = str(sector_rows[0].get("name", "主线")) if sector_rows else "主线"
-    second_sector = str(sector_rows[1].get("name", "次主线")) if len(sector_rows) > 1 else "次主线"
+def build_scenarios(context: ReportContext, supplement: KPLSupplement) -> list[dict[str, str]]:
     kpl_summary = read_dict(context.kpl_http_port).get("summary", {})
     benefits = scenario_benefit_sectors(context, supplement)
     benefit_text = "、".join(benefits) if benefits else "无明确板块，优先观察高辨识度核心样本"
+    if benefits:
+        main_description = f"满足主买净额和上涨家数过滤的方向为 `{benefit_text}`，主情景只在次日早盘确认后成立。"
+        strong_description = f"如果创业板强势延续，资金优先观察 `{benefit_text}` 内部的容量中军和辨识度核心。"
+    else:
+        main_description = "当前没有板块同时满足主买净额为正和上涨家数优势，主情景只能按高辨识度核心样本观察。"
+        strong_description = "即使指数或创业板修复，也需要次日早盘重新筛出满足资金和宽度条件的受益方向。"
 
     main_scenario = {
         "label": "主情景",
-        "description": f"主线继续围绕 `{main_sector}` 与 `{second_sector}` 演绎，市场更像高位强势轮动而不是全面退潮。",
+        "description": main_description,
         "trigger": "竞价后 30 分钟内最强主线仍能扩板，且成交额维持在高位，没有明显炸板潮。",
         "benefit": benefit_text,
         "risk": "猪肉、白酒等逆主线防御方向，或高位纯情绪补涨股",
@@ -2342,7 +2350,7 @@ def build_scenarios(close_summary: CloseSummary, context: ReportContext, supplem
     }
     strong_scenario = {
         "label": "强情景",
-        "description": f"如果创业板强势延续，资金可能继续朝 `{main_sector}` 的容量中军与 `{second_sector}` 的补涨端集中。",
+        "description": strong_description,
         "trigger": "创业板继续走强，连板晋级率不低于前一日，且核心容量股高开后不被快速兑现。",
         "benefit": benefit_text,
         "risk": "低位无辨识度跟风、纯消息套利票",
@@ -2354,8 +2362,6 @@ def build_scenarios(close_summary: CloseSummary, context: ReportContext, supplem
     )
     if not bool(kpl_summary.get("read_only_port_ready_live", False)):
         weak_note = weak_note + " 当前就已经存在 live-ready 缺口。"
-    if warnings:
-        weak_note = weak_note + f" {warnings[0]}"
     weak_scenario = {
         "label": "弱情景",
         "description": "指数强、题材弱，或者主线冲高后快速分歧，赚钱效应重新向少数核心票集中。",
@@ -2483,7 +2489,7 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
     proxy_code, minute_segments = build_minute_segments(context.tushare_port, context.post_review)
     continuation = continuation_candidates(context, supplement)
     samples = build_key_samples(context, supplement)
-    scenarios = build_scenarios(close_summary, context, supplement, warning_messages)
+    scenarios = build_scenarios(context, supplement)
     watch_items = build_watchlist(context, close_summary, supplement)
 
     lines: list[str] = []
@@ -2730,6 +2736,7 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
         "continuation": continuation,
         "minute_proxy_code": proxy_code,
         "minute_segments": minute_segments,
+        "samples": samples,
         "scenarios": scenarios,
         "watch_items": watch_items,
         "evidence_index": evidence_index(context, supplement),
