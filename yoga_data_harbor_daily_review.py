@@ -2194,7 +2194,7 @@ def pick_representative_stock_name(context: ReportContext, supplement: KPLSupple
 
 def auction_evidence_text(row: MorningBiddingRow | None) -> str:
     if row is None:
-        return "当前没有日期匹配的 KPL 竞价明细，只能用收盘生态替代竞价归因。"
+        return "当前 KPL 竞价采集口是榜单/排序样本，不覆盖全市场逐股明细；未匹配到该股日期竞价行，只能用收盘生态替代竞价归因。"
     board_text = f"，板型 `{row['board_text']}`" if row["board_text"] else ""
     return (
         f"KPL 竞价明细显示竞价涨幅 {row['auction_pct']:+.2f}% 、"
@@ -2330,7 +2330,6 @@ def scenario_benefit_sectors(context: ReportContext, supplement: KPLSupplement) 
 
 
 def build_scenarios(context: ReportContext, supplement: KPLSupplement) -> list[dict[str, str]]:
-    kpl_summary = read_dict(context.kpl_http_port).get("summary", {})
     benefits = scenario_benefit_sectors(context, supplement)
     benefit_text = "、".join(benefits) if benefits else "无明确板块，优先观察高辨识度核心样本"
     if benefits:
@@ -2360,8 +2359,6 @@ def build_scenarios(context: ReportContext, supplement: KPLSupplement) -> list[d
         "如果 `KPL HTTP` live 证据继续不足，盘中归因会更模糊；一旦早盘出现高开低走和连板反馈转弱，"
         "更可能演化成强分歧日。"
     )
-    if not bool(kpl_summary.get("read_only_port_ready_live", False)):
-        weak_note = weak_note + " 当前就已经存在 live-ready 缺口。"
     weak_scenario = {
         "label": "弱情景",
         "description": "指数强、题材弱，或者主线冲高后快速分歧，赚钱效应重新向少数核心票集中。",

@@ -102,10 +102,18 @@ def select_candidate_events(events: list[dict[str, Any]], top_per_group: int, li
         groups.setdefault(key, []).append(event)
     selected: list[dict[str, Any]] = []
     for key in sorted(groups):
+        groups[key].sort(key=lambda event: event_auction_score(event), reverse=True)
         selected.extend(groups[key][:top_per_group])
     if limit_events > 0:
         return selected[:limit_events]
     return selected
+
+
+def event_auction_score(event: dict[str, Any]) -> float:
+    evidence = event.get("evidence")
+    if not isinstance(evidence, dict):
+        return 0.0
+    return float_value(evidence.get("auction_score"))
 
 
 def trend_rows(payload: dict[str, Any]) -> list[list[Any]]:
@@ -181,14 +189,25 @@ def full_day_outcome(payload: dict[str, Any]) -> dict[str, Any]:
     hprice = float_value(payload.get("hprice"))
     if preclose <= 0.0 or not rows:
         return {"ready": False, "reason": "missing_preclose_or_trend"}
+    prices = [float_value(row[1]) for row in rows]
     last_price = float_value(rows[-1][1])
-    high_pct = pct(hprice, preclose)
+    high_price = max([hprice] + prices) if hprice > 0.0 else max(prices)
+    low_price = min(prices)
+    high_pct = pct(high_price, preclose)
+    low_pct = pct(low_price, preclose)
     final_pct = pct(last_price, preclose)
     return {
         "ready": True,
         "reason": "",
         "high_pct": high_pct,
+        "low_pct": low_pct,
         "final_pct": final_pct,
+        "next_day_max_high_pct": high_pct,
+        "next_day_max_drawdown_pct": low_pct,
+        "hit_3pct": high_pct >= 3.0,
+        "hit_5pct": high_pct >= 5.0,
+        "hit_8pct": high_pct >= 8.0,
+        "stop_2pct": low_pct <= -2.0,
         "full_day_limit_touch": high_pct >= 9.7,
         "final_ge_8": final_pct >= 8.0,
         "final_limit_like": final_pct >= 9.7,
@@ -242,6 +261,19 @@ def summarize(events: list[dict[str, Any]]) -> dict[str, Any]:
     lock_full_day_limit = [event for event in lock_confirmed if event.get("trend_outcome", {}).get("full_day_limit_touch")]
     lock_final_ge_8 = [event for event in lock_confirmed if event.get("trend_outcome", {}).get("final_ge_8")]
     lock_final_limit_like = [event for event in lock_confirmed if event.get("trend_outcome", {}).get("final_limit_like")]
+    lock_hit_3pct = [event for event in lock_confirmed if event.get("trend_outcome", {}).get("hit_3pct")]
+    lock_hit_5pct = [event for event in lock_confirmed if event.get("trend_outcome", {}).get("hit_5pct")]
+    lock_stop_2pct = [event for event in lock_confirmed if event.get("trend_outcome", {}).get("stop_2pct")]
+    lock_high_values = [
+        float_value(event.get("trend_outcome", {}).get("next_day_max_high_pct"))
+        for event in lock_confirmed
+        if event.get("trend_outcome", {}).get("next_day_max_high_pct") is not None
+    ]
+    lock_drawdown_values = [
+        float_value(event.get("trend_outcome", {}).get("next_day_max_drawdown_pct"))
+        for event in lock_confirmed
+        if event.get("trend_outcome", {}).get("next_day_max_drawdown_pct") is not None
+    ]
     return {
         "total_candidates": len(events),
         "trend_ready": len(ready),
@@ -252,6 +284,9 @@ def summarize(events: list[dict[str, Any]]) -> dict[str, Any]:
         "minute_lock_full_day_limit_touch": len(lock_full_day_limit),
         "minute_lock_final_ge_8": len(lock_final_ge_8),
         "minute_lock_final_limit_like": len(lock_final_limit_like),
+        "minute_lock_hit_3pct": len(lock_hit_3pct),
+        "minute_lock_hit_5pct": len(lock_hit_5pct),
+        "minute_lock_stop_2pct": len(lock_stop_2pct),
         "trend_ready_rate": round(len(ready) / max(len(events), 1), 4),
         "minute_confirm_rate_on_ready": round(len(confirmed) / max(len(ready), 1), 4),
         "hit_rate_on_minute_confirmed": round(len(hits) / max(len(confirmed), 1), 4),
@@ -260,6 +295,15 @@ def summarize(events: list[dict[str, Any]]) -> dict[str, Any]:
         "full_day_limit_rate_on_minute_lock": round(len(lock_full_day_limit) / max(len(lock_confirmed), 1), 4),
         "final_ge_8_rate_on_minute_lock": round(len(lock_final_ge_8) / max(len(lock_confirmed), 1), 4),
         "final_limit_like_rate_on_minute_lock": round(len(lock_final_limit_like) / max(len(lock_confirmed), 1), 4),
+        "hit_3pct_rate_on_minute_lock": round(len(lock_hit_3pct) / max(len(lock_confirmed), 1), 4),
+        "hit_5pct_rate_on_minute_lock": round(len(lock_hit_5pct) / max(len(lock_confirmed), 1), 4),
+        "stop_2pct_rate_on_minute_lock": round(len(lock_stop_2pct) / max(len(lock_confirmed), 1), 4),
+        "avg_next_day_max_high_pct_on_minute_lock": round(sum(lock_high_values) / len(lock_high_values), 4)
+        if lock_high_values
+        else None,
+        "avg_next_day_max_drawdown_pct_on_minute_lock": round(sum(lock_drawdown_values) / len(lock_drawdown_values), 4)
+        if lock_drawdown_values
+        else None,
         "raw_hit_rate": round(sum(1 for event in events if event.get("original_verdict") == "hit") / max(len(events), 1), 4),
     }
 
@@ -286,6 +330,7 @@ def build_payload(input_path: Path, top_per_group: int, limit_events: int, force
         "input_path": str(input_path),
         "top_per_group": top_per_group,
         "limit_events": limit_events,
+        "selection_sort_key": "evidence.auction_score desc within date/source_sector group",
         "read_only": True,
         "production_behavior_changed": False,
         "trading_chain_connected": False,
