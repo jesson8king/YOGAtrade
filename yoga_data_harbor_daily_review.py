@@ -2194,7 +2194,7 @@ def pick_representative_stock_name(context: ReportContext, supplement: KPLSupple
 
 def auction_evidence_text(row: MorningBiddingRow | None) -> str:
     if row is None:
-        return "当前没有日期匹配的 KPL 竞价明细，只能用收盘生态替代竞价归因。"
+        return "当前 KPL 竞价采集口是榜单/排序样本，不覆盖全市场逐股明细；未匹配到该股日期竞价行，只能用收盘生态替代竞价归因。"
     board_text = f"，板型 `{row['board_text']}`" if row["board_text"] else ""
     return (
         f"KPL 竞价明细显示竞价涨幅 {row['auction_pct']:+.2f}% 、"
