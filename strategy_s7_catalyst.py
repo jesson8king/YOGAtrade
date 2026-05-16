@@ -1,355 +1,738 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-============================================================
-🔥 S7 催化剂猎手 — strategy_s7_catalyst.py
-============================================================
-YOGA V12.4 新增 Scanner
-逻辑: 热门板块龙头 + 异常量价 + 市值过滤 → 短线 T+1/T+2 候选
-数据源: AKShare block_flow + Tushare daily/daily_basic
-============================================================
+S7 Catalyst Hunter.
+
+The scanner keeps the historical output contract, but its source path is now:
+KPL HTTP sector strength -> KPL HTTP sector stock list -> local T-1 truth data.
+It does not depend on AkShare block_flow, Socket theme streams, or realtime
+Tushare minute freshness.
 """
 
-import os, sys, json, time
-import tushare as ts
-import pandas as pd
-from datetime import datetime, timedelta
+from __future__ import annotations
 
-BASE_PATH = '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base'
-TRACK_PATH = os.path.join(BASE_PATH, 'track')
+import argparse
+import glob
+import json
+import os
+import sys
+from datetime import datetime
+from typing import Any, Dict, List, Tuple
+
+import pandas as pd
+
+BASE_PATH = os.environ.get("YOGA_BASE_PATH", "/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base")
+TRACK_PATH = os.path.join(BASE_PATH, "track")
+FACTOR_DATA_PATH = os.path.join(BASE_PATH, "factor_backtest", "data")
+BASIC_CACHE_PATH = os.path.join(BASE_PATH, "basic_cache.csv")
 sys.path.insert(0, BASE_PATH)
 
-# 导入配置
-with open(os.path.join(BASE_PATH, 'config.json')) as f:
-    _cfg = json.load(f)
-TUSHARE_TOKEN = _cfg['tushare_token']
-TUSHARE_URL = _cfg['tushare_url']
+MAX_SECTORS = 8
+SECTOR_STOCK_LIMIT = 300
+OUTPUT_LIMIT = 15
+MAX_PER_SECTOR = 5
 
-# 导入板块轮动
-try:
-    import jaeger_sector_rotation
-    SECTOR_OK = True
-except ImportError:
-    SECTOR_OK = False
+STRICT_RULE: Dict[str, float] = {
+    "pct_min": -2.0,
+    "pct_max": 1.0,
+    "turnover_min": 1.0,
+    "turnover_max": 20.0,
+    "amplitude_min": 4.0,
+    "amplitude_max": 8.0,
+    "mv_min": 200.0,
+    "mv_max": 500.0,
+}
 
-# 安全API调用
-def _safe_fetch(func, desc, **kwargs):
-    for attempt in range(3):
-        try:
-            df = func(**kwargs)
-            if df is not None and not df.empty:
-                return df
-        except Exception as e:
-            if attempt < 2:
-                time.sleep(1)
-    return pd.DataFrame()
+LAST_SCAN_META: Dict[str, Any] = {}
 
 
-def _init_tushare():
-    ts.set_token(TUSHARE_TOKEN)
-    pro = ts.pro_api(TUSHARE_TOKEN)
-    # [V14.1-fix] 官方token直连不需要覆盖URL # pro._DataApi__http_url = TUSHARE_URL
-    return pro
-
-
-def _build_name_code_map(pro) -> dict:
-    """构建 股票名→ts_code 映射表"""
-    df = _safe_fetch(pro.stock_basic, "股票列表",
-                     exchange='', list_status='L',
-                     fields='ts_code,name,industry,market,is_hs')
-    if df.empty:
-        return {}
-    return {row['name']: row['ts_code'] for _, row in df.iterrows()}, df
-
-
-def scan_catalyst_candidates():
-    """
-    S7 催化剂猎手主扫描
-    返回候选列表
-    """
-    print("🔥 [S7] 催化剂猎手启动...")
-
-    # V12.7: Regime 环境感知
-    import json as _j7
-    _regime_path = os.path.join(os.environ.get('YOGA_BASE_PATH', '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base'), 'regime_today.json')
-    _regime_data = {}
+def _to_float(value: Any, fallback: float) -> float:
     try:
-        if os.path.exists(_regime_path):
-            _regime_data = _j7.load(open(_regime_path))
-    except: pass
-    _regime_type = _regime_data.get('regime', 'OSCILLATION')
-    _ap = _regime_data.get('adaptive_params', {})
-    if _regime_type in ('BEAR_STRONG', 'PANIC'):
-        print(f"  🐻 [S7] Regime={_regime_type}，策略暂停")
-        return []
-    elif _regime_type == 'BEAR':
-        print(f"  🐻 [S7] Regime=BEAR，收紧参数")
+        if value is None:
+            return fallback
+        text = str(value).strip()
+        if text in ("", "--", "nan", "None"):
+            return fallback
+        return float(text)
+    except (TypeError, ValueError):
+        return fallback
 
-    if not SECTOR_OK:
-        print("❌ [S7] jaeger_sector_rotation 不可用")
-        return []
 
-    pro = _init_tushare()
-    today = datetime.now().strftime('%Y%m%d')
-    end_date = today
-    start_date_5d = (datetime.now() - timedelta(days=10)).strftime('%Y%m%d')
-    start_date_30d = (datetime.now() - timedelta(days=50)).strftime('%Y%m%d')
+def _round_float(value: Any, digits: int) -> float:
+    return float(round(_to_float(value, 0.0), digits))
 
-    # Step 1: 获取全量板块数据（387个板块）
-    print("📊 [S7] Step 1: 获取板块全量数据...")
-    raw_blocks = jaeger_sector_rotation.fetch_block_flow()
-    if not raw_blocks:
-        print("❌ [S7] 无板块数据")
-        return []
 
-    # 转为统一格式
-    hot_sectors = []
-    for b in raw_blocks:
-        chg = float(b.get('行业-涨跌幅', 0) or 0)
-        hot_sectors.append({
-            'name': b.get('行业', ''),
-            'chg_pct': chg,
-            'net_flow': float(b.get('净额', 0) or 0),
-            'leader': b.get('领涨股', ''),
-            'leader_chg': float(b.get('领涨股-涨跌幅', 0) or 0),
-            'company_count': int(b.get('公司家数', 0) or 0),
-        })
+def _normalize_code(raw: Any) -> str:
+    text = str(raw or "").strip().upper()
+    if "." in text:
+        text = text.split(".", 1)[0]
+    digits = "".join(ch for ch in text if ch.isdigit())
+    if not digits:
+        return ""
+    return digits.zfill(6)[-6:]
 
-    # 按涨跌幅排序
-    hot_sectors.sort(key=lambda x: x['chg_pct'], reverse=True)
-    print(f"📊 [S7] 全量板块: {len(hot_sectors)} 个")
 
-    # 取涨幅前15板块（过滤掉宽基指数类）
-    skip_keywords = ['融资融券', '深股通', '沪股通', '同花顺', '转债', 'ETF', '指数',
-                     '同花顺果', '注册制次新', '次新股', '近端次新']
-    filtered_sectors = []
-    for s in hot_sectors:
-        name = s.get('name', '')
-        if any(kw in name for kw in skip_keywords):
+def _to_ts_code(raw: Any) -> str:
+    code = _normalize_code(raw)
+    if not code:
+        return ""
+    suffix = ".SH" if code.startswith(("5", "6", "9")) else ".SZ"
+    return f"{code}{suffix}"
+
+
+def _latest_csv_file(prefix: str, blocked_prefix: str) -> str:
+    paths: List[str] = []
+    for path in glob.glob(os.path.join(FACTOR_DATA_PATH, f"{prefix}*.csv")):
+        name = os.path.basename(path)
+        if blocked_prefix and name.startswith(blocked_prefix):
             continue
-        chg = s.get('chg_pct', 0)
-        if chg < 1.0:  # 至少涨1%
-            continue
-        filtered_sectors.append(s)
-
-    # V12.4 关键改动: 分两层 — 过热层(>3%) + 升温层(1~3%)
-    hot_layer = [s for s in filtered_sectors if s.get('chg_pct', 0) >= 3]
-    warm_layer = [s for s in filtered_sectors if 1 <= s.get('chg_pct', 0) < 3]
-
-    print(f"📊 [S7] 板块分层: 🔥过热层={len(hot_layer)}个 🌡️升温层={len(warm_layer)}个")
-    print(f"  🔥 过热层Top5（参考方向，龙头可能已追高）:")
-    for s in hot_layer[:5]:
-        print(f"    {s['name']}: {s['chg_pct']:+.1f}% | 龙头:{s['leader']}({s['leader_chg']:+.1f}%)")
-    print(f"  🌡️ 升温层Top10（重点！龙头可能还有空间）:")
-    for s in warm_layer[:10]:
-        print(f"    {s['name']}: {s['chg_pct']:+.1f}% | 龙头:{s['leader']}({s['leader_chg']:+.1f}%)")
-
-    # 优先选升温层（空间大），再补充过热层中涨幅不大的龙头
-    # 升温层龙头优先，过热层龙头如果当日涨幅<5%也纳入
-    filtered_sectors = warm_layer[:15] + [s for s in hot_layer if s.get('leader_chg', 99) < 5][:5]
-
-    # Step 2: 龙头→行业→同行业补涨扫描
-    leader_names = list(set(s['leader'] for s in filtered_sectors if s.get('leader')))
-    print(f"\n📊 [S7] Step 2: 龙头去重 {len(leader_names)} 只 → 查行业 → 找补涨")
-
-    # Step 3: 获取全量股票列表（含行业）
-    print("📊 [S7] Step 3: 构建行业映射...")
-    result = _build_name_code_map(pro)
-    if not result:
-        print("❌ [S7] 无法获取股票列表")
-        return []
-    name_map, stock_df = result
-    time.sleep(0.3)
-
-    # 3a. 龙头→行业映射
-    hot_industries = set()
-    leader_to_sector = {}
-    for leader_name in leader_names:
-        ts_code = name_map.get(leader_name)
-        if not ts_code:
-            continue
-        info = stock_df[stock_df['ts_code'] == ts_code]
-        if not info.empty:
-            ind = info.iloc[0].get('industry', '')
-            if ind:
-                hot_industries.add(ind)
-                leader_to_sector[leader_name] = ind
-
-    # 3b. 找到热门行业的全部股票（补涨候选池）
-    if not hot_industries:
-        print("❌ [S7] 无法匹配热门行业")
-        return []
-
-    print(f"📊 [S7] 热门行业: {list(hot_industries)}")
-    peer_pool = stock_df[stock_df['industry'].isin(hot_industries)].copy()
-    # 排除 ST / *ST
-    peer_pool = peer_pool[~peer_pool['name'].str.contains('ST', na=False)]
-
-    # V12.7: 避雷板块过滤
-    try:
-        import json as _j
-        _sf_path = os.path.join(os.environ.get('YOGA_BASE_PATH', '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base'), 'track', 'sector_filter.json')
-        if os.path.exists(_sf_path):
-            _sf = _j.load(open(_sf_path))
-            _avoid = set(_sf.get('avoid_sectors', []))
-            if _avoid and 'industry' in peer_pool.columns:
-                _before = len(peer_pool)
-                peer_pool = peer_pool[~peer_pool['industry'].apply(
-                    lambda ind: any(_av in str(ind) or str(ind) in _av for _av in _avoid) if pd.notna(ind) else False
-                )].copy()
-                _removed = _before - len(peer_pool)
-                if _removed > 0:
-                    print(f"  🛡️ [S7] 避雷板块过滤: 移除{_removed}只")
-    except Exception as _e:
-        print(f"  ⚠️ [S7] 避雷过滤异常: {_e}")
-    print(f"📊 [S7] 热门行业同伴股: {len(peer_pool)} 只")
-
-    # Step 4: 批量筛选补涨候选
-    print("📊 [S7] Step 4: 逐只筛选（市值/振幅/换手/涨幅）...")
-    candidates = []
-    checked = 0
-    for _, row in peer_pool.iterrows():
-        ts_code = row['ts_code']
-        stock_name = row['name']
-        industry = row.get('industry', '')
-        checked += 1
-
-        # 获取基本指标
-        basic = _safe_fetch(pro.daily_basic, "每日指标",
-                            ts_code=ts_code, start_date=start_date_5d, end_date=end_date,
-                            fields='ts_code,trade_date,total_mv,circ_mv,turnover_rate,volume_ratio')
-        if basic.empty:
-            time.sleep(0.2)
-            continue
-
-        latest_basic = basic.sort_values('trade_date').iloc[-1]
-        total_mv = float(latest_basic.get('total_mv', 0) or 0) / 10000  # 亿
-        turnover = float(latest_basic.get('turnover_rate', 0) or 0)
-
-        # 市值: 100~500亿
-        if total_mv < 100 or total_mv > 500:
-            time.sleep(0.15)
-            continue
-
-        # 换手率: > 1%
-        # 修复4: 市值过滤（与 S1/S6 一致）
-        total_mv = float(latest_basic.get('total_mv', 0) or 0) / 10000  # 万→亿
-        circ_mv = float(latest_basic.get('circ_mv', 0) or 0) / 10000
-        if circ_mv > 0 and circ_mv < 30:
-            continue  # 流通市值 < 30亿 排除
-
-        if turnover < 1:
-            time.sleep(0.15)
-            continue
-
-        # 获取日线
-        daily = _safe_fetch(pro.daily, "日线",
-                            ts_code=ts_code, start_date=start_date_30d, end_date=end_date)
-        if daily.empty or len(daily) < 5:
-            time.sleep(0.2)
-            continue
-
-        daily = daily.sort_values('trade_date')
-        latest = daily.iloc[-1]
-        today_pct = float(latest.get('pct_chg', 0))
-
-        # 当日涨幅: 跳过涨停(>9.5%)
-        if today_pct > 9.5:
-            time.sleep(0.15)
-            continue
-
-        # 连续涨停跳过
-        last2_pct = daily.tail(2)['pct_chg'].values
-        if all(float(p) >= 9.5 for p in last2_pct):
-            time.sleep(0.15)
-            continue
-
-        # 近5日振幅
-        recent5 = daily.tail(5)
-        avg_amplitude = ((recent5['high'] - recent5['low']) / recent5['close'].shift(1).fillna(recent5['open'])).mean() * 100
-        if avg_amplitude < 3:
-            time.sleep(0.15)
-            continue
-
-        close = float(latest['close'])
-        low5 = float(recent5['low'].min())
-        ma5 = float(daily.tail(5)['close'].mean())
-        ma10 = float(daily.tail(10)['close'].mean())
-
-        entry_low = round(max(low5, close * 0.97), 2)
-        entry_high = round(close * 1.01, 2)
-        stop_loss = round(min(low5, ma10) * 0.98, 2)
-        target = round(close * 1.04, 2)
-
-        # 匹配板块
-        matched = [s for s in filtered_sectors if name_map.get(s.get('leader','')) and
-                   stock_df[stock_df['ts_code']==name_map.get(s.get('leader',''))].iloc[0].get('industry','')==industry
-                   if not stock_df[stock_df['ts_code']==name_map.get(s.get('leader',''))].empty]
-        best_sector = matched[0] if matched else {}
-        is_leader = stock_name in leader_names
-
-        candidates.append({
-            'ts_code': ts_code,
-            'name': stock_name,
-            'source': 'catalyst_hunter',
-            'trade_style': 'short_term',
-            'sector': best_sector.get('name', industry),
-            'sector_chg': best_sector.get('chg_pct', 0),
-            'is_sector_leader': is_leader,
-            'total_mv': round(total_mv, 1),
-            'turnover_rate': round(turnover, 2),
-            'avg_amplitude': round(avg_amplitude, 1),
-            'industry': industry,
-            'close': close,
-            'pct_chg': round(today_pct, 2),
-            'entry_zone': [entry_low, entry_high],
-            'stop_loss': stop_loss,
-            'target': target,
-            'reason': f"{industry}行业热门，今日{'龙头' if is_leader else '补涨'}{today_pct:+.1f}%，"
-                      f"市值{total_mv:.0f}亿，振幅{avg_amplitude:.1f}%",
-        })
-
-        time.sleep(0.2)
-
-        # 最多检查60只（控制API调用量）
-        if checked >= 60:
-            break
-
-    # 按板块涨幅排序
-    candidates.sort(key=lambda x: x.get('sector_chg', 0), reverse=True)
-
-    # 最多保留15只
-    candidates = candidates[:15]
-
-    print(f"\n✅ [S7] 筛选完成: 检查{checked}只，通过{len(candidates)}只")
-    for c in candidates:
-        print(f"  🎯 {c['name']}({c['ts_code']}) | {c['sector']}:{c['sector_chg']:+.1f}% | "
-              f"市值{c['total_mv']}亿 | 振幅{c['avg_amplitude']}% | 换手{c['turnover_rate']}%")
-
-    return candidates
+        paths.append(path)
+    if not paths:
+        raise FileNotFoundError(f"No factor CSV found for prefix={prefix}")
+    return sorted(paths)[-1]
 
 
-def run_s7():
-    """S7 完整运行"""
-    today = datetime.now().strftime('%Y%m%d')
-    candidates = scan_catalyst_candidates()
+def _load_local_truth(target_date: str) -> Tuple[pd.DataFrame, pd.DataFrame, Dict[str, pd.DataFrame], str, Dict[str, str]]:
+    daily_path = _latest_csv_file("daily_", "daily_basic_")
+    daily_basic_path = _latest_csv_file("daily_basic_", "")
 
-    result = {
-        'date': today,
-        'scanner': 'S7_CatalystHunter',
-        'version': 'V12.4',
-        'candidates': candidates,
-        'count': len(candidates),
-        'generated_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+    daily = pd.read_csv(daily_path, dtype={"ts_code": str, "trade_date": str})
+    daily_basic = pd.read_csv(daily_basic_path, dtype={"ts_code": str, "trade_date": str})
+    if daily.empty or daily_basic.empty:
+        raise RuntimeError("Local T-1 truth CSV is empty")
+
+    required_daily = {"ts_code", "trade_date", "open", "high", "low", "close", "pre_close", "pct_chg", "amount"}
+    required_basic = {"ts_code", "trade_date", "total_mv", "circ_mv", "turnover_rate", "volume_ratio"}
+    missing_daily = required_daily - set(daily.columns)
+    missing_basic = required_basic - set(daily_basic.columns)
+    if missing_daily or missing_basic:
+        raise RuntimeError(f"Local truth columns missing: daily={sorted(missing_daily)} basic={sorted(missing_basic)}")
+
+    available_dates = sorted(str(item) for item in daily_basic["trade_date"].dropna().unique())
+    if not available_dates:
+        raise RuntimeError("No daily_basic trade dates available")
+    requested_date = str(target_date or "").strip()
+    if requested_date:
+        eligible_dates = [item for item in available_dates if item <= requested_date]
+        if not eligible_dates:
+            raise RuntimeError(f"No daily_basic rows on or before target date {requested_date}")
+        trade_date = eligible_dates[-1]
+    else:
+        trade_date = available_dates[-1]
+    latest_basic = daily_basic[daily_basic["trade_date"] == trade_date].copy()
+    if latest_basic.empty:
+        raise RuntimeError(f"No daily_basic rows for latest trade date {trade_date}")
+
+    daily = daily[daily["trade_date"] <= trade_date].copy()
+    daily_groups = {
+        str(code): group.sort_values("trade_date").reset_index(drop=True)
+        for code, group in daily.groupby("ts_code")
     }
 
-    save_path = os.path.join(TRACK_PATH, f'catalyst_hunter_{today}.json')
-    with open(save_path, 'w', encoding='utf-8') as f:
-        json.dump(result, f, ensure_ascii=False, indent=2)
-    print(f"💾 [S7] 已保存: {save_path}")
+    industry_map: Dict[str, str] = {}
+    if os.path.exists(BASIC_CACHE_PATH):
+        basic_cache = pd.read_csv(BASIC_CACHE_PATH, dtype={"ts_code": str})
+        if {"ts_code", "industry"}.issubset(basic_cache.columns):
+            industry_map = {
+                str(row["ts_code"]): str(row.get("industry") or "")
+                for _, row in basic_cache.iterrows()
+            }
+
+    return daily, latest_basic.set_index("ts_code"), daily_groups, trade_date, industry_map
+
+
+def _load_avoid_terms() -> List[str]:
+    path = os.path.join(TRACK_PATH, "sector_filter.json")
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return []
+    terms = payload.get("avoid_sectors", [])
+    if not isinstance(terms, list):
+        return []
+    return [str(item).strip() for item in terms if str(item).strip()]
+
+
+def _is_blocked_sector(sector: str, industry: str, avoid_terms: List[str]) -> bool:
+    text = f"{sector} {industry}"
+    return any(term in text or text in term for term in avoid_terms)
+
+
+def _kpl_date(date_key: str) -> str:
+    text = str(date_key or "").strip()
+    if len(text) == 8 and text.isdigit():
+        return f"{text[:4]}-{text[4:6]}-{text[6:8]}"
+    return text
+
+
+def _parse_sector_row(row: Any, rank: int, source: str) -> Dict[str, Any]:
+    if not isinstance(row, list) or len(row) < 7:
+        return {}
+    name = str(row[1] or "").strip()
+    plate_id = str(row[0] or "").strip()
+    if not name or not plate_id:
+        return {}
+    return {
+        "plate_id": plate_id,
+        "name": name,
+        "chg_pct": _to_float(row[3], 0.0),
+        "net_flow": _to_float(row[6], 0.0),
+        "rank": rank,
+        "source": source,
+    }
+
+
+def _fetch_hot_sectors(kpl: Any, avoid_terms: List[str], target_date: str, backfill_mode: bool) -> List[Dict[str, Any]]:
+    skip_keywords = [
+        "融资融券",
+        "深股通",
+        "沪股通",
+        "同花顺",
+        "转债",
+        "ETF",
+        "指数",
+        "注册制次新",
+        "近端次新",
+        "次新股",
+        "ST板块",
+    ]
+
+    if backfill_mode:
+        date_text = _kpl_date(target_date)
+        payload = kpl.get_all_sector_interval(date_text, date_text)
+        source = "get_all_sector_interval"
+        rows = payload.get("list", payload.get("List", [])) if isinstance(payload, dict) else []
+    else:
+        payload = kpl.get_sector_anomaly()
+        source = "get_sector_anomaly"
+        rows = payload.get("list", []) if isinstance(payload, dict) else []
+        if not rows:
+            payload = kpl.get_sector_list()
+            source = "get_sector_list"
+            rows = payload.get("list", payload.get("List", [])) if isinstance(payload, dict) else []
+
+    sectors: List[Dict[str, Any]] = []
+    for index, row in enumerate(rows[:30], start=1):
+        sector = _parse_sector_row(row, index, source)
+        if not sector:
+            continue
+        name = str(sector["name"])
+        if any(keyword in name for keyword in skip_keywords):
+            continue
+        if _is_blocked_sector(name, "", avoid_terms):
+            continue
+        if float(sector["chg_pct"]) < -1.0 and float(sector["net_flow"]) <= 0:
+            continue
+        sectors.append(sector)
+
+    sectors.sort(
+        key=lambda item: (
+            max(float(item["net_flow"]), 0.0) / 1e8,
+            float(item["chg_pct"]),
+            -int(item["rank"]),
+        ),
+        reverse=True,
+    )
+    return sectors[:MAX_SECTORS]
+
+
+def _fetch_sector_members(kpl: Any, sector: Dict[str, Any], target_date: str, backfill_mode: bool) -> List[Any]:
+    payload = kpl.get_sector_stock_list(
+        str(sector["plate_id"]),
+        SECTOR_STOCK_LIMIT,
+        0,
+        "0925",
+        "1500",
+        target_date if backfill_mode else "",
+    )
+    if not isinstance(payload, dict):
+        return []
+    rows = payload.get("list", payload.get("List", []))
+    return rows if isinstance(rows, list) else []
+
+
+def _basic_row(latest_basic: pd.DataFrame, ts_code: str) -> pd.Series | None:
+    if ts_code not in latest_basic.index:
+        return None
+    row = latest_basic.loc[ts_code]
+    if isinstance(row, pd.DataFrame):
+        if row.empty:
+            return None
+        return row.iloc[0]
+    return row
+
+
+def _avg_amplitude(recent: pd.DataFrame, fallback: float) -> float:
+    if recent.empty:
+        return fallback
+    pre_close = pd.to_numeric(recent["pre_close"], errors="coerce").replace(0, pd.NA)
+    high = pd.to_numeric(recent["high"], errors="coerce")
+    low = pd.to_numeric(recent["low"], errors="coerce")
+    value = ((high - low) / pre_close).mean() * 100
+    if pd.isna(value):
+        return fallback
+    return float(value)
+
+
+def _is_double_limit_up(daily: pd.DataFrame) -> bool:
+    if len(daily) < 2:
+        return False
+    last2 = pd.to_numeric(daily.tail(2)["pct_chg"], errors="coerce").fillna(0.0)
+    return bool((last2 >= 9.5).all())
+
+
+def _activity_score(candidate: Dict[str, Any]) -> float:
+    sector_net_yi = _to_float(candidate.get("sector_net_flow_yi"), 0.0)
+    sector_chg = _to_float(candidate.get("sector_chg"), 0.0)
+    turnover = _to_float(candidate.get("turnover_rate"), 0.0)
+    amplitude = _to_float(candidate.get("avg_amplitude"), 0.0)
+    volume_ratio = _to_float(candidate.get("volume_ratio"), 0.0)
+    pct_chg = _to_float(candidate.get("pct_chg"), 0.0)
+    return round(
+        min(max(sector_net_yi, -20.0), 80.0) * 0.7
+        + max(sector_chg, 0.0) * 3.0
+        + turnover * 0.5
+        + amplitude * 0.7
+        + volume_ratio * 2.0
+        - max(pct_chg, 0.0) * 2.5
+        - max(abs(pct_chg) - 2.0, 0.0),
+        4,
+    )
+
+
+def _candidate_from_row(
+    row: Any,
+    rank_in_sector: int,
+    sector: Dict[str, Any],
+    latest_basic: pd.DataFrame,
+    daily_groups: Dict[str, pd.DataFrame],
+    trade_date: str,
+    industry_map: Dict[str, str],
+    avoid_terms: List[str],
+) -> Dict[str, Any]:
+    if not isinstance(row, list) or len(row) < 9:
+        return {}
+
+    code = _normalize_code(row[0])
+    ts_code = _to_ts_code(code)
+    stock_name = str(row[1] or "").strip()
+    if not ts_code or not stock_name:
+        return {}
+    if "ST" in stock_name or stock_name.startswith(("退市", "DR")):
+        return {}
+
+    basic = _basic_row(latest_basic, ts_code)
+    daily = daily_groups.get(ts_code)
+    if basic is None or daily is None or len(daily) < 10:
+        return {}
+
+    daily = daily.sort_values("trade_date").tail(10).reset_index(drop=True)
+    if _is_double_limit_up(daily):
+        return {}
+
+    latest = daily.iloc[-1]
+    recent5 = daily.tail(5)
+    close = _to_float(latest.get("close"), 0.0)
+    low5 = _to_float(recent5["low"].min(), 0.0)
+    ma10 = _to_float(daily.tail(10)["close"].mean(), 0.0)
+    pct_chg = _to_float(latest.get("pct_chg"), 0.0)
+    kpl_amplitude = _to_float(row[20] if len(row) > 20 else None, 0.0)
+    avg_amplitude = _avg_amplitude(recent5, kpl_amplitude)
+
+    total_mv = _to_float(basic.get("total_mv"), 0.0) / 10000.0
+    circ_mv = _to_float(basic.get("circ_mv"), 0.0) / 10000.0
+    turnover = _to_float(basic.get("turnover_rate"), 0.0)
+    volume_ratio = _to_float(basic.get("volume_ratio"), 0.0)
+    amount_yi = _to_float(latest.get("amount"), 0.0) / 100000.0
+    sector_name = str(sector.get("name") or "")
+    industry = industry_map.get(ts_code, "")
+
+    if _is_blocked_sector(sector_name, industry, avoid_terms):
+        return {}
+    if total_mv < 30.0 or total_mv > 800.0:
+        return {}
+    if circ_mv < 30.0:
+        return {}
+    if turnover < 0.8:
+        return {}
+    if pct_chg > 9.5:
+        return {}
+    if avg_amplitude < 3.0:
+        return {}
+    if amount_yi < 0.8:
+        return {}
+    if close <= 0:
+        return {}
+
+    entry_low = round(max(low5, close * 0.97), 2)
+    entry_high = round(close * 1.01, 2)
+    stop_loss = round(min(low5, ma10) * 0.98, 2) if low5 > 0 and ma10 > 0 else round(close * 0.96, 2)
+    target = round(close * 1.04, 2)
+
+    candidate: Dict[str, Any] = {
+        "ts_code": ts_code,
+        "name": stock_name,
+        "source": "catalyst_hunter",
+        "trade_style": "short_term",
+        "sector": sector_name,
+        "sector_chg": _round_float(sector.get("chg_pct"), 3),
+        "sector_net_flow_yi": _round_float(float(sector.get("net_flow", 0.0)) / 1e8, 2),
+        "is_sector_leader": rank_in_sector <= 3,
+        "rank_in_sector": rank_in_sector,
+        "total_mv": _round_float(total_mv, 1),
+        "circ_mv": _round_float(circ_mv, 1),
+        "turnover_rate": _round_float(turnover, 2),
+        "volume_ratio": _round_float(volume_ratio, 2),
+        "amount_yi": _round_float(amount_yi, 2),
+        "avg_amplitude": _round_float(avg_amplitude, 1),
+        "industry": industry,
+        "close": _round_float(close, 2),
+        "pct_chg": _round_float(pct_chg, 2),
+        "entry_zone": [float(entry_low), float(entry_high)],
+        "stop_loss": float(stop_loss),
+        "target": float(target),
+        "feature_date": trade_date,
+        "data_source": "kpl_http_sector_stock_list+tushare_t1_truth_cache",
+        "reason": (
+            f"{sector_name}板块KPL热度命中，T-1涨幅{pct_chg:+.1f}%，"
+            f"市值{total_mv:.0f}亿，振幅{avg_amplitude:.1f}%，换手{turnover:.1f}%"
+        ),
+    }
+    candidate["catalyst_source_score"] = _activity_score(candidate)
+    return candidate
+
+
+def _passes_strict_rule(candidate: Dict[str, Any]) -> bool:
+    pct = _to_float(candidate.get("pct_chg"), 0.0)
+    turnover = _to_float(candidate.get("turnover_rate"), 0.0)
+    amplitude = _to_float(candidate.get("avg_amplitude"), 0.0)
+    total_mv = _to_float(candidate.get("total_mv"), 0.0)
+    return (
+        STRICT_RULE["pct_min"] <= pct <= STRICT_RULE["pct_max"]
+        and STRICT_RULE["turnover_min"] <= turnover <= STRICT_RULE["turnover_max"]
+        and STRICT_RULE["amplitude_min"] <= amplitude <= STRICT_RULE["amplitude_max"]
+        and STRICT_RULE["mv_min"] <= total_mv <= STRICT_RULE["mv_max"]
+    )
+
+
+def _passes_activity_pullback(candidate: Dict[str, Any]) -> bool:
+    return (
+        _to_float(candidate.get("pct_chg"), 0.0) <= 1.0
+        and _to_float(candidate.get("turnover_rate"), 0.0) >= 3.0
+        and _to_float(candidate.get("avg_amplitude"), 0.0) >= 4.0
+        and 100.0 <= _to_float(candidate.get("total_mv"), 0.0) <= 500.0
+        and _to_float(candidate.get("volume_ratio"), 0.0) >= 1.0
+    )
+
+
+def _cap_by_sector(candidates: List[Dict[str, Any]], limit: int, max_per_sector: int) -> List[Dict[str, Any]]:
+    selected: List[Dict[str, Any]] = []
+    sector_counts: Dict[str, int] = {}
+    for candidate in candidates:
+        sector = str(candidate.get("sector") or "")
+        if sector_counts.get(sector, 0) >= max_per_sector:
+            continue
+        selected.append(candidate)
+        sector_counts[sector] = sector_counts.get(sector, 0) + 1
+        if len(selected) >= limit:
+            return selected
+    if len(selected) >= limit:
+        return selected
+
+    selected_codes = {str(item.get("ts_code") or "") for item in selected}
+    for candidate in candidates:
+        code = str(candidate.get("ts_code") or "")
+        if code in selected_codes:
+            continue
+        selected.append(candidate)
+        selected_codes.add(code)
+        if len(selected) >= limit:
+            break
+    return selected
+
+
+def _select_candidates(candidates: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], str]:
+    strict = [item for item in candidates if _passes_strict_rule(item)]
+    activity = [item for item in candidates if _passes_activity_pullback(item)]
+    if strict:
+        pool = strict
+        profile = "strict_activity_pullback_without_sector_chg_gate"
+    elif activity:
+        pool = activity
+        profile = "relaxed_activity_pullback"
+    else:
+        pool = candidates
+        profile = "base_kpl_sector_candidate"
+
+    ranked = sorted(pool, key=lambda item: _to_float(item.get("catalyst_source_score"), 0.0), reverse=True)
+    selected = _cap_by_sector(ranked, OUTPUT_LIMIT, MAX_PER_SECTOR)
+    for item in selected:
+        item["source_profile"] = profile
+    return selected, profile
+
+
+def _candidate_push_line(rank: int, candidate: Dict[str, Any]) -> str:
+    name = str(candidate.get("name") or "")
+    ts_code = str(candidate.get("ts_code") or "")
+    sector = str(candidate.get("sector") or "")
+    pct = _round_float(candidate.get("pct_chg"), 2)
+    turnover = _round_float(candidate.get("turnover_rate"), 2)
+    amplitude = _round_float(candidate.get("avg_amplitude"), 1)
+    total_mv = _round_float(candidate.get("total_mv"), 1)
+    score = _round_float(candidate.get("catalyst_source_score"), 2)
+    return (
+        f"{rank}. {name} {ts_code} | {sector} | "
+        f"涨幅{pct:+.2f}% | 换手{turnover:.2f}% | 振幅{amplitude:.1f}% | "
+        f"市值{total_mv:.1f}亿 | 分{score:.2f}"
+    )
+
+
+def _format_push_payload(result: Dict[str, Any]) -> Tuple[str, str, str]:
+    date_key = str(result.get("date") or "")
+    candidates = result.get("candidates", [])
+    if not isinstance(candidates, list):
+        candidates = []
+    source_meta = result.get("source_meta", {})
+    if not isinstance(source_meta, dict):
+        source_meta = {}
+
+    count = len(candidates)
+    raw_count = source_meta.get("raw_candidate_count", "unknown")
+    feature_date = str(source_meta.get("feature_date") or "unknown")
+    profile = str(source_meta.get("selected_profile") or "unknown")
+    data_source = str(source_meta.get("data_source") or result.get("data_source") or "unknown")
+    sector_counts = source_meta.get("sector_member_counts", {})
+    if isinstance(sector_counts, dict):
+        sector_names = list(sector_counts.keys())[:8]
+    else:
+        sector_names = []
+
+    title = f"S7催化候选 | {date_key} | {count}只"
+    short = f"S7催化候选{count}只，原始池{raw_count}，特征日{feature_date}"
+    lines = [
+        f"## S7 catalyst_hunter {date_key}",
+        "",
+        f"- 状态: {source_meta.get('status', 'unknown')}",
+        f"- 特征日: {feature_date}",
+        f"- 数据源: {data_source}",
+        f"- 原始候选池: {raw_count}",
+        f"- 输出候选: {count}",
+        f"- 输出画像: {profile}",
+        "- 边界: 观察数据，不触发 BUY / AUTO_PASS / 交易动作",
+    ]
+    if sector_names:
+        lines.append(f"- KPL板块: {'、'.join(sector_names)}")
+    lines.extend(["", "### 候选明细"])
+    if candidates:
+        for rank, candidate in enumerate(candidates[:15], start=1):
+            if isinstance(candidate, dict):
+                lines.append(_candidate_push_line(rank, candidate))
+    else:
+        lines.append("本次未筛出候选，需要检查数据源或过滤条件。")
+    lines.extend(["", f"产物: track/catalyst_hunter_{date_key}.json"])
+    return title, "\n".join(lines), short
+
+
+def push_catalyst_result(result: Dict[str, Any]) -> bool:
+    source_meta = result.get("source_meta", {})
+    if not isinstance(source_meta, dict):
+        source_meta = {}
+    output_date = str(result.get("date") or "")
+    feature_date = str(source_meta.get("feature_date") or "")
+    if output_date and feature_date and output_date != feature_date:
+        print(f"[S7] 方糖推送跳过: output_date={output_date} feature_date={feature_date}")
+        return False
+
+    from jaeger_core import push_wechat
+
+    title, body, short = _format_push_payload(result)
+    ok = push_wechat(title, body, module="S7CatalystHunter", short=short)
+    print(f"[S7] 方糖推送: {'ok' if ok else 'failed'}")
+    return bool(ok)
+
+
+def push_catalyst_shadow_ready(result: Dict[str, Any]) -> bool:
+    source_meta = result.get("source_meta", {})
+    if not isinstance(source_meta, dict):
+        source_meta = {}
+    output_date = str(result.get("date") or "")
+    feature_date = str(source_meta.get("feature_date") or "")
+    if not output_date or output_date != feature_date:
+        print(f"[S7] shadow_ready 推送跳过: output_date={output_date} feature_date={feature_date}")
+        return False
+
+    from yoga_catalyst_hunter_shadow import push_shadow_ready, run_shadow
+
+    payload = run_shadow(output_date, True, 15)
+    ok = push_shadow_ready(payload)
+    print(f"[S7] shadow_ready 推送: {'ok' if ok else 'skipped_or_failed'}")
+    return bool(ok)
+
+
+def _read_regime() -> str:
+    path = os.path.join(BASE_PATH, "regime_today.json")
+    if not os.path.exists(path):
+        return "OSCILLATION"
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+        return str(payload.get("regime") or "OSCILLATION")
+    except (OSError, json.JSONDecodeError):
+        return "OSCILLATION"
+
+
+def scan_catalyst_candidates_for_date(target_date: str, backfill_mode: bool) -> List[Dict[str, Any]]:
+    """
+    Run the S7 scanner and return candidates in the historical schema.
+    """
+    global LAST_SCAN_META
+    print("[S7] catalyst_hunter 启动：KPL HTTP + T-1 真值缓存")
+
+    regime = _read_regime()
+    if regime in ("BEAR_STRONG", "PANIC"):
+        print(f"  [S7] Regime={regime}，策略暂停")
+        LAST_SCAN_META = {"regime": regime, "status": "paused_by_regime"}
+        return []
+
+    try:
+        from kaipanla_client import get_client
+    except ImportError as exc:
+        print(f"  [S7] KPL 客户端不可用: {exc}")
+        LAST_SCAN_META = {"status": "kpl_client_import_failed", "error": str(exc)}
+        return []
+
+    try:
+        _, latest_basic, daily_groups, trade_date, industry_map = _load_local_truth(target_date)
+    except (FileNotFoundError, RuntimeError, OSError, pd.errors.ParserError, ValueError) as exc:
+        print(f"  [S7] T-1 真值缓存不可用: {exc}")
+        LAST_SCAN_META = {"status": "local_truth_unavailable", "error": str(exc)}
+        return []
+
+    kpl = get_client()
+    avoid_terms = _load_avoid_terms()
+    sectors = _fetch_hot_sectors(kpl, avoid_terms, trade_date, backfill_mode)
+    if not sectors:
+        print("  [S7] KPL 板块接口未产出可用板块")
+        LAST_SCAN_META = {
+            "status": "no_sector_rows",
+            "feature_date": trade_date,
+            "historical_backfill": bool(backfill_mode),
+        }
+        return []
+
+    print(f"  [S7] T-1 真值日期: {trade_date}")
+    print(f"  [S7] KPL 热点板块: {len(sectors)} 个")
+    for sector in sectors[:5]:
+        print(
+            f"    {sector['name']}: {float(sector['chg_pct']):+.2f}% | "
+            f"净流入{float(sector['net_flow']) / 1e8:+.1f}亿"
+        )
+
+    raw_candidates: List[Dict[str, Any]] = []
+    seen_codes: set[str] = set()
+    sector_member_counts: Dict[str, int] = {}
+
+    for sector in sectors:
+        rows = _fetch_sector_members(kpl, sector, trade_date, backfill_mode)
+        sector_member_counts[str(sector["name"])] = len(rows)
+        for rank, row in enumerate(rows, start=1):
+            candidate = _candidate_from_row(
+                row,
+                rank,
+                sector,
+                latest_basic,
+                daily_groups,
+                trade_date,
+                industry_map,
+                avoid_terms,
+            )
+            if not candidate:
+                continue
+            code = str(candidate.get("ts_code") or "")
+            if code in seen_codes:
+                continue
+            raw_candidates.append(candidate)
+            seen_codes.add(code)
+
+    selected, profile = _select_candidates(raw_candidates)
+    LAST_SCAN_META = {
+        "status": "ok",
+        "feature_date": trade_date,
+        "data_source": "kpl_http_sector_stock_list+tushare_t1_truth_cache",
+        "historical_backfill": bool(backfill_mode),
+        "requested_date": str(target_date or ""),
+        "sector_count": len(sectors),
+        "sector_member_counts": sector_member_counts,
+        "raw_candidate_count": len(raw_candidates),
+        "selected_profile": profile,
+        "selected_count": len(selected),
+    }
+
+    print(f"  [S7] 原始候选: {len(raw_candidates)} 只")
+    print(f"  [S7] 输出画像: {profile}")
+    print(f"  [S7] 最终输出: {len(selected)} 只")
+    for candidate in selected:
+        print(
+            f"    {candidate['name']}({candidate['ts_code']}) | {candidate['sector']} "
+            f"| 涨幅{candidate['pct_chg']:+.2f}% | 市值{candidate['total_mv']}亿 "
+            f"| 振幅{candidate['avg_amplitude']}% | 换手{candidate['turnover_rate']}%"
+        )
+
+    return selected
+
+
+def scan_catalyst_candidates() -> List[Dict[str, Any]]:
+    return scan_catalyst_candidates_for_date("", False)
+
+
+def run_s7_for_date(target_date: str, backfill_mode: bool, push_enabled: bool) -> Dict[str, Any]:
+    """
+    Run S7 and persist the historical catalyst_hunter artifact.
+    """
+    today = datetime.now().strftime("%Y%m%d")
+    requested_date = str(target_date or "").strip()
+    effective_backfill = bool(backfill_mode or requested_date)
+    output_date = requested_date or today
+    candidates = scan_catalyst_candidates_for_date(output_date if effective_backfill else "", effective_backfill)
+
+    result: Dict[str, Any] = {
+        "date": output_date,
+        "scanner": "S7_CatalystHunter",
+        "version": "V12.8-kpl-http",
+        "data_source": "kpl_http_sector_stock_list+tushare_t1_truth_cache",
+        "source_meta": LAST_SCAN_META,
+        "candidates": candidates,
+        "count": len(candidates),
+        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+    save_path = os.path.join(TRACK_PATH, f"catalyst_hunter_{output_date}.json")
+    with open(save_path, "w", encoding="utf-8") as handle:
+        json.dump(result, handle, ensure_ascii=False, indent=2)
+    print(f"[S7] 已保存: {save_path}")
+
+    if push_enabled:
+        push_catalyst_result(result)
+        push_catalyst_shadow_ready(result)
 
     return result
 
 
-if __name__ == '__main__':
-    run_s7()
+def run_s7() -> Dict[str, Any]:
+    return run_s7_for_date("", False, False)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run S7 catalyst_hunter.")
+    parser.add_argument("--date", required=False, default="")
+    parser.add_argument("--backfill", action="store_true")
+    parser.add_argument("--push", action="store_true")
+    return parser.parse_args()
+
+
+if __name__ == "__main__":
+    args = parse_args()
+    run_s7_for_date(str(args.date or ""), bool(args.backfill), bool(args.push))

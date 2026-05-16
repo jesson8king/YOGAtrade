@@ -84,7 +84,7 @@ def scan_auction():
 
 def run_s7_catalyst():
     """V12.4: S7催化剂猎手 — 热门板块补涨扫描"""
-    ok = _run("strategy_s7_catalyst.py", timeout=180)
+    ok = _run("strategy_s7_catalyst.py", "--push", timeout=180)
     if ok:
         _log("✅ S7 催化剂猎手完成")
     return ok

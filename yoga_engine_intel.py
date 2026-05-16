@@ -1030,9 +1030,10 @@ def run_sbvb_replay():
 
 def run_catalyst_shadow():
     """Catalyst hunter selected-rule shadow observations."""
-    from yoga_catalyst_hunter_shadow import run_shadow
+    from yoga_catalyst_hunter_shadow import push_shadow_ready, run_shadow
 
     payload = run_shadow("", True, 15)
+    push_shadow_ready(payload)
     summary = payload.get("summary", {})
     print(
         "[catalyst-shadow] "

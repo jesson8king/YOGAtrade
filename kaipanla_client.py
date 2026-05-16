@@ -1397,6 +1397,56 @@ class KaipanlaClient:
             "PlateID": plate_id,
         }, cache_key=f"sector_top_{plate_id}", cache_ttl=120)
 
+    def get_sector_stock_list(
+        self,
+        plate_id: str,
+        limit: int,
+        index: int,
+        r_start: str,
+        r_end: str,
+        trade_date: str,
+    ) -> Optional[dict]:
+        """
+        [V29] Sector stock list.
+
+        Source: ZhiShuStockList_W8. This is the HTTP equivalent of the
+        reference block-stock scripts under temp_kpl and is suitable for
+        read-only candidate expansion.
+        """
+        params = {
+            "Order": "1",
+            "TSZB": "0",
+            "a": "ZhiShuStockList_W8",
+            "st": str(limit),
+            "c": "ZhiShuRanking",
+            "RStart": r_start,
+            "old": "1",
+            "IsZZ": "0",
+            "apiv": "w39",
+            "Type": "1",
+            "IsKZZType": "0",
+            "PlateID": plate_id,
+            "TSZB_Type": "0",
+            "filterType": "0",
+            "REnd": r_end,
+            "Index": str(index),
+        }
+        host = HOST_REALTIME
+        date_key = str(trade_date or "").strip()
+        if date_key:
+            date_text = date_key
+            if len(date_text) == 8 and date_text.isdigit():
+                date_text = f"{date_text[:4]}-{date_text[4:6]}-{date_text[6:8]}"
+            params["Date"] = date_text
+            params["apiv"] = "w41"
+            host = HOST_HISTORY
+        return self._request(
+            host,
+            params,
+            cache_key=f"sector_stock_list_{plate_id}_{limit}_{index}_{r_start}_{r_end}_{date_key or 'rt'}",
+            cache_ttl=300,
+        )
+
     def get_sector_pankou(self, plate_id: str) -> Optional[dict]:
         """
         [V25.1] 板块盘口详情（换手/PE/主买卖/涨跌家数/总市值）

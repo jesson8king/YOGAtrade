@@ -12,4 +12,4 @@ export PYTHONUNBUFFERED=1
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
 cd "$BASE"
-exec "$PYTHON" "$BASE/yoga_s7_catalyst_guard.py" --backfill-missing
+exec "$PYTHON" "$BASE/yoga_s7_catalyst_guard.py" --backfill-missing --backfill-empty --push

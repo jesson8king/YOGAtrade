@@ -33,6 +33,7 @@ SCHEMA_VERSION = "catalyst_hunter_shadow_v1"
 SHADOW_MODE = "shadow_only"
 AI_CONFIRM_ROUTING = "disabled"
 RULE_SEARCH_PATH = os.path.join(TRACK_PATH, "catalyst_rule_search_latest.json")
+PUSH_STATE_PATH = os.path.join(TRACK_PATH, "catalyst_hunter_shadow_push_state.json")
 
 
 def default_shadow_rule() -> Dict[str, float]:
@@ -82,6 +83,16 @@ def write_json_atomic(path: str, payload: Dict[str, Any]) -> None:
     with open(tmp_path, "w", encoding="utf-8") as file_obj:
         json.dump(payload, file_obj, ensure_ascii=False, indent=2)
     os.replace(tmp_path, path)
+
+
+def read_push_state() -> Dict[str, Any]:
+    if not os.path.exists(PUSH_STATE_PATH):
+        return {"pushed_keys": []}
+    return load_json(PUSH_STATE_PATH)
+
+
+def write_push_state(payload: Dict[str, Any]) -> None:
+    write_json_atomic(PUSH_STATE_PATH, payload)
 
 
 def available_daily_dates() -> List[str]:
@@ -251,6 +262,103 @@ def market_proxy_candidates(features: pd.DataFrame, target_date: str, limit: int
     return output
 
 
+def ready_push_key(payload: Dict[str, Any]) -> str:
+    source_contract = payload.get("source_contract", {})
+    if not isinstance(source_contract, dict):
+        source_contract = {}
+    candidates = payload.get("candidates", [])
+    if not isinstance(candidates, list):
+        candidates = []
+    codes = sorted(str(row.get("ts_code") or "") for row in candidates if isinstance(row, dict))
+    source_name = os.path.basename(str(source_contract.get("source_file") or ""))
+    return "|".join([str(payload.get("date") or ""), source_name, ",".join(codes)])
+
+
+def ready_push_line(rank: int, row: Dict[str, Any]) -> str:
+    metrics = row.get("metrics", {})
+    if not isinstance(metrics, dict):
+        metrics = {}
+    source_payload = row.get("source_payload", {})
+    if not isinstance(source_payload, dict):
+        source_payload = {}
+    entry_zone = source_payload.get("entry_zone", [])
+    if isinstance(entry_zone, list) and len(entry_zone) >= 2:
+        entry_text = f"{entry_zone[0]}-{entry_zone[1]}"
+    else:
+        entry_text = "unknown"
+    return (
+        f"{rank}. {row.get('name')} {row.get('ts_code')} | {row.get('sector')} | "
+        f"涨幅{finite_float(metrics.get('pct_chg'), 0.0):+.2f}% | "
+        f"换手{finite_float(metrics.get('turnover_rate'), 0.0):.2f}% | "
+        f"振幅{finite_float(metrics.get('avg_amplitude'), 0.0):.1f}% | "
+        f"市值{finite_float(metrics.get('total_mv_yi'), 0.0):.1f}亿 | "
+        f"入场{entry_text} | 止损{source_payload.get('stop_loss')} | 目标{source_payload.get('target')}"
+    )
+
+
+def format_ready_push_payload(payload: Dict[str, Any]) -> tuple[str, str, str]:
+    summary = payload.get("summary", {})
+    if not isinstance(summary, dict):
+        summary = {}
+    source_contract = payload.get("source_contract", {})
+    if not isinstance(source_contract, dict):
+        source_contract = {}
+    candidates = payload.get("candidates", [])
+    if not isinstance(candidates, list):
+        candidates = []
+    date_key = str(payload.get("date") or "")
+    ready_count = len(candidates)
+    filtered_count = int(summary.get("filtered_count", 0) or 0)
+    title = f"S7 shadow_ready | {date_key} | {ready_count}只"
+    short = f"S7 shadow_ready {ready_count}只，filtered {filtered_count}，观察不交易"
+    lines = [
+        f"## S7 catalyst_hunter shadow_ready {date_key}",
+        "",
+        f"- shadow_ready: {ready_count}",
+        f"- filtered: {filtered_count}",
+        f"- 来源: {source_contract.get('source_file', '')}",
+        "- 边界: 观察数据，不触发 BUY / AUTO_PASS / 告警 / 交易动作",
+        "",
+        "### Ready 明细",
+    ]
+    for rank, row in enumerate(candidates, start=1):
+        if isinstance(row, dict):
+            lines.append(ready_push_line(rank, row))
+            reasons = row.get("reasons", [])
+            if isinstance(reasons, list) and reasons:
+                lines.append(f"   reason: {', '.join(str(item) for item in reasons)}")
+    return title, "\n".join(lines), short
+
+
+def push_shadow_ready(payload: Dict[str, Any]) -> bool:
+    candidates = payload.get("candidates", [])
+    if not isinstance(candidates, list) or not candidates:
+        print("[catalyst-shadow] 方糖推送跳过: no shadow_ready")
+        return False
+
+    key = ready_push_key(payload)
+    state = read_push_state()
+    pushed_keys = state.get("pushed_keys", [])
+    if not isinstance(pushed_keys, list):
+        raise TypeError(f"pushed_keys must be list: {PUSH_STATE_PATH}")
+    if key in pushed_keys:
+        print("[catalyst-shadow] 方糖推送跳过: duplicate shadow_ready")
+        return False
+
+    from jaeger_core import push_wechat
+
+    title, body, short = format_ready_push_payload(payload)
+    ok = push_wechat(title, body, module="S7CatalystShadow", short=short)
+    if ok:
+        pushed_keys.append(key)
+        state["pushed_keys"] = pushed_keys[-200:]
+        state["last_pushed_at"] = datetime.now().isoformat(timespec="seconds")
+        state["last_key"] = key
+        write_push_state(state)
+    print(f"[catalyst-shadow] 方糖推送: {'ok' if ok else 'failed'}")
+    return bool(ok)
+
+
 def run_shadow(target_date: str, write_output: bool, proxy_limit: int) -> Dict[str, Any]:
     resolved_date = resolve_target_date(target_date)
     daily = load_daily_history()
@@ -325,10 +433,13 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("--date", type=str, required=False)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--proxy-limit", type=int, required=False)
+    parser.add_argument("--push", action="store_true")
     args = parser.parse_args(list(argv))
     target_date = str(args.date or "")
     proxy_limit = int(args.proxy_limit or 15)
     payload = run_shadow(target_date, not bool(args.dry_run), proxy_limit)
+    if bool(args.push) and not bool(args.dry_run):
+        push_shadow_ready(payload)
     print(
         json.dumps(
             {

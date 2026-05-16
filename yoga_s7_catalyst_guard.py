@@ -37,6 +37,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Verify and optionally backfill S7 catalyst_hunter output.")
     parser.add_argument("--date", required=False, default="")
     parser.add_argument("--backfill-missing", action="store_true")
+    parser.add_argument("--backfill-empty", action="store_true")
+    parser.add_argument("--push", action="store_true")
     return parser.parse_args(argv)
 
 
@@ -57,12 +59,15 @@ def read_candidate_count(path: Path) -> int | None:
     return len(candidates)
 
 
-def run_s7_catalyst() -> subprocess.CompletedProcess[str]:
+def run_s7_catalyst(date_key: str, push_enabled: bool) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["YOGA_BASE_PATH"] = str(BASE_PATH)
     env["PYTHONUNBUFFERED"] = "1"
+    command = [PYTHON, "strategy_s7_catalyst.py", "--date", date_key, "--backfill"]
+    if push_enabled:
+        command.append("--push")
     return subprocess.run(
-        [PYTHON, "yoga_engine_select.py", "s7-catalyst"],
+        command,
         cwd=str(BASE_PATH),
         env=env,
         text=True,
@@ -91,18 +96,22 @@ def write_guard_event(decision: GuardDecision, stdout_tail: str, stderr_tail: st
         file_obj.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
 
 
-def build_decision(date_key: str, backfill_missing: bool) -> GuardDecision:
+def build_decision(date_key: str, backfill_missing: bool, backfill_empty: bool, push_enabled: bool) -> GuardDecision:
     output_path = TRACK_PATH / f"catalyst_hunter_{date_key}.json"
     existed_before = output_path.exists()
     if existed_before:
         count = read_candidate_count(output_path)
-        status = "ok_with_candidates" if count and count > 0 else "empty_candidates"
-        return GuardDecision(date_key, output_path, True, False, None, status, count, "artifact_exists")
+        if count and count > 0:
+            return GuardDecision(date_key, output_path, True, False, None, "ok_with_candidates", count, "artifact_exists")
+        if not backfill_empty:
+            return GuardDecision(date_key, output_path, True, False, None, "empty_candidates", count, "artifact_exists_empty")
 
-    if not backfill_missing:
+    if not backfill_missing and not (existed_before and backfill_empty):
+        if existed_before:
+            return GuardDecision(date_key, output_path, True, False, None, "empty_candidates", 0, "artifact_exists_empty")
         return GuardDecision(date_key, output_path, False, False, None, "missing", None, "artifact_missing")
 
-    result = run_s7_catalyst()
+    result = run_s7_catalyst(date_key, push_enabled)
     count = read_candidate_count(output_path) if output_path.exists() else None
     if result.returncode != 0:
         write_guard_event(
@@ -123,13 +132,14 @@ def build_decision(date_key: str, backfill_missing: bool) -> GuardDecision:
     if count is None:
         return GuardDecision(date_key, output_path, False, True, result.returncode, "rerun_no_artifact", None, "rerun_finished_without_artifact")
     status = "rerun_ok_with_candidates" if count > 0 else "rerun_empty_candidates"
-    return GuardDecision(date_key, output_path, False, True, result.returncode, status, count, "missing_artifact_backfilled")
+    reason = "empty_artifact_backfilled" if existed_before else "missing_artifact_backfilled"
+    return GuardDecision(date_key, output_path, existed_before, True, result.returncode, status, count, reason)
 
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     date_key = str(args.date or today_key())
-    decision = build_decision(date_key, bool(args.backfill_missing))
+    decision = build_decision(date_key, bool(args.backfill_missing), bool(args.backfill_empty), bool(args.push))
     write_guard_event(decision, "", "")
     print(
         json.dumps(
