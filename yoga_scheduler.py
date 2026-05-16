@@ -208,6 +208,7 @@ SCHEDULE = [
     ("20:19", "数据契约校验(P0)",  "intel",  "schema-guard"),        # P0: track schema contract guard
     # ("20:20", "晚间战报(V17.2)",  "intel",  "evening-report"),  # 停用：数据港复盘接管晚间审计视图
     ("20:30", "数据港每日复盘(刷新)", "direct", "yoga_data_harbor_daily_review.py build --stage refresh --write"),  # 刷新版：允许盘后补强证据
+    ("20:35", "数据港5.5分析",      "direct", "yoga_data_harbor_55_analysis.py build --write"),  # 读取20:30刷新版，产出观察用分析
     ("16:35", "概念板块缓存(V14.1)", "intel",  "concept-cache"),
     ("16:30", "增减持监测(V14.1)", "intel",  "holder-monitor"),  # V14.1: 879板块成分股更新
     ("23:35", "隔夜新闻采集(晚)", "intel",  "overnight-news"),   # V13.1 隔夜新闻
@@ -405,6 +406,7 @@ TASK_TIMEOUT = {
     "kpl_intraday_tracker.py verify": 120,  # V26 共振雷达验证 2min
     "yoga_data_harbor_daily_review.py build --stage first --write": 120,
     "yoga_data_harbor_daily_review.py build --stage refresh --write": 120,
+    "yoga_data_harbor_55_analysis.py build --write": 120,
 
       # 隔夜新闻采集 2min  # P12 资金合力 3min     # P9 逻辑线选股 2min # 研报生成 3min
 }
@@ -418,12 +420,14 @@ TASK_DEPS = {
     "opus-brain": "pipeline",      # V22.1: 晚场终审 依赖 管线
     "confluence": "pipeline",      # V22: 汇合引擎 依赖 管线(河流3)
     "distill-correct": "brain-eve",  # V23: 纠偏依赖晚场决策完成
+    "yoga_data_harbor_55_analysis.py build --write": "yoga_data_harbor_daily_review.py build --stage refresh --write",
 }
 
 TASK_DEP_ARTIFACTS = {
     "pipeline": ["track/pipeline_report_{date}.json", "track/ai_focus.json"],
     "brain-eve": ["track/brain_evening_{date}.json"],
     "evening": ["regime_today.json", "track/sector_filter.json"],
+    "yoga_data_harbor_daily_review.py build --stage refresh --write": ["track/data_harbor_daily_review_{date}.json"],
 }
 
 NEEDS_MARKET_DATA = {
