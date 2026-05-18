@@ -182,6 +182,14 @@ class SectorConceptGroup(TypedDict):
     concepts: list[SectorConceptStrength]
 
 
+class RankedSectorRow(TypedDict):
+    name: str
+    count: int
+    stocks: list[str]
+    joint_score: float
+    reasons: list[str]
+
+
 class SourceReliabilityRow(TypedDict):
     label: str
     tier: str
@@ -210,6 +218,21 @@ class ContinuationCandidate(TypedDict):
     anchor: str
     confirm_condition: dict[str, str]
     invalidate_condition: dict[str, str]
+
+
+class AnchorCandidate(TypedDict):
+    name: str
+    score: float
+    sector_name: str
+    reasons: list[str]
+    board_text: str
+
+
+class DiffusionDirection(TypedDict):
+    sector_name: str
+    score: float
+    direction_type: str
+    reasons: list[str]
 
 
 class KPLSupplement(TypedDict):
@@ -275,8 +298,6 @@ class ReportContext:
     kpl_catalog: LoadedArtifact
     emotion_phase: LoadedArtifact
     signal_tracking: LoadedArtifact
-    yoga_state: LoadedArtifact
-    market_regime: LoadedArtifact
     post_market_news: LoadedArtifact
 
 
@@ -345,8 +366,6 @@ def build_context(date_key: str, stage: str) -> ReportContext:
         kpl_catalog=load_json_artifact("kpl_data_port_catalog", TRACK_PATH / f"kpl_data_port_catalog_{date_key}.json"),
         emotion_phase=load_json_artifact("emotion_phase", TRACK_PATH / f"emotion_phase_{date_key}.json"),
         signal_tracking=load_json_artifact("signal_tracking", TRACK_PATH / f"signal_tracking_{date_key}.json"),
-        yoga_state=load_json_artifact("yoga_state", TRACK_PATH / "yoga_state.json"),
-        market_regime=load_json_artifact("market_regime", TRACK_PATH / "market_regime.json"),
         post_market_news=load_json_artifact("post_market_news", TRACK_PATH / f"post_market_news_{date_key}.json"),
     )
 
@@ -537,11 +556,54 @@ def parse_lianban_summary(post_market_news: LoadedArtifact) -> dict[str, str]:
     }
 
 
-def top_sectors(post_review: LoadedArtifact) -> list[dict[str, Any]]:
+def fallback_top_sectors_from_limitup_perf(date_key: str) -> list[dict[str, Any]]:
+    counts: dict[str, dict[str, Any]] = {}
+    for row in limitup_perf_rows(date_key):
+        sector_name = str(row["primary_sector"]).strip()
+        stock_name = str(row["name"]).strip()
+        if not sector_name or not stock_name:
+            continue
+        bucket = counts.setdefault(
+            sector_name,
+            {
+                "name": sector_name,
+                "count": 0,
+                "stocks": [],
+                "turnover_sum": 0.0,
+                "pct_sum": 0.0,
+            },
+        )
+        bucket["count"] += 1
+        bucket["stocks"].append(stock_name)
+        bucket["turnover_sum"] += float(row["turnover_rate"])
+        bucket["pct_sum"] += float(row["pct_chg"])
+    ordered = sorted(
+        counts.values(),
+        key=lambda item: (
+            int(item["count"]),
+            float(item["turnover_sum"]),
+            float(item["pct_sum"]),
+        ),
+        reverse=True,
+    )
+    return [
+        {
+            "name": str(item["name"]),
+            "count": int(item["count"]),
+            "stocks": list(item["stocks"]),
+        }
+        for item in ordered
+    ]
+
+
+def top_sectors(post_review: LoadedArtifact, date_key: str) -> list[dict[str, Any]]:
     data = read_dict(post_review)
     limitup = data.get("limitup", {})
     rows = limitup.get("top_sectors", []) if isinstance(limitup, dict) else []
-    return [row for row in rows if isinstance(row, dict)]
+    normalized = [row for row in rows if isinstance(row, dict)]
+    if normalized:
+        return normalized
+    return fallback_top_sectors_from_limitup_perf(date_key)
 
 
 def representative_stock_name(sector_row: dict[str, Any]) -> str:
@@ -558,6 +620,156 @@ def representative_stock_name(sector_row: dict[str, Any]) -> str:
 
     best_name = max(stocks, key=board_score)
     return str(best_name)
+
+
+def limitup_perf_row_by_name(date_key: str) -> dict[str, LimitupPerfRow]:
+    return {row["name"]: row for row in limitup_perf_rows(date_key)}
+
+
+def anchor_score_components(
+    stock_name: str,
+    perf_row: LimitupPerfRow | None,
+    auction_row: MorningBiddingRow | None,
+    sector_pankou: SectorPankouSnapshot | None,
+) -> tuple[float, list[str]]:
+    score = 0.0
+    reasons: list[str] = []
+
+    board_text = ""
+    if perf_row is not None:
+        board_text = perf_row["board_text"]
+    if not board_text and auction_row is not None:
+        board_text = auction_row["board_text"]
+    board_level = board_text_score(board_text)
+    if board_level > 0:
+        score += float(board_level * 10)
+        reasons.append(f"连板/板型强度 {board_level}")
+
+    if perf_row is not None:
+        score += min(perf_row["turnover_rate"], 40.0) * 0.35
+        reasons.append(f"收盘换手 {perf_row['turnover_rate']:.2f}%")
+        score += max(perf_row["pct_chg"], 0.0) * 1.5
+        reasons.append(f"收盘涨幅 {perf_row['pct_chg']:+.2f}%")
+
+    if auction_row is not None:
+        score += max(auction_row["auction_pct"], 0.0) * 2.0
+        score += min(max(auction_row["auction_turnover_pct"], 0.0), 5.0) * 3.0
+        if auction_row["auction_net"] > 0:
+            score += min(auction_row["auction_net"] / 1_000_000.0, 20.0)
+        reasons.append(f"竞价涨幅 {auction_row['auction_pct']:+.2f}%")
+        reasons.append(f"竞价净额 {format_amount(auction_row['auction_net'])}")
+    else:
+        reasons.append("缺竞价逐股样本")
+
+    if sector_pankou is not None:
+        if sector_pankou["main_net"] > 0:
+            score += min(sector_pankou["main_net"] / 100_000_000.0, 25.0)
+        breadth = sector_pankou["up_count"] - sector_pankou["down_count"]
+        if breadth > 0:
+            score += min(float(breadth) * 0.03, 15.0)
+        score += min(sector_pankou["turnover_pct"], 10.0) * 1.2
+        reasons.append(f"板块主买净额 {format_amount(sector_pankou['main_net'])}")
+        reasons.append(
+            f"板块上涨/下跌 {sector_pankou['up_count']}/{sector_pankou['down_count']}"
+        )
+    else:
+        reasons.append("缺板块盘口样本")
+
+    if score <= 0:
+        reasons.append(f"使用保底样本 {stock_name}")
+    return score, reasons
+
+
+def best_anchor_sample(
+    context: ReportContext,
+    supplement: KPLSupplement,
+    sector_row: RankedSectorRow,
+) -> dict[str, str] | None:
+    stocks = [str(item) for item in sector_row.get("stocks", []) if str(item)]
+    if not stocks:
+        return None
+
+    perf_by_name = limitup_perf_row_by_name(context.date_key)
+    sector_pankou_by_name = {row["name"]: row for row in supplement.get("sector_pankou", [])}
+    sector_pankou = sector_pankou_by_name.get(str(sector_row.get("name", "")))
+    scored: list[tuple[float, str, list[str], LimitupPerfRow | None, MorningBiddingRow | None]] = []
+    for stock_name in stocks:
+        perf_row = perf_by_name.get(stock_name)
+        auction_row = find_auction_row_by_name(supplement, stock_name)
+        score, reasons = anchor_score_components(stock_name, perf_row, auction_row, sector_pankou)
+        scored.append((score, stock_name, reasons, perf_row, auction_row))
+
+    if not scored:
+        return None
+
+    best_score, best_name, reasons, perf_row, auction_row = max(
+        scored,
+        key=lambda item: (
+            item[0],
+            board_text_score(item[4]["board_text"]) if item[4] is not None else 0,
+            board_text_score(item[3]["board_text"]) if item[3] is not None else 0,
+            item[3]["turnover_rate"] if item[3] is not None else 0.0,
+        ),
+    )
+    trigger_reasons = "，".join(reasons[:4])
+    close_reason = (
+        f"锚评分 {best_score:.1f}，主线 `{sector_row['name']}` 联合强度 `{sector_row['joint_score']:.1f}`；"
+        f"优先依据：{trigger_reasons}。"
+    )
+    return {
+        "name": best_name,
+        "role": "市场最强锚样本",
+        "trigger": (
+            f"所在主线 `{sector_row['name']}` 当日联合评分最高，板块内优先选择"
+            f"`连板/竞价/盘口` 证据最完整的样本。"
+        ),
+        "intraday": auction_evidence_text(auction_row),
+        "close": close_reason,
+    }
+
+
+def anchor_candidates(
+    context: ReportContext,
+    supplement: KPLSupplement,
+    sector_row: RankedSectorRow,
+    limit: int,
+) -> list[AnchorCandidate]:
+    stocks = [str(item) for item in sector_row.get("stocks", []) if str(item)]
+    if not stocks:
+        return []
+
+    perf_by_name = limitup_perf_row_by_name(context.date_key)
+    sector_pankou_by_name = {row["name"]: row for row in supplement.get("sector_pankou", [])}
+    sector_pankou = sector_pankou_by_name.get(str(sector_row.get("name", "")))
+    candidates: list[AnchorCandidate] = []
+    for stock_name in stocks:
+        perf_row = perf_by_name.get(stock_name)
+        auction_row = find_auction_row_by_name(supplement, stock_name)
+        score, reasons = anchor_score_components(stock_name, perf_row, auction_row, sector_pankou)
+        board_text = ""
+        if perf_row is not None:
+            board_text = perf_row["board_text"]
+        if not board_text and auction_row is not None:
+            board_text = auction_row["board_text"]
+        candidates.append(
+            {
+                "name": stock_name,
+                "score": score,
+                "sector_name": str(sector_row["name"]),
+                "reasons": reasons[:4],
+                "board_text": board_text or "无显式板型",
+            }
+        )
+    ordered = sorted(
+        candidates,
+        key=lambda row: (
+            row["score"],
+            board_text_score(row["board_text"]),
+            row["name"],
+        ),
+        reverse=True,
+    )
+    return ordered[:limit]
 
 
 def limitup_perf_rows(date_key: str) -> list[LimitupPerfRow]:
@@ -910,7 +1122,19 @@ def fetch_all_sector_interval(date_key: str) -> tuple[dict[str, Any], Path]:
         if isinstance(payload.get("list"), list) and payload.get("list"):
             save_json_path(path, payload)
             return (payload, path)
-    return ({}, path)
+    failure_payload = {
+        "status": "no_data",
+        "date": iso_date(date_key),
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "attempts": list(attempts),
+    }
+    save_json_path(path, failure_payload)
+    return (failure_payload, path)
+
+
+def all_sector_interval_ready(payload: dict[str, Any]) -> bool:
+    rows = payload.get("list")
+    return isinstance(rows, list) and len(rows) > 0
 
 
 def summarize_money_effect_history(data: dict[str, Any]) -> dict[str, Any]:
@@ -1325,7 +1549,7 @@ def build_sector_concept_groups(context: ReportContext) -> list[SectorConceptGro
 
     groups: list[SectorConceptGroup] = []
     used_names: set[str] = set()
-    for sector in top_sectors(context.post_review)[:5]:
+    for sector in top_sectors(context.post_review, context.date_key)[:5]:
         sector_name = str(sector.get("name", "")).strip()
         if not sector_name:
             continue
@@ -1394,6 +1618,77 @@ def source_tier_counts(rows: list[SourceReliabilityRow]) -> dict[str, str]:
 def deterministic_baseline_ready(rows: list[SourceReliabilityRow]) -> bool:
     core_rows = [row for row in rows if row["tier"] == "core_stable"]
     return bool(core_rows) and all(row["ready"] for row in core_rows)
+
+
+def concept_strength_map(supplement: KPLSupplement) -> dict[str, float]:
+    result: dict[str, float] = {}
+    for group in supplement.get("sector_concepts", []):
+        sector_name = str(group.get("sector_name", "")).strip()
+        concepts = group.get("concepts", [])
+        if not sector_name or not isinstance(concepts, list):
+            continue
+        result[sector_name] = round(sum(float(item.get("strength", 0.0)) for item in concepts[:4]), 2)
+    return result
+
+
+def sector_stock_auction_map(supplement: KPLSupplement) -> dict[str, SectorStockAuctionSnapshot]:
+    result: dict[str, SectorStockAuctionSnapshot] = {}
+    for snapshot in supplement.get("sector_stock_auction", []):
+        name = str(snapshot.get("name", "")).strip()
+        if name:
+            result[name] = snapshot
+    return result
+
+
+def ranked_sector_rows(context: ReportContext, supplement: KPLSupplement) -> list[RankedSectorRow]:
+    sector_rows = top_sectors(context.post_review, context.date_key)
+    if not sector_rows:
+        return []
+    pankou_by_name = {row["name"]: row for row in supplement.get("sector_pankou", [])}
+    concept_score_by_name = concept_strength_map(supplement)
+    auction_snapshot_by_name = sector_stock_auction_map(supplement)
+    ranked: list[RankedSectorRow] = []
+    for row in sector_rows[:8]:
+        name = str(row.get("name", "")).strip()
+        count = int(row.get("count", 0) or 0)
+        stocks = [str(item) for item in row.get("stocks", []) if str(item)]
+        if not name:
+            continue
+        reasons: list[str] = [f"涨停家数 {count}"]
+        score = float(count * 12)
+        pankou = pankou_by_name.get(name)
+        if pankou is not None:
+            if pankou["main_net"] > 0:
+                score += 22.0
+                reasons.append(f"主买净额 {format_amount(pankou['main_net'])}")
+            else:
+                reasons.append(f"主买净额 {format_amount(pankou['main_net'])}")
+            breadth_delta = pankou["up_count"] - pankou["down_count"]
+            if breadth_delta > 0:
+                score += 14.0
+                reasons.append(f"上涨家数优势 {breadth_delta}")
+            score += min(max(pankou["turnover_pct"], 0.0), 12.0)
+            reasons.append(f"换手 {pankou['turnover_pct']:.2f}%")
+        concept_score = concept_score_by_name.get(name, 0.0)
+        if concept_score > 0:
+            score += min(concept_score / 40.0, 18.0)
+            reasons.append(f"概念强度 {concept_score:.0f}")
+        auction_snapshot = auction_snapshot_by_name.get(name)
+        if auction_snapshot is not None:
+            rows = auction_snapshot.get("rows", [])
+            positive_count = sum(1 for item in rows if float(item.get("auction_pct", 0.0)) > 0)
+            score += float(len(rows) * 2 + positive_count * 3)
+            reasons.append(f"竞价承接样本 {positive_count}/{len(rows)}")
+        ranked.append(
+            {
+                "name": name,
+                "count": count,
+                "stocks": stocks,
+                "joint_score": round(score, 2),
+                "reasons": reasons,
+            }
+        )
+    return sorted(ranked, key=lambda item: (item["joint_score"], item["count"]), reverse=True)
 
 
 def catalog_summary(context: ReportContext) -> dict[str, Any]:
@@ -1542,7 +1837,7 @@ def build_source_reliability_rows(context: ReportContext, supplement: KPLSupplem
             "kpl_all_sector_interval",
             "experimental",
             "区间榜观察，不进入主结论",
-            bool(supplement["all_sector_interval"]),
+            all_sector_interval_ready(supplement["all_sector_interval"]),
             supplement["all_sector_interval_path"],
         ),
     ]
@@ -1580,7 +1875,7 @@ def build_kpl_supplement(context: ReportContext) -> KPLSupplement:
     sector_snapshots: list[SectorPankouSnapshot] = []
     sector_stock_auction: list[SectorStockAuctionSnapshot] = []
     plate_map = sector_plate_id_map(context.date_key)
-    for row in top_sectors(context.post_review)[:3] if context.stage == "refresh" else []:
+    for row in top_sectors(context.post_review, context.date_key)[:3] if context.stage == "refresh" else []:
         name = str(row.get("name", ""))
         plate_id = plate_map.get(name, "")
         if not name or not plate_id:
@@ -1606,7 +1901,7 @@ def build_kpl_supplement(context: ReportContext) -> KPLSupplement:
         warnings.append("KPL DiskReview 盘后总结接口未返回有效载荷，市场强弱只能回退到新闻收评与 post_review。")
     if context.stage == "first":
         warnings.append("当前为 19:30 首版，只使用首版允许证据；20:30 refresh-only 证据不进入本版主结论。")
-    if not all_sector_interval:
+    if not all_sector_interval_ready(all_sector_interval):
         warnings.append("KPL all_sector_interval 区间榜当前未稳定返回，因此主线强弱仍以收盘口径为主。")
     if not morning_bidding:
         warnings.append("KPL MorningBiddingList 历史竞价榜未返回有效载荷，关键样本缺少集合竞价层证据。")
@@ -1626,7 +1921,7 @@ def build_kpl_supplement(context: ReportContext) -> KPLSupplement:
         warnings.append("KPL Radar 盘中异动摘要缺失，分时结构无法补充事件侧证据。")
     elif not radar_has_full_day_coverage(radar):
         warnings.append(f"KPL Radar 覆盖到 {radar_coverage_end_time(radar) or '未知'}，不足以代表全天盘中事件，只能作为辅助证据。")
-    if top_sectors(context.post_review) and not sector_snapshots:
+    if top_sectors(context.post_review, context.date_key) and not sector_snapshots:
         warnings.append("KPL sector_pankou 未能补齐主线盘口详情，持续性判断缺少板块级换手与主买卖证据。")
 
     supplement: KPLSupplement = {
@@ -1710,7 +2005,7 @@ def bridge_keyword_hits(concepts: str, bridge_keywords: Sequence[str]) -> int:
 
 
 def continuation_sample_from_bridge(context: ReportContext, used_names: set[str]) -> dict[str, str] | None:
-    sector_rows = top_sectors(context.post_review)
+    sector_rows = top_sectors(context.post_review, context.date_key)
     if not sector_rows:
         return None
 
@@ -1774,6 +2069,75 @@ def continuation_sample_from_bridge(context: ReportContext, used_names: set[str]
             "若它先掉队，资金承接大概率只是日内补涨。"
         ),
     }
+
+
+def diffusion_directions(context: ReportContext, supplement: KPLSupplement, limit: int) -> list[DiffusionDirection]:
+    sector_rows = ranked_sector_rows(context, supplement)
+    if len(sector_rows) < 2:
+        return []
+
+    strongest_sector = str(sector_rows[0]["name"])
+    sector_count_map = {str(row["name"]): int(row["count"]) for row in sector_rows}
+    profile = theme_bridge_profile(strongest_sector)
+    preferred_sectors = tuple(str(item) for item in profile.get("preferred_sectors", ()))
+    bridge_keywords = tuple(str(item) for item in profile.get("bridge_keywords", ()))
+    sector_weights = {
+        str(key): int(value) for key, value in dict(profile.get("sector_weights", {})).items()
+    }
+    concept_map = concept_strength_map(supplement)
+    sector_pankou_by_name = {row["name"]: row for row in supplement.get("sector_pankou", [])}
+    sector_stock_auction_by_name = {row["name"]: row for row in supplement.get("sector_stock_auction", [])}
+
+    directions: list[DiffusionDirection] = []
+    for row in sector_rows[1:6]:
+        name = str(row["name"])
+        reasons: list[str] = [f"联合评分 {row['joint_score']:.1f}", f"涨停家数 {row['count']}"]
+        score = row["joint_score"] * 0.4 + float(row["count"]) * 2.0
+        if name in preferred_sectors:
+            score += float(sector_weights.get(name, 10))
+            reasons.append("位于主线预设承接方向")
+
+        keyword_hits = bridge_keyword_hits(name, bridge_keywords)
+        if keyword_hits > 0:
+            score += float(keyword_hits * 12)
+            reasons.append(f"命中主线桥接关键词 {keyword_hits} 个")
+
+        concept_strength = concept_map.get(name, 0.0)
+        if concept_strength > 0:
+            score += min(concept_strength / 10.0, 18.0)
+            reasons.append(f"细分概念强度 {concept_strength:.0f}")
+
+        sector_pankou = sector_pankou_by_name.get(name)
+        if sector_pankou is not None:
+            if sector_pankou["main_net"] > 0:
+                score += min(sector_pankou["main_net"] / 100_000_000.0, 20.0)
+                reasons.append(f"主买净额 {format_amount(sector_pankou['main_net'])}")
+            breadth = sector_pankou["up_count"] - sector_pankou["down_count"]
+            if breadth > 0:
+                score += min(float(breadth) * 0.04, 10.0)
+                reasons.append(
+                    f"上涨家数优势 {sector_pankou['up_count'] - sector_pankou['down_count']}"
+                )
+
+        sector_stock_auction = sector_stock_auction_by_name.get(name)
+        if sector_stock_auction is not None:
+            positive_rows = [item for item in sector_stock_auction["rows"] if item["auction_pct"] > 0]
+            if positive_rows:
+                score += min(float(len(positive_rows)) * 2.5, 10.0)
+                reasons.append(f"竞价承接样本 {len(positive_rows)}/{len(sector_stock_auction['rows'])}")
+
+        direction_type = "承接扩散方向" if score >= 60 else "次级观察方向"
+        directions.append(
+            {
+                "sector_name": name,
+                "score": score,
+                "direction_type": direction_type,
+                "reasons": reasons[:4],
+            }
+        )
+
+    ordered = sorted(directions, key=lambda row: (row["score"], sector_count_map.get(row["sector_name"], 0)), reverse=True)
+    return ordered[:limit]
 
 
 def money_effect(post_review: LoadedArtifact) -> dict[str, Any]:
@@ -1939,13 +2303,10 @@ def build_market_summary_lines(
     supplement: KPLSupplement,
     warning_messages: list[str],
 ) -> list[str]:
-    state = read_dict(context.yoga_state).get("regime", {})
-    state_type = str(state.get("type", "UNKNOWN"))
-    state_score = str(state.get("score", "未知"))
     emotion = read_dict(context.emotion_phase)
     emotion_phase = str(emotion.get("emotion_phase", "未知"))
     profit_pct = money_effect(context.post_review).get("profit_pct", "未知")
-    sector_rows = top_sectors(context.post_review)
+    sector_rows = top_sectors(context.post_review, context.date_key)
     top_names = [str(row.get("name", "")) for row in sector_rows[:3] if row.get("name")]
     market_strength = classify_market_strength(close_summary, supplement)
 
@@ -1956,7 +2317,7 @@ def build_market_summary_lines(
     )
     second_line = (
         f"热点集中在 {', '.join(top_names) if top_names else '主线未识别'}，情绪阶段为 {emotion_phase}，"
-        f"系统体制判定 {state_type}({state_score}分)，赚钱效应 {profit_pct}% 。"
+        f"赚钱效应 {profit_pct}% 。"
     )
     disk_review = supplement.get("disk_review", {}).get("info", {})
     if isinstance(disk_review, dict) and disk_review.get("strong"):
@@ -1985,6 +2346,7 @@ def build_data_health_lines(context: ReportContext, supplement: KPLSupplement) -
     summary_rows.append(
         f"Tushare minute：`{'ready' if tushare_ready else 'not_ready'}`，freshness=`{tushare_freshness}`，latest=`{latest_time or '未知'}`。"
     )
+    summary_rows.append("复盘可复现性：主结论只读取带日期的冻结产物，不混入当前态 `yoga_state` / `market_regime`。")
 
     kpl_live_ready = bool(kpl_summary.get("read_only_port_ready_live", False))
     kpl_closed_ready = bool(kpl_summary.get("read_only_port_ready_same_day_closed", False))
@@ -2016,7 +2378,7 @@ def build_data_health_lines(context: ReportContext, supplement: KPLSupplement) -
         f"rise_fall_ready=`{bool(supplement['rise_fall_analysis']['target_date_present'])}`；"
         f"sharp_withdrawal 样本数=`{len(supplement['sharp_withdrawal'])}`；"
         f"market_capacity_ready=`{bool(supplement['market_capacity']['yclnstr'])}`；"
-        f"all_sector_interval_ready=`{bool(supplement['all_sector_interval'])}`。"
+        f"all_sector_interval_ready=`{all_sector_interval_ready(supplement['all_sector_interval'])}`。"
     )
     if kpl_catalog_summary:
         summary_rows.append(
@@ -2058,11 +2420,11 @@ def build_data_health_lines(context: ReportContext, supplement: KPLSupplement) -
     return (summary_rows, warnings)
 
 
-def build_sector_groups(close_summary: CloseSummary, context: ReportContext) -> dict[str, list[str]]:
-    sector_rows = top_sectors(context.post_review)
-    strongest = [f"{row.get('name')}({row.get('count')}只)" for row in sector_rows[:1]]
-    secondary = [f"{row.get('name')}({row.get('count')}只)" for row in sector_rows[1:3]]
-    rotation = [f"{row.get('name')}({row.get('count')}只)" for row in sector_rows[3:6]]
+def build_sector_groups(close_summary: CloseSummary, context: ReportContext, supplement: KPLSupplement) -> dict[str, list[str]]:
+    sector_rows = ranked_sector_rows(context, supplement)
+    strongest = [f"{row['name']}({row['count']}只)" for row in sector_rows[:1]]
+    secondary = [f"{row['name']}({row['count']}只)" for row in sector_rows[1:3]]
+    rotation = [f"{row['name']}({row['count']}只)" for row in sector_rows[3:6]]
     fading = close_summary["lagging_sectors"][:4]
     return {
         "strongest": strongest,
@@ -2073,14 +2435,14 @@ def build_sector_groups(close_summary: CloseSummary, context: ReportContext) -> 
 
 
 def continuation_candidates(context: ReportContext, supplement: KPLSupplement) -> list[ContinuationCandidate]:
-    sector_rows = top_sectors(context.post_review)
+    sector_rows = ranked_sector_rows(context, supplement)
     emotion = read_dict(context.emotion_phase)
     money = money_effect(context.post_review)
     sector_pankou_by_name = {row["name"]: row for row in supplement.get("sector_pankou", [])}
     candidates: list[ContinuationCandidate] = []
     for row in sector_rows[:3]:
-        name = str(row.get("name", ""))
-        count = int(row.get("count", 0))
+        name = str(row["name"])
+        count = int(row["count"])
         reasons: list[str] = [f"当日涨停家数 {count} 只"]
         if "算力" in name or "芯片" in name or "通信" in name:
             reasons.append("与硬科技主线共振")
@@ -2269,23 +2631,43 @@ def auction_evidence_text(row: MorningBiddingRow | None) -> str:
 
 def build_key_samples(context: ReportContext, supplement: KPLSupplement) -> list[dict[str, str]]:
     samples: list[dict[str, str]] = []
-    sector_rows = top_sectors(context.post_review)
+    sector_rows = ranked_sector_rows(context, supplement)
     used_names: set[str] = set()
 
     if sector_rows:
         first = sector_rows[0]
-        strongest_name = pick_representative_stock_name(context, supplement, first)
-        auction_row = find_auction_row_by_name(supplement, strongest_name)
-        samples.append(
-            {
-                "name": strongest_name,
-                "role": "市场最强锚样本",
-                "trigger": f"所在主线 `{first.get('name')}` 当日聚集 {first.get('count')} 只涨停，是最强收盘生态。",
-                "intraday": auction_evidence_text(auction_row),
-                "close": "收盘仍属于最强主线，适合作为次日最先观察的反馈锚。",
-            }
-        )
-        used_names.add(strongest_name)
+        anchor_sample = best_anchor_sample(context, supplement, first)
+        top_anchor_candidates = anchor_candidates(context, supplement, first, 3)
+        if anchor_sample is not None:
+            samples.append(anchor_sample)
+            used_names.add(str(anchor_sample["name"]))
+            if len(top_anchor_candidates) > 1:
+                compare_text = "；".join(
+                    f"{row['name']} score={row['score']:.1f} 板型=`{row['board_text']}`"
+                    for row in top_anchor_candidates
+                )
+                samples.append(
+                    {
+                        "name": f"{first['name']} 锚候选梯队",
+                        "role": "锚候选对比",
+                        "trigger": f"最强主线 `{first['name']}` 内部按 `连板/竞价/盘口/换手` 做候选排序。",
+                        "intraday": compare_text,
+                        "close": "首位样本作为主锚，后两位作为次级备选；若主锚次日弱于预期，优先检查备选是否接力。",
+                    }
+                )
+        else:
+            strongest_name = pick_representative_stock_name(context, supplement, first)
+            auction_row = find_auction_row_by_name(supplement, strongest_name)
+            samples.append(
+                {
+                    "name": strongest_name,
+                    "role": "市场最强锚样本",
+                    "trigger": f"所在主线 `{first.get('name')}` 当日聚集 {first.get('count')} 只涨停，是最强收盘生态。",
+                    "intraday": auction_evidence_text(auction_row),
+                    "close": "收盘仍属于最强主线，适合作为次日最先观察的反馈锚。",
+                }
+            )
+            used_names.add(strongest_name)
 
     continuation_sample = continuation_sample_from_bridge(context, used_names)
     if continuation_sample is not None:
@@ -2384,8 +2766,8 @@ def build_key_samples(context: ReportContext, supplement: KPLSupplement) -> list
 def scenario_benefit_sectors(context: ReportContext, supplement: KPLSupplement) -> list[str]:
     sector_pankou_by_name = {row["name"]: row for row in supplement.get("sector_pankou", [])}
     benefits: list[str] = []
-    for row in top_sectors(context.post_review)[:5]:
-        name = str(row.get("name", ""))
+    for row in ranked_sector_rows(context, supplement)[:5]:
+        name = str(row["name"])
         sector_pankou = sector_pankou_by_name.get(name)
         if sector_pankou is None:
             continue
@@ -2436,14 +2818,14 @@ def build_scenarios(context: ReportContext, supplement: KPLSupplement) -> list[d
 
 
 def build_watchlist(context: ReportContext, close_summary: CloseSummary, supplement: KPLSupplement) -> list[str]:
-    sector_rows = top_sectors(context.post_review)
+    sector_rows = ranked_sector_rows(context, supplement)
     watch_items: list[str] = []
     if sector_rows:
         first = sector_rows[0]
-        watch_items.append(f"最强主线 `{first.get('name')}` 开盘 30 分钟是否还能继续扩板，至少关注是否保住前一日板块热度。")
+        watch_items.append(f"最强主线 `{first['name']}` 开盘 30 分钟是否还能继续扩板，至少关注是否保住前一日板块热度。")
     if len(sector_rows) > 1:
         second = sector_rows[1]
-        watch_items.append(f"次强主线 `{second.get('name')}` 能否在龙头分歧时承接住资金，决定持续性是轮动还是退潮。")
+        watch_items.append(f"次强主线 `{second['name']}` 能否在龙头分歧时承接住资金，决定持续性是轮动还是退潮。")
     if supplement.get("sector_auction"):
         auction_names = [row["name"] for row in supplement["sector_auction"][:3]]
         watch_items.append(f"KPL 板块竞价榜前排 `{', '.join(auction_names)}` 是否向收盘主线扩散，而不是形成竞价与收盘两张皮。")
@@ -2470,7 +2852,6 @@ def evidence_index(context: ReportContext, supplement: KPLSupplement) -> list[Ar
         context.emotion_phase,
         context.signal_tracking,
         context.post_market_news,
-        context.yoga_state,
     ]
     references: list[ArtifactReference] = []
     for artifact in artifacts:
@@ -2547,10 +2928,11 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
     close_summary = enrich_close_summary_from_kpl(find_close_summary(context.post_market_news), supplement)
     health_lines, warning_messages = build_data_health_lines(context, supplement)
     market_lines = build_market_summary_lines(close_summary, context, supplement, warning_messages)
-    sector_groups = build_sector_groups(close_summary, context)
+    sector_groups = build_sector_groups(close_summary, context, supplement)
     lianban = parse_lianban_summary(context.post_market_news)
     proxy_code, minute_segments = build_minute_segments(context.tushare_port, context.post_review)
     continuation = continuation_candidates(context, supplement)
+    diffusion = diffusion_directions(context, supplement, 3)
     samples = build_key_samples(context, supplement)
     scenarios = build_scenarios(context, supplement)
     watch_items = build_watchlist(context, close_summary, supplement)
@@ -2700,6 +3082,11 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
             f"evidence_tier=`{item['evidence_tier']}`；理由={item['reason']}；削弱风险={item['risk']}；观察锚点={item['anchor']}；"
             f"确认={item['confirm_condition']['10:30']}；失效={item['invalidate_condition']['10:30']}"
         )
+    for item in diffusion:
+        lines.append(
+            f"- 扩散方向 `{item['sector_name']}` / {item['direction_type']}："
+            f"score=`{item['score']:.1f}`；理由={'；'.join(item['reasons'])}"
+        )
     lines.append("")
     lines.append("## 5. 高标与核心股生态")
     lines.append(
@@ -2796,8 +3183,9 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
         "data_health_lines": health_lines,
         "warnings": warning_messages,
         "close_summary": close_summary,
-        "top_sectors": top_sectors(context.post_review)[:6],
+        "top_sectors": top_sectors(context.post_review, context.date_key)[:6],
         "continuation": continuation,
+        "diffusion": diffusion,
         "minute_proxy_code": proxy_code,
         "minute_segments": minute_segments,
         "samples": samples,
@@ -2807,6 +3195,10 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
         "kpl_supplement": supplement,
         "deterministic_baseline_ready": supplement["deterministic_baseline_ready"],
         "source_reliability": supplement["source_reliability"],
+        "reproducibility_contract": {
+            "dated_evidence_only": True,
+            "mutable_current_state_inputs": [],
+        },
     }
     return ("\n".join(lines), summary, warning_messages)
 
