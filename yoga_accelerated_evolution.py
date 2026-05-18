@@ -28,6 +28,7 @@ STOCK_BASIC_PATH = BASE_PATH / "factor_backtest" / "data" / "stock_basic.csv"
 SCHEDULER_DB_PATH = TRACK_PATH / "scheduler.db"
 SCHEMA_VERSION = "accelerated_evolution_shadow_v1"
 MAX_CANDIDATES = 5
+MARKET_PROXY_CODE = "510300.SH"
 SOURCE_DATA_HARBOR_SAMPLE = "data_harbor_sample"
 SOURCE_KPL_RESONANCE = "kpl_resonance"
 SOURCE_CATALYST_HUNTER = "catalyst_hunter"
@@ -573,7 +574,11 @@ def build_ledger(signal_date: str) -> dict[str, Any]:
                 "minute_confirmation_plan": minute_plan(candidate),
             }
         )
-    minute_codes = [row["candidate"]["ts_code"] for row in rows]
+    minute_codes = [MARKET_PROXY_CODE]
+    for row in rows:
+        code = str(row["candidate"]["ts_code"])
+        if code and code not in minute_codes:
+            minute_codes.append(code)
     return {
         "schema_version": SCHEMA_VERSION,
         "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
@@ -587,8 +592,8 @@ def build_ledger(signal_date: str) -> dict[str, Any]:
         "minute_watch_set": {
             "policy": "targeted_only",
             "ts_codes": minute_codes,
-            "max_codes": MAX_CANDIDATES,
-            "reason": "Use paid Tushare realtime minute only on data-harbor-selected samples.",
+            "max_codes": len(minute_codes),
+            "reason": "Use paid Tushare realtime minute on the HS300 market proxy plus data-harbor-selected samples.",
         },
         "rows": rows,
         "acceleration_pressure": {

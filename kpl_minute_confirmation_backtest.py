@@ -23,6 +23,10 @@ SCHEMA_VERSION = "kpl_minute_confirmation_backtest_v1"
 sys.path.insert(0, str(BASE_PATH))
 
 from kaipanla_client import HOST_HISTORY, KaipanlaClient
+from jaeger_core import is_trading_day
+
+
+OUTCOME_METRIC_SCOPE = "target_day_intraday_extreme_not_entry_return"
 
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
@@ -183,6 +187,12 @@ def minute_lock_confirmed(metrics: dict[str, Any]) -> tuple[bool, str]:
     return (False, "minute_0931_0945_lock_not_confirmed")
 
 
+def next_date_validation_status(next_date: str) -> str:
+    if not next_date:
+        return "missing_next_date"
+    return "valid_trading_day" if is_trading_day(next_date) else "invalid_non_trading_day"
+
+
 def full_day_outcome(payload: dict[str, Any]) -> dict[str, Any]:
     rows = trend_rows(payload)
     preclose = float_value(payload.get("preclose_px"))
@@ -221,6 +231,7 @@ def stock_hit(event: dict[str, Any]) -> bool:
 def build_minute_event(event: dict[str, Any], force: bool) -> dict[str, Any]:
     code = str(event.get("code", ""))
     next_date = str(event.get("next_date", ""))
+    validation_status = next_date_validation_status(next_date)
     trend, path = fetch_stock_trend_history(code, next_date, force)
     errcode = str(trend.get("errcode", trend.get("ErrCode", ""))) if trend else ""
     metrics = minute_window_metrics(trend)
@@ -233,6 +244,7 @@ def build_minute_event(event: dict[str, Any], force: bool) -> dict[str, Any]:
         "event_type": "combo_strong_sector_next_auction_positive_minute_confirm",
         "date": str(event.get("date", "")),
         "next_date": next_date,
+        "next_date_validation_status": validation_status,
         "code": code,
         "name": str(event.get("name", "")),
         "source_sector": str(event.get("source_sector", "")),
@@ -264,6 +276,12 @@ def summarize(events: list[dict[str, Any]]) -> dict[str, Any]:
     lock_hit_3pct = [event for event in lock_confirmed if event.get("trend_outcome", {}).get("hit_3pct")]
     lock_hit_5pct = [event for event in lock_confirmed if event.get("trend_outcome", {}).get("hit_5pct")]
     lock_stop_2pct = [event for event in lock_confirmed if event.get("trend_outcome", {}).get("stop_2pct")]
+    not_lock = [event for event in ready if not event.get("minute_lock_confirmed")]
+    not_lock_full_day_limit = [event for event in not_lock if event.get("trend_outcome", {}).get("full_day_limit_touch")]
+    not_lock_final_ge_8 = [event for event in not_lock if event.get("trend_outcome", {}).get("final_ge_8")]
+    not_lock_hit_3pct = [event for event in not_lock if event.get("trend_outcome", {}).get("hit_3pct")]
+    not_lock_hit_5pct = [event for event in not_lock if event.get("trend_outcome", {}).get("hit_5pct")]
+    not_lock_stop_2pct = [event for event in not_lock if event.get("trend_outcome", {}).get("stop_2pct")]
     lock_high_values = [
         float_value(event.get("trend_outcome", {}).get("next_day_max_high_pct"))
         for event in lock_confirmed
@@ -287,6 +305,12 @@ def summarize(events: list[dict[str, Any]]) -> dict[str, Any]:
         "minute_lock_hit_3pct": len(lock_hit_3pct),
         "minute_lock_hit_5pct": len(lock_hit_5pct),
         "minute_lock_stop_2pct": len(lock_stop_2pct),
+        "non_minute_lock_count": len(not_lock),
+        "non_minute_lock_full_day_limit_touch": len(not_lock_full_day_limit),
+        "non_minute_lock_final_ge_8": len(not_lock_final_ge_8),
+        "non_minute_lock_hit_3pct": len(not_lock_hit_3pct),
+        "non_minute_lock_hit_5pct": len(not_lock_hit_5pct),
+        "non_minute_lock_stop_2pct": len(not_lock_stop_2pct),
         "trend_ready_rate": round(len(ready) / max(len(events), 1), 4),
         "minute_confirm_rate_on_ready": round(len(confirmed) / max(len(ready), 1), 4),
         "hit_rate_on_minute_confirmed": round(len(hits) / max(len(confirmed), 1), 4),
@@ -298,6 +322,11 @@ def summarize(events: list[dict[str, Any]]) -> dict[str, Any]:
         "hit_3pct_rate_on_minute_lock": round(len(lock_hit_3pct) / max(len(lock_confirmed), 1), 4),
         "hit_5pct_rate_on_minute_lock": round(len(lock_hit_5pct) / max(len(lock_confirmed), 1), 4),
         "stop_2pct_rate_on_minute_lock": round(len(lock_stop_2pct) / max(len(lock_confirmed), 1), 4),
+        "full_day_limit_rate_on_non_minute_lock": round(len(not_lock_full_day_limit) / max(len(not_lock), 1), 4),
+        "final_ge_8_rate_on_non_minute_lock": round(len(not_lock_final_ge_8) / max(len(not_lock), 1), 4),
+        "hit_3pct_rate_on_non_minute_lock": round(len(not_lock_hit_3pct) / max(len(not_lock), 1), 4),
+        "hit_5pct_rate_on_non_minute_lock": round(len(not_lock_hit_5pct) / max(len(not_lock), 1), 4),
+        "stop_2pct_rate_on_non_minute_lock": round(len(not_lock_stop_2pct) / max(len(not_lock), 1), 4),
         "avg_next_day_max_high_pct_on_minute_lock": round(sum(lock_high_values) / len(lock_high_values), 4)
         if lock_high_values
         else None,
@@ -334,6 +363,22 @@ def build_payload(input_path: Path, top_per_group: int, limit_events: int, force
         "read_only": True,
         "production_behavior_changed": False,
         "trading_chain_connected": False,
+        "auto_trade_eligible": False,
+        "promotion_gate_ready": False,
+        "outcome_metric_scope": OUTCOME_METRIC_SCOPE,
+        "evaluation_mode": "in_sample_descriptive",
+        "out_of_sample_validation": False,
+        "holdout_required_before_inference": True,
+        "selection_induced_caveat": True,
+        "metric_definitions": {
+            "minute_lock_confirmed": "True when 09:31-09:45 min_pct >= 8.0 and avg_support_ratio >= 0.5.",
+            "hit_3pct_rate_on_minute_lock": "T+1 full-day high touched +3% after the sample already satisfied minute_lock; not entry-point win rate.",
+            "hit_5pct_rate_on_minute_lock": "T+1 full-day high touched +5% after the sample already satisfied minute_lock; not entry-point win rate.",
+            "full_day_limit_rate_on_minute_lock": "T+1 full-day high touched limit-like after minute_lock; not an order-fill or entry-return metric.",
+            "stop_2pct_rate_on_minute_lock": "T+1 full-day low touched -2%; not slippage, order-fill loss, or an entry stop-loss rate.",
+            "non_minute_lock_*": "Control group for trend-ready candidates that did not satisfy minute_lock.",
+            "selection_induced_caveat": "minute_lock requires +8% support by 09:45, so +3%/+5% lock rates are conditional descriptive outcomes, not independent predictive lift.",
+        },
         "summary": summarize(minute_events),
         "events": minute_events,
     }

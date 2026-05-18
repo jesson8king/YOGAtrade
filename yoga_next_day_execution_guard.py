@@ -18,6 +18,7 @@ BASE_PATH = Path(os.environ.get("YOGA_BASE_PATH", Path(__file__).resolve().paren
 TRACK_PATH = BASE_PATH / "track"
 DB_PATH = TRACK_PATH / "scheduler.db"
 SCHEMA_VERSION = "yoga_next_day_execution_guard_v1"
+CATALYST_SHADOW_CHECKPOINT = "2001"
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -34,6 +35,20 @@ def current_date_key() -> str:
 
 def current_checkpoint() -> str:
     return datetime.now().strftime("%H%M")
+
+
+def checkpoint_minutes(checkpoint: str) -> int:
+    digits = "".join(char for char in str(checkpoint) if char.isdigit())
+    if len(digits) == 3:
+        digits = f"0{digits}"
+    if len(digits) < 4:
+        raise ValueError(f"checkpoint must contain HHMM digits: {checkpoint}")
+    normalized = digits[:4]
+    hour = int(normalized[:2])
+    minute = int(normalized[2:4])
+    if hour > 23 or minute > 59:
+        raise ValueError(f"checkpoint must be valid HHMM: {checkpoint}")
+    return hour * 60 + minute
 
 
 def load_json_object(path: Path) -> dict[str, Any]:
@@ -132,6 +147,7 @@ def build_catalyst_shadow_section(date_key: str) -> dict[str, Any]:
         "shadow_exists": shadow_path.exists(),
         "shadow_generated_at": shadow.get("generated_at"),
         "shadow_summary": summary,
+        "scheduler_due_checkpoint": CATALYST_SHADOW_CHECKPOINT,
         "walk_forward_path": str(walk_path),
         "walk_forward_generated_at": walk.get("generated_at"),
         "walk_forward_decision": walk.get("operation_decision"),
@@ -168,6 +184,7 @@ def build_distill_section(date_key: str, rows: list[dict[str, Any]]) -> dict[str
 
 
 def decide_next_actions(
+    checkpoint: str,
     data_port: dict[str, Any],
     s7: dict[str, Any],
     shadow: dict[str, Any],
@@ -184,7 +201,10 @@ def decide_next_actions(
     elif not s7["candidate_count"]:
         actions.append("diagnose_strategy_s7_catalyst_data_source_or_filters")
     if not shadow["shadow_exists"]:
-        actions.append("verify_catalyst_shadow_scheduler")
+        if checkpoint_minutes(checkpoint) < checkpoint_minutes(CATALYST_SHADOW_CHECKPOINT):
+            actions.append("wait_for_catalyst_shadow_2001")
+        else:
+            actions.append("verify_catalyst_shadow_scheduler")
     sbvb_row = sbvb.get("scheduler_row", {})
     if sbvb_row and str(sbvb_row.get("status", "")) == "BLOCKED":
         actions.append("verify_sbvb_sector_rotation_dependency")
@@ -218,7 +238,7 @@ def build_report(date_key: str, checkpoint: str) -> dict[str, Any]:
         "sbvb_shadow": sbvb,
         "distill_verify": distill,
         "scheduler_rows": rows,
-        "next_actions": decide_next_actions(data_port, s7, shadow, sbvb, distill),
+        "next_actions": decide_next_actions(checkpoint, data_port, s7, shadow, sbvb, distill),
     }
 
 

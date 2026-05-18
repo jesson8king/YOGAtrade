@@ -104,12 +104,24 @@ def available_daily_dates() -> List[str]:
     return sorted(set(dates))
 
 
+def available_catalyst_dates() -> List[str]:
+    dates: List[str] = []
+    for path in glob.glob(os.path.join(TRACK_PATH, "catalyst_hunter_*.json")):
+        date_str = os.path.basename(path).replace("catalyst_hunter_", "").replace(".json", "")
+        if len(date_str) == 8 and date_str.isdigit():
+            dates.append(date_str)
+    return sorted(set(dates))
+
+
 def resolve_target_date(requested_date: str) -> str:
     if requested_date:
         return requested_date
+    catalyst_dates = available_catalyst_dates()
+    if catalyst_dates:
+        return catalyst_dates[-1]
     dates = available_daily_dates()
     if not dates:
-        raise FileNotFoundError("no daily cache dates available")
+        raise FileNotFoundError("no catalyst_hunter or daily cache dates available")
     return dates[-1]
 
 

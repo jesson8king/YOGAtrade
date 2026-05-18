@@ -546,10 +546,11 @@ def push_catalyst_result(result: Dict[str, Any]) -> bool:
         print(f"[S7] 方糖推送跳过: output_date={output_date} feature_date={feature_date}")
         return False
 
-    from jaeger_core import push_wechat
+    from jaeger_core import urgent_push_wechat
 
     title, body, short = _format_push_payload(result)
-    ok = push_wechat(title, body, module="S7CatalystHunter", short=short)
+    body = f"{short}\n\n{body}"
+    ok = urgent_push_wechat(title, body, module="S7CatalystHunter")
     print(f"[S7] 方糖推送: {'ok' if ok else 'failed'}")
     return bool(ok)
 
@@ -715,7 +716,8 @@ def run_s7_for_date(target_date: str, backfill_mode: bool, push_enabled: bool) -
     print(f"[S7] 已保存: {save_path}")
 
     if push_enabled:
-        push_catalyst_result(result)
+        if not push_catalyst_result(result):
+            raise RuntimeError("S7CatalystHunter push failed")
         push_catalyst_shadow_ready(result)
 
     return result

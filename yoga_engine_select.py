@@ -15,6 +15,7 @@
 import os, sys, datetime
 
 BASE_PATH = os.environ.get('YOGA_BASE_PATH', '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base')
+THREE_LINE_QUALIFICATION_MODE = os.environ.get("YOGA_THREE_LINE_QUALIFICATION_MODE", "1") != "0"
 sys.path.insert(0, BASE_PATH)
 
 import yoga_state
@@ -84,7 +85,8 @@ def scan_auction():
 
 def run_s7_catalyst():
     """V12.4: S7催化剂猎手 — 热门板块补涨扫描"""
-    ok = _run("strategy_s7_catalyst.py", "--push", timeout=180)
+    args = "" if THREE_LINE_QUALIFICATION_MODE else "--push"
+    ok = _run("strategy_s7_catalyst.py", args, timeout=180)
     if ok:
         _log("✅ S7 催化剂猎手完成")
     return ok

@@ -1,39 +1,39 @@
 {
-  "detect_date": "20260513",
-  "detect_time": "20:17:43",
-  "regime_score": 61,
-  "regime_type": "BULL_WEAK",
-  "regime": "BULL_WEAK",
-  "score": 61,
+  "detect_date": "20260518",
+  "detect_time": "20:16:01",
+  "regime_score": 41,
+  "regime_type": "OSCILLATION",
+  "regime": "OSCILLATION",
+  "score": 41,
   "dimensions": {
     "index_trend": 9,
-    "breadth_trend": 9,
-    "volume_trend": 12,
+    "breadth_trend": 0,
+    "volume_trend": 8,
     "volatility": 12,
     "sector_rotation": 8,
-    "fund_flow": 11
+    "fund_flow": 4
   },
   "dimension_details": {
     "index_trend": "",
-    "breadth_trend": "均比50% 趋势↓",
-    "volume_trend": "量比1.21x",
-    "volatility": "ATR%:0.9% 收膨比:1.10",
-    "sector_rotation": "集中度28% 热点:电气设备/元器件",
-    "fund_flow": "融资9433亿(+0.6%近5日) | 量价3/5日偏多"
+    "breadth_trend": "均比38% 趋势↓",
+    "volume_trend": "量比1.15x",
+    "volatility": "ATR%:1.4% 收膨比:1.46",
+    "sector_rotation": "集中度28% 热点:元器件/软件服务",
+    "fund_flow": "融资9521亿(-0.2%近5日) | 量价1/5日偏多"
   },
   "adaptive_params": {
     "hunter_max_picks": 2,
-    "hunter_min_amount": 4000,
-    "hunter_fund_net_pct": 1.5,
-    "confirm_skip_above_pct": 0.02,
-    "trend_rider_min_score": 40,
-    "dragon_return_min_score": 35,
-    "max_total_position": 60,
-    "single_position_max": 25,
-    "stop_loss_atr_mult": 1.8,
-    "env_desc_prefix": "🟡偏多"
+    "hunter_min_amount": 5000,
+    "hunter_fund_net_pct": 2.0,
+    "confirm_skip_above_pct": 0.015,
+    "trend_rider_min_score": 35,
+    "dragon_return_min_score": 30,
+    "max_total_position": 40,
+    "single_position_max": 20,
+    "stop_loss_atr_mult": 1.5,
+    "env_desc_prefix": "⚪震荡"
   },
-  "substate": "",
-  "substate_desc": "BULL_WEAK",
-  "updated_by_state": "2026-05-15 23:10:41"
+  "substate": "一般震荡",
+  "substate_desc": "OSCILLATION/一般震荡",
+  "updated_by_state": "2026-05-18 20:16:05"
 }

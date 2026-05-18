@@ -114,7 +114,7 @@ def write_watchlist(target_date: str, source_date: str, min_sector_count: int, w
 
 
 def write_confirmation(watchlist_path: Path, top_per_sector: int, no_fetch: bool, write: bool) -> tuple[dict[str, Any], Path]:
-    payload = kpl_nextday_minute_confirm.build_payload(watchlist_path, top_per_sector, no_fetch)
+    payload = kpl_nextday_minute_confirm.build_payload(watchlist_path, top_per_sector, no_fetch, None)
     output_path = kpl_nextday_minute_confirm.output_path(read_json(watchlist_path))
     if write:
         kpl_nextday_minute_confirm.write_json(output_path, payload)
