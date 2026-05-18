@@ -164,6 +164,17 @@ SCHEDULE = [
     ("14:15", "龙头扫描",        "intel",  "leader-scan"),
     ("14:45", "龙头扫描",        "intel",  "leader-scan"),
 
+    # [V28.0 持仓盘中异动监控] factor_backtest sidecar, 接 DeepSeek + 方糖推送
+    # 推送门槛 conf>=0.65 且 action ∈ {exit,reduce,add,enter,drop};跨进程去重保证同票同异动当日只推 1 次
+    # 极度防噪:3 只持仓预计每天 0~2 次推送。如果某日推送 >3 条,先排查门槛是否被改。
+    ("09:35", "持仓盘中监控",     "direct", "factor_backtest/intraday_watch.py --date today"),
+    ("10:05", "持仓盘中监控",     "direct", "factor_backtest/intraday_watch.py --date today"),
+    ("10:35", "持仓盘中监控",     "direct", "factor_backtest/intraday_watch.py --date today"),
+    ("11:05", "持仓盘中监控",     "direct", "factor_backtest/intraday_watch.py --date today"),
+    ("13:35", "持仓盘中监控",     "direct", "factor_backtest/intraday_watch.py --date today"),
+    ("14:05", "持仓盘中监控",     "direct", "factor_backtest/intraday_watch.py --date today"),
+    ("14:50", "持仓盘中监控(尾盘)","direct", "factor_backtest/intraday_watch.py --date today"),
+
     # [V23.2修复] 盘中体检: 原tick串行调用monitor+resonance+watchdog导致超时(18次/天)
     # 拆分为3个独立任务并行调度，各自超时互不影响
     # ("10:00", "盘中监控",        "trade",  "health"),  # 停用: 监控类方糖降噪
