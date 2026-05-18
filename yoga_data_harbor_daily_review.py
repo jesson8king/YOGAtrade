@@ -27,6 +27,8 @@ from yoga_runtime import write_task_status
 
 
 MODULE = "DataHarborDailyReview"
+MARKET_PROXY_CODE = "510300.SH"
+MARKET_PROXY_LABEL = "沪深300(510300.SH)"
 SCHEMA_VERSION = "data_harbor_daily_review_v1"
 THEME_BRIDGE_PROFILES: dict[str, dict[str, Any]] = {
     "算力": {
@@ -270,6 +272,7 @@ class ReportContext:
     data_port_summary: LoadedArtifact
     tushare_port: LoadedArtifact
     kpl_http_port: LoadedArtifact
+    kpl_catalog: LoadedArtifact
     emotion_phase: LoadedArtifact
     signal_tracking: LoadedArtifact
     yoga_state: LoadedArtifact
@@ -339,6 +342,7 @@ def build_context(date_key: str, stage: str) -> ReportContext:
         data_port_summary=load_json_artifact("daily_market_data_port_summary", TRACK_PATH / f"daily_market_data_port_summary_{date_key}.json"),
         tushare_port=load_json_artifact("tushare_minute_price_volume_port", TRACK_PATH / f"tushare_minute_price_volume_port_{date_key}.json"),
         kpl_http_port=load_json_artifact("kpl_http_data_port", TRACK_PATH / f"kpl_http_data_port_{date_key}.json"),
+        kpl_catalog=load_json_artifact("kpl_data_port_catalog", TRACK_PATH / f"kpl_data_port_catalog_{date_key}.json"),
         emotion_phase=load_json_artifact("emotion_phase", TRACK_PATH / f"emotion_phase_{date_key}.json"),
         signal_tracking=load_json_artifact("signal_tracking", TRACK_PATH / f"signal_tracking_{date_key}.json"),
         yoga_state=load_json_artifact("yoga_state", TRACK_PATH / "yoga_state.json"),
@@ -1392,6 +1396,27 @@ def deterministic_baseline_ready(rows: list[SourceReliabilityRow]) -> bool:
     return bool(core_rows) and all(row["ready"] for row in core_rows)
 
 
+def catalog_summary(context: ReportContext) -> dict[str, Any]:
+    return read_dict(context.kpl_catalog).get("summary", {}) if context.kpl_catalog.exists else {}
+
+
+def catalog_layer_labels(context: ReportContext, layer_name: str) -> list[str]:
+    payload = read_dict(context.kpl_catalog)
+    layers = payload.get("interface_layers", {})
+    if not isinstance(layers, dict):
+        return []
+    rows = layers.get(layer_name, [])
+    if not isinstance(rows, list):
+        return []
+    result: list[str] = []
+    for row in rows:
+        if isinstance(row, dict):
+            label = str(row.get("label", "")).strip()
+            if label:
+                result.append(label)
+    return result
+
+
 def radar_coverage_end_time(payload: dict[str, Any]) -> str:
     rows = payload.get("list", []) if isinstance(payload, dict) else []
     if not isinstance(rows, list):
@@ -1422,6 +1447,7 @@ def close_summary_core_ready(close_summary: CloseSummary) -> bool:
 def build_source_reliability_rows(context: ReportContext, supplement: KPLSupplement) -> list[SourceReliabilityRow]:
     tushare_ready = bool(read_dict(context.tushare_port).get("summary", {}).get("read_only_port_ready", False))
     kpl_summary = read_dict(context.kpl_http_port).get("summary", {})
+    kpl_catalog_summary = catalog_summary(context)
     kpl_closed_ready = bool(kpl_summary.get("read_only_port_ready_same_day_closed", False))
     close_summary = find_close_summary(context.post_market_news)
     radar_payload = read_json_path(Path(supplement["radar_path"]))
@@ -1448,6 +1474,13 @@ def build_source_reliability_rows(context: ReportContext, supplement: KPLSupplem
             "KPL 盘后同日闭环状态",
             kpl_closed_ready,
             str(context.kpl_http_port.path),
+        ),
+        source_reliability_row(
+            "kpl_catalog_shadow",
+            "supporting_stable",
+            "KPL 目录层与 capability 分层旁路证据",
+            bool(kpl_catalog_summary.get("catalog_contract_ok", False)),
+            str(context.kpl_catalog.path),
         ),
         source_reliability_row(
             "kpl_mood_count",
@@ -1863,7 +1896,10 @@ def build_minute_segments(tushare_port: LoadedArtifact, post_review: LoadedArtif
     for row in normalized:
         code = str(row.get("ts_code", ""))
         code_counts[code] = code_counts.get(code, 0) + 1
-    proxy_code = max(code_counts.items(), key=lambda item: item[1])[0]
+    if MARKET_PROXY_CODE in code_counts:
+        proxy_code = MARKET_PROXY_CODE
+    else:
+        proxy_code = max(code_counts.items(), key=lambda item: item[1])[0]
     proxy_rows = [row for row in normalized if str(row.get("ts_code", "")) == proxy_code]
     volume_trends = volume_info(post_review).get("trends", [])
     market_trends = volume_trends if isinstance(volume_trends, list) else []
@@ -1941,6 +1977,7 @@ def build_data_health_lines(context: ReportContext, supplement: KPLSupplement) -
     data_port_summary = read_dict(context.data_port_summary)
     tushare_summary = read_dict(context.tushare_port).get("rt_min_daily_summary", {})
     kpl_summary = read_dict(context.kpl_http_port).get("summary", {})
+    kpl_catalog_summary = catalog_summary(context)
 
     tushare_ready = bool(read_dict(context.tushare_port).get("summary", {}).get("read_only_port_ready", False))
     tushare_freshness = str(tushare_summary.get("freshness_class", "unknown"))
@@ -1981,6 +2018,32 @@ def build_data_health_lines(context: ReportContext, supplement: KPLSupplement) -
         f"market_capacity_ready=`{bool(supplement['market_capacity']['yclnstr'])}`；"
         f"all_sector_interval_ready=`{bool(supplement['all_sector_interval'])}`。"
     )
+    if kpl_catalog_summary:
+        summary_rows.append(
+            "KPL catalog shadow："
+            f"contract_ok=`{kpl_catalog_summary.get('catalog_contract_ok', False)}`，"
+            f"interface_total=`{kpl_catalog_summary.get('interface_total', 0)}`，"
+            f"supporting=`{kpl_catalog_summary.get('supporting_count', 0)}`，"
+            f"evidence_intraday=`{kpl_catalog_summary.get('evidence_intraday_count', 0)}`，"
+            f"evidence_postclose=`{kpl_catalog_summary.get('evidence_postclose_count', 0)}`，"
+            f"external=`{kpl_catalog_summary.get('external_count', 0)}`。"
+        )
+        postclose_labels = catalog_layer_labels(context, "evidence_postclose")
+        external_labels = catalog_layer_labels(context, "external")
+        if postclose_labels:
+            summary_rows.append(
+                "KPL catalog postclose shadow："
+                + "、".join(postclose_labels[:5])
+                + (" 等" if len(postclose_labels) > 5 else "")
+                + "。"
+            )
+        if external_labels:
+            summary_rows.append(
+                "KPL catalog external shadow："
+                + "、".join(external_labels[:4])
+                + (" 等" if len(external_labels) > 4 else "")
+                + "。"
+            )
 
     if not kpl_live_ready and kpl_closed_ready:
         warnings.append("KPL HTTP 当天盘中 live 就绪不足，但盘后 same-day-closed 证据完整，因此盘后复盘可信、盘中归因需保留。")
@@ -1988,6 +2051,8 @@ def build_data_health_lines(context: ReportContext, supplement: KPLSupplement) -
         warnings.append("Tushare minute 未达到 ready 状态，分钟结构结论需要降低置信度。")
     if not kpl_payload_ready:
         warnings.append("KPL HTTP 连 payload 都不稳定，主线和持续性判断要显式降级。")
+    if context.kpl_catalog.exists and not bool(kpl_catalog_summary.get("catalog_contract_ok", False)):
+        warnings.append("KPL catalog shadow 契约未通过，数据港目录层暂时只能旁路阅读，不能提升为稳定 serve 依据。")
     warnings.extend(supplement.get("warnings", []))
 
     return (summary_rows, warnings)
@@ -2401,6 +2466,7 @@ def evidence_index(context: ReportContext, supplement: KPLSupplement) -> list[Ar
         context.data_port_summary,
         context.tushare_port,
         context.kpl_http_port,
+        context.kpl_catalog,
         context.emotion_phase,
         context.signal_tracking,
         context.post_market_news,
@@ -2651,8 +2717,9 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
     lines.append("")
     lines.append("## 6. 分时结构复盘")
     if proxy_code and minute_segments:
+        proxy_label = MARKET_PROXY_LABEL if proxy_code == MARKET_PROXY_CODE else proxy_code
         lines.append(
-            f"- 当前 `Tushare minute` 有效分钟样本主要来自 `{proxy_code}`，因此这里是“分钟代理证据”，"
+            f"- 当前 `Tushare minute` 有效分钟样本主要来自 `{proxy_label}`，因此这里是“分钟代理证据”，"
             "不是全市场指数分钟线。"
         )
         for item in minute_segments:

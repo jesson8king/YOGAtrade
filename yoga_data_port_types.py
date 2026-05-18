@@ -32,6 +32,7 @@ RECONCILE_RULES: Tuple[str, ...] = (
     "latest_valid_snapshot",
     "quarantine_only",
 )
+CAPABILITY_KINDS: Tuple[str, ...] = ("serve_capability", "infra_capability")
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,7 @@ class PortCapabilitySpec:
     p3_component_conditions: Tuple[str, ...]
     ai_prompt_allowed: bool
     production_action_allowed: bool
+    capability_kind: str = "serve_capability"
 
     def to_dict(self) -> JsonDict:
         return {
@@ -61,6 +63,7 @@ class PortCapabilitySpec:
             "p3_component_conditions": list(self.p3_component_conditions),
             "ai_prompt_allowed": self.ai_prompt_allowed,
             "production_action_allowed": self.production_action_allowed,
+            "capability_kind": self.capability_kind,
         }
 
 
@@ -112,6 +115,8 @@ def validate_port_capability_spec(spec: PortCapabilitySpec) -> List[str]:
         errors.append(f"{spec.capability_id}: atomic_families is required")
     if spec.reconcile_rule not in RECONCILE_RULES:
         errors.append(f"{spec.capability_id}: invalid reconcile_rule={spec.reconcile_rule}")
+    if spec.capability_kind not in CAPABILITY_KINDS:
+        errors.append(f"{spec.capability_id}: invalid capability_kind={spec.capability_kind}")
     if spec.production_action_allowed:
         errors.append(f"{spec.capability_id}: Phase 0/1 must not allow production actions")
     return errors

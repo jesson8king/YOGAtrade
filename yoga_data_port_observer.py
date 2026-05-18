@@ -23,6 +23,11 @@ BASE_PATH = Path(os.environ.get("YOGA_BASE_PATH", "/Users/guard-pig/Documents/YO
 sys.path.insert(0, str(BASE_PATH))
 
 from jaeger_core import log, safe_json_save
+from yoga_data_port_adapters_kpl_catalog import build_report as build_kpl_catalog_report
+from yoga_data_port_adapters_kpl_catalog import save_report as save_kpl_catalog_report
+from yoga_data_port_adapters_kpl_enhancement import build_report as build_kpl_enhancement_report
+from yoga_data_port_adapters_kpl_enhancement import save_report as save_kpl_enhancement_report
+from yoga_data_port_adapters_kpl_enhancement import FALLBACK_SECTOR_PLATE_ID, FALLBACK_STOCK_ID
 from yoga_data_port_adapters_kpl_http import build_report as build_kpl_http_report
 from yoga_data_port_adapters_kpl_http import save_report as save_kpl_http_report
 from yoga_data_port_adapters_tushare_rt import build_report as build_tushare_report
@@ -32,9 +37,11 @@ from yoga_data_port_adapters_tushare_rt import split_ts_codes
 
 MODULE = "DataPortObserver"
 TRACK_PATH = BASE_PATH / "track"
-DEFAULT_TS_CODES = "600000.SH,000001.SZ"
+DEFAULT_TS_CODES = "AUTO"
 DEFAULT_FREQ = "1MIN"
 DEFAULT_STOCK_ID = "AUTO"
+AUTO_TS_CODES = "AUTO"
+MIDDAY_MARKET_PROXY_CODES: tuple[str, ...] = ("510300.SH",)
 
 
 class ComponentStatus(TypedDict):
@@ -77,6 +84,140 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
 
 def report_date(generated_at: dt.datetime) -> str:
     return generated_at.strftime("%Y%m%d")
+
+
+def load_json_dict(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    with path.open("r", encoding="utf-8") as handle:
+        payload = json.load(handle)
+    return payload if isinstance(payload, dict) else {}
+
+
+def dedupe_codes(codes: Sequence[str]) -> list[str]:
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for raw_code in codes:
+        code = str(raw_code).strip().upper()
+        if not code or code in seen:
+            continue
+        ordered.append(code)
+        seen.add(code)
+    return ordered
+
+
+def extract_ts_codes(rows: Any, limit: int) -> list[str]:
+    if not isinstance(rows, list):
+        return []
+    codes: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        code = str(row.get("ts_code", "")).strip().upper()
+        if code:
+            codes.append(code)
+        if len(codes) >= limit:
+            break
+    return codes
+
+
+def load_midday_pre_review_ts_codes(date_key: str) -> list[str]:
+    yoga_state = load_json_dict(TRACK_PATH / "yoga_state.json")
+    opening_guard = load_json_dict(TRACK_PATH / f"opening_manual_advice_guard_{date_key}.json")
+    opening_auction = load_json_dict(TRACK_PATH / f"opening_manual_advice_auction_{date_key}.json")
+    position_codes = extract_ts_codes(yoga_state.get("positions", []), 6)
+    opening_guard_codes = extract_ts_codes(opening_guard.get("scored", []), 4)
+    opening_auction_codes = extract_ts_codes(opening_auction.get("scored", []), 4)
+    top10_codes = extract_ts_codes(yoga_state.get("top10", []), 4)
+    all_codes = [
+        *MIDDAY_MARKET_PROXY_CODES,
+        *position_codes,
+        *opening_guard_codes,
+        *opening_auction_codes,
+        *top10_codes,
+    ]
+    deduped = dedupe_codes(all_codes)
+    if not deduped:
+        raise ValueError("midday_pre_review ts_codes resolved empty")
+    return deduped
+
+
+def resolve_observer_ts_codes(raw_ts_code: str, observer_window: str, date_key: str) -> list[str]:
+    normalized = str(raw_ts_code or "").strip().upper()
+    if observer_window == "midday_pre_review" and normalized == AUTO_TS_CODES:
+        return load_midday_pre_review_ts_codes(date_key)
+    if not normalized:
+        raise ValueError("--ts-code is required")
+    return split_ts_codes(normalized)
+
+
+def freshness_rank(value: str) -> int:
+    ranks = {
+        "same_day_closed": 6,
+        "lunch_break": 5,
+        "live": 4,
+        "clock_skew_or_live": 4,
+        "same_day_lagged": 3,
+        "stale": 2,
+        "empty": 1,
+    }
+    return ranks.get(value, 0)
+
+
+def merge_latest_time(values: Sequence[str]) -> str:
+    present = [str(value) for value in values if str(value)]
+    return max(present) if present else ""
+
+
+def merge_first_time(values: Sequence[str]) -> str:
+    present = [str(value) for value in values if str(value)]
+    return min(present) if present else ""
+
+
+def build_midday_tushare_report(ts_codes: list[str], freq: str) -> dict[str, Any]:
+    per_code_reports = [build_tushare_report([code], freq) for code in ts_codes]
+    merged = dict(per_code_reports[0])
+    latest_bars: list[dict[str, Any]] = []
+    daily_bars: list[dict[str, Any]] = []
+    latest_times: list[str] = []
+    daily_first_times: list[str] = []
+    daily_latest_times: list[str] = []
+    freshness_values: list[str] = []
+    ready_ts_codes: list[str] = []
+    missing_ts_codes: list[str] = []
+    for code, report in zip(ts_codes, per_code_reports):
+        latest_bars.extend(list(report.get("latest_bars", [])))
+        daily_bars.extend(list(report.get("daily_bars", [])))
+        summary = dict(report.get("summary", {}))
+        latest_time = str(summary.get("latest_time", ""))
+        daily_window = summary.get("daily_window", {})
+        if isinstance(daily_window, dict):
+            daily_first_times.append(str(daily_window.get("first_time", "")))
+            daily_latest_times.append(str(daily_window.get("latest_time", "")))
+        latest_times.append(latest_time)
+        freshness_values.append(str(summary.get("freshness_class", "")))
+        if bool(summary.get("read_only_port_ready", False)):
+            ready_ts_codes.append(code)
+        else:
+            missing_ts_codes.append(code)
+    merged_summary = dict(merged.get("summary", {}))
+    merged_summary["read_only_port_ready"] = bool(ready_ts_codes)
+    merged_summary["latest_bar_count"] = len(latest_bars)
+    merged_summary["daily_bar_count"] = len(daily_bars)
+    merged_summary["latest_time"] = merge_latest_time(latest_times)
+    merged_summary["daily_window"] = {
+        "first_time": merge_first_time(daily_first_times),
+        "latest_time": merge_latest_time(daily_latest_times),
+    }
+    merged_summary["freshness_class"] = max(freshness_values, key=freshness_rank) if freshness_values else "empty"
+    merged_summary["selected_ts_codes"] = list(ts_codes)
+    merged_summary["ready_ts_codes"] = ready_ts_codes
+    merged_summary["missing_ts_codes"] = missing_ts_codes
+    merged["ts_codes"] = list(ts_codes)
+    merged["latest_bars"] = latest_bars
+    merged["daily_bars"] = daily_bars
+    merged["summary"] = merged_summary
+    return merged
 
 
 def tushare_component(report: dict[str, Any], output_path: str) -> ComponentStatus:
@@ -132,6 +273,38 @@ def failed_component(name: str, exc: Exception) -> ComponentStatus:
     }
 
 
+def kpl_catalog_component(report: dict[str, Any], output_path: str) -> ComponentStatus:
+    summary = dict(report.get("summary", {}))
+    return {
+        "name": "kpl_catalog_layer",
+        "generated_at": str(report.get("generated_at", "")),
+        "ready": bool(summary.get("catalog_contract_ok", False)),
+        "freshness_class": "catalog",
+        "production_behavior_changed": bool(report.get("production_behavior_changed", True)),
+        "promotion_use_allowed": bool(report.get("promotion_use_allowed", True)),
+        "output_path": output_path,
+        "error_type": "",
+        "error_message": "",
+        "summary": summary,
+    }
+
+
+def kpl_enhancement_component(report: dict[str, Any], output_path: str) -> ComponentStatus:
+    summary = dict(report.get("summary", {}))
+    return {
+        "name": "kpl_enhancement_shadow",
+        "generated_at": str(report.get("generated_at", "")),
+        "ready": bool(summary.get("enhancement_contract_ok", False)),
+        "freshness_class": "shadow",
+        "production_behavior_changed": bool(report.get("production_behavior_changed", True)),
+        "promotion_use_allowed": bool(report.get("promotion_use_allowed", True)),
+        "output_path": output_path,
+        "error_type": "",
+        "error_message": "",
+        "summary": summary,
+    }
+
+
 def build_summary(components: list[ComponentStatus]) -> dict[str, Any]:
     unsafe_components = [
         component["name"]
@@ -166,7 +339,10 @@ def build_observer_report(ts_codes: list[str], freq: str, stock_id: str, observe
 
     components: list[ComponentStatus] = []
     try:
-        tushare_report = build_tushare_report(ts_codes, freq)
+        if observer_window == "midday_pre_review":
+            tushare_report = build_midday_tushare_report(ts_codes, freq)
+        else:
+            tushare_report = build_tushare_report(ts_codes, freq)
         tushare_output = save_tushare_report(tushare_report)
         components.append(tushare_component(dict(tushare_report), tushare_output))
     except Exception as exc:
@@ -178,6 +354,20 @@ def build_observer_report(ts_codes: list[str], freq: str, stock_id: str, observe
         components.append(kpl_http_component(dict(kpl_report), kpl_output))
     except Exception as exc:
         components.append(failed_component("kpl_http_ecology", exc))
+
+    try:
+        kpl_catalog_report = build_kpl_catalog_report(date_key)
+        kpl_catalog_output, _ = save_kpl_catalog_report(kpl_catalog_report)
+        components.append(kpl_catalog_component(dict(kpl_catalog_report), kpl_catalog_output))
+    except Exception as exc:
+        components.append(failed_component("kpl_catalog_layer", exc))
+
+    try:
+        kpl_enhancement_report = build_kpl_enhancement_report(date_key, FALLBACK_SECTOR_PLATE_ID, FALLBACK_STOCK_ID)
+        kpl_enhancement_output, _ = save_kpl_enhancement_report(kpl_enhancement_report)
+        components.append(kpl_enhancement_component(dict(kpl_enhancement_report), kpl_enhancement_output))
+    except Exception as exc:
+        components.append(failed_component("kpl_enhancement_shadow", exc))
 
     return {
         "schema_version": 1,
@@ -195,6 +385,8 @@ def build_observer_report(ts_codes: list[str], freq: str, stock_id: str, observe
             "socket_route_paused": True,
             "tushare_price_volume_only": True,
             "kpl_http_ecology_only": True,
+            "kpl_catalog_track_only": True,
+            "kpl_enhancement_shadow_only": True,
         },
         "inputs": {
             "ts_codes": ",".join(ts_codes),
@@ -239,7 +431,8 @@ def save_observer_report(report: ObserverReport) -> str:
 
 def main(argv: Sequence[str]) -> int:
     args = parse_args(argv)
-    ts_codes = split_ts_codes(str(args.ts_code))
+    date_key = report_date(dt.datetime.now())
+    ts_codes = resolve_observer_ts_codes(str(args.ts_code), str(args.observer_window), date_key)
     report = build_observer_report(ts_codes, str(args.freq), str(args.stock_id), str(args.observer_window))
     output_path = save_observer_report(report)
     summary = report["summary"]
