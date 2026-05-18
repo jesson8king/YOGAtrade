@@ -48,7 +48,7 @@ INTRADAY_DIR = cfg.REPORT_DIR / "intraday_watch"
 PUSH_STATE_PATH = INTRADAY_DIR / "_push_state.json"  # 跨进程冷却记录
 
 DEEPSEEK_ENDPOINT = "https://api.deepseek.com/chat/completions"
-DEEPSEEK_MODEL = "deepseek-chat"
+DEEPSEEK_MODEL = "deepseek-v4-pro"
 DEEPSEEK_TIMEOUT_SECONDS = 60
 
 # 规则层阈值
