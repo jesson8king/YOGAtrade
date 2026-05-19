@@ -274,14 +274,57 @@ def auction_score(candidate: Candidate, row: dict[str, Any]) -> float:
     return round(max(0.0, min(100.0, score)), 2)
 
 
-def evaluate_auction_once(ledger_path: Path, write: bool) -> dict[str, Any]:
+def evaluate_auction_once(ledger_path: Path, write: bool, no_push: bool) -> dict[str, Any]:
     ledger = read_json(ledger_path)
     candidates = candidate_rows(ledger)
     target_date = dt.datetime.now().strftime("%Y%m%d")
+    checkpoint = dt.datetime.now().strftime("%H%M")
     output_path = latest_auction_path(target_date)
     audit_path = TRACK_PATH / f"opening_manual_advice_auction_{target_date}.jsonl"
     if not candidates:
-        raise ValueError(f"no candidates in ledger: {ledger_path}")
+        result = {
+            "schema_version": SCHEMA_VERSION,
+            "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+            "phase": "auction",
+            "model_id": MODEL_ID,
+            "source_ledger": str(ledger_path),
+            "signal_date": str(ledger.get("signal_date", "")),
+            "target_date": target_date,
+            "checkpoint": checkpoint,
+            "manual_decision_only": True,
+            "auto_trade_eligible": False,
+            "trading_action_connected": False,
+            "push_enabled": not bool(no_push),
+            "auction_payload_day": "",
+            "auction_payload_day_key": "",
+            "auction_payload_day_status": "not_requested_no_candidates",
+            "threshold": 65.0,
+            "output_path": str(output_path),
+            "summary": {
+                "candidate_count": 0,
+                "auction_row_count": 0,
+                "qualified_count": 0,
+                "top_name": "",
+                "top_score": 0.0,
+            },
+            "scored": [],
+            "pushed": [],
+            "notes": [
+                "No accelerated-evolution candidates were available; empty evidence was written for downstream freshness.",
+                "Auction phase is a qualification filter only; pushed status is not participation advice.",
+            ],
+        }
+        if write:
+            write_json(output_path, result)
+            append_jsonl(audit_path, result)
+        result["pushed"] = [
+            push_status_notice(result, "auction_no_candidates", bool(no_push)),
+        ]
+        if write:
+            write_json(output_path, result)
+            append_jsonl(audit_path, result)
+        ensure_push_delivery(result["pushed"], bool(no_push))
+        return result
     payload = fetch_auction_payload()
     payload_day = auction_payload_day(payload)
     payload_day_key = normalize_date_key(payload_day)
@@ -321,10 +364,11 @@ def evaluate_auction_once(ledger_path: Path, write: bool) -> dict[str, Any]:
         "source_ledger": str(ledger_path),
         "signal_date": str(ledger.get("signal_date", "")),
         "target_date": target_date,
+        "checkpoint": checkpoint,
         "manual_decision_only": True,
         "auto_trade_eligible": False,
         "trading_action_connected": False,
-        "push_enabled": False,
+        "push_enabled": not bool(no_push),
         "auction_payload_day": payload_day,
         "auction_payload_day_key": payload_day_key,
         "auction_payload_day_status": payload_day_state,
@@ -337,14 +381,23 @@ def evaluate_auction_once(ledger_path: Path, write: bool) -> dict[str, Any]:
             "top_score": float_value(scored[0].get("auction_score")) if scored else 0.0,
         },
         "scored": scored,
+        "pushed": [],
         "notes": [
-            "Auction phase is a qualification filter only; it does not push participation advice.",
+            "Auction phase is a qualification filter only; pushed status is not participation advice.",
             "Opening phase still requires realtime minute confirmation before Fangtang push.",
         ],
     }
+    reason = "auction_qualified" if int(result["summary"]["qualified_count"]) > 0 else "auction_no_qualified"
     if write:
         write_json(output_path, result)
         append_jsonl(audit_path, result)
+    result["pushed"] = [
+        push_status_notice(result, reason, bool(no_push)),
+    ]
+    if write:
+        write_json(output_path, result)
+        append_jsonl(audit_path, result)
+    ensure_push_delivery(result["pushed"], bool(no_push))
     write_task_status("success", "auction_qualification_built", summary=result["summary"])
     return result
 
@@ -499,9 +552,86 @@ def build_push_body(row: dict[str, Any], payload: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def build_status_push_title(payload: dict[str, Any], reason: str) -> str:
+    phase = str(payload.get("phase", "opening"))
+    if phase == "auction":
+        if reason == "auction_no_candidates":
+            return "开盘锚竞价 无候选"
+        if reason == "auction_qualified":
+            return "开盘锚竞价 有资格样本"
+        return "开盘锚竞价 无资格样本"
+    if reason == "opening_no_candidates":
+        return "开盘锚开盘 无候选"
+    return "开盘锚开盘 暂无高概率"
+
+
+def build_status_push_body(payload: dict[str, Any], reason: str) -> str:
+    summary = payload.get("summary", {})
+    if not isinstance(summary, dict):
+        summary = {}
+    phase = str(payload.get("phase", "opening"))
+    lines = [
+        "开盘锚状态通知，不自动下单。",
+        f"模型：{MODEL_ID}",
+        f"日期：{payload.get('target_date', '')}",
+        f"阶段：{phase}",
+        f"检查点：{payload.get('checkpoint', '')}",
+        f"状态：{reason}",
+        f"候选数：{summary.get('candidate_count', 0)}",
+    ]
+    if phase == "auction":
+        lines.extend(
+            [
+                f"竞价样本数：{summary.get('auction_row_count', 0)}",
+                f"资格样本数：{summary.get('qualified_count', 0)}",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                f"竞价上下文数：{summary.get('auction_context_count', 0)}",
+                f"高概率数：{summary.get('high_probability_count', 0)}",
+            ]
+        )
+    lines.extend(
+        [
+            f"最高标的：{summary.get('top_name', '') or '无'}",
+            f"最高分：{summary.get('top_score', 0.0)}",
+            "边界：人工决策建议；不接 BUY / AUTO_PASS / 自动交易。",
+            f"证据文件：{payload.get('output_path', '')}",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def push_state_path(target_date: str) -> Path:
+    return TRACK_PATH / f"opening_manual_advice_guard_state_{target_date}.json"
+
+
+def push_status_notice(payload: dict[str, Any], reason: str, no_push: bool) -> dict[str, Any]:
+    target_date = str(payload.get("target_date", ""))
+    phase = str(payload.get("phase", "opening"))
+    checkpoint = str(payload.get("checkpoint", dt.datetime.now().strftime("%H%M")))
+    key = f"{target_date}:{phase}:{checkpoint}:{reason}"
+    if no_push:
+        return {"key": key, "reason": reason, "push_ok": False, "skipped_no_push": True}
+    state_path = push_state_path(target_date)
+    state = read_json(state_path)
+    pushed_keys = set(str(item) for item in state.get("pushed_keys", []) if str(item)) if state else set()
+    if key in pushed_keys:
+        return {"key": key, "reason": reason, "push_ok": True, "duplicate": True}
+    title = build_status_push_title(payload, reason)
+    body = build_status_push_body(payload, reason)
+    push_ok = urgent_push_wechat(title, body, module="OpeningAdvice")
+    if push_ok:
+        pushed_keys.add(key)
+        write_json(state_path, {"target_date": target_date, "pushed_keys": sorted(pushed_keys)})
+    return {"key": key, "reason": reason, "push_ok": bool(push_ok)}
+
+
 def push_if_needed(scored: list[dict[str, Any]], payload: dict[str, Any], threshold: float, no_push: bool) -> list[dict[str, Any]]:
     pushed: list[dict[str, Any]] = []
-    state_path = TRACK_PATH / f"opening_manual_advice_guard_state_{payload['target_date']}.json"
+    state_path = push_state_path(str(payload["target_date"]))
     state = read_json(state_path)
     pushed_keys = set(str(item) for item in state.get("pushed_keys", []) if str(item)) if state else set()
     for row in scored:
@@ -509,27 +639,80 @@ def push_if_needed(scored: list[dict[str, Any]], payload: dict[str, Any], thresh
             continue
         key = f"{payload['target_date']}:{row.get('ts_code')}"
         if key in pushed_keys:
-            continue
+            pushed.append({"key": key, "name": row.get("name"), "ts_code": row.get("ts_code"), "push_ok": True, "duplicate": True})
+            break
+        if no_push:
+            pushed.append({"key": key, "name": row.get("name"), "ts_code": row.get("ts_code"), "push_ok": False, "skipped_no_push": True})
+            break
         title = f"开盘人工建议 {row.get('name')}"
         body = build_push_body(row, payload)
-        push_ok = False if no_push else urgent_push_wechat(title, body, module="OpeningAdvice")
-        if not no_push:
+        push_ok = urgent_push_wechat(title, body, module="OpeningAdvice")
+        if push_ok:
             pushed_keys.add(key)
-        pushed.append({"key": key, "name": row.get("name"), "ts_code": row.get("ts_code"), "push_ok": push_ok})
+            write_json(state_path, {"target_date": payload["target_date"], "pushed_keys": sorted(pushed_keys)})
+        pushed.append({"key": key, "name": row.get("name"), "ts_code": row.get("ts_code"), "push_ok": bool(push_ok)})
         break
-    if pushed and not no_push:
-        write_json(state_path, {"target_date": payload["target_date"], "pushed_keys": sorted(pushed_keys)})
     return pushed
+
+
+def ensure_push_delivery(pushed: list[dict[str, Any]], no_push: bool) -> None:
+    if no_push:
+        return
+    if not pushed:
+        raise RuntimeError("OpeningAdvice FangTang push missing")
+    failed = [item for item in pushed if not bool(item.get("push_ok"))]
+    if failed:
+        raise RuntimeError(f"OpeningAdvice FangTang push failed: {failed}")
 
 
 def evaluate_once(ledger_path: Path, threshold: float, write: bool, no_push: bool) -> dict[str, Any]:
     ledger = read_json(ledger_path)
     candidates = candidate_rows(ledger)
     target_date = dt.datetime.now().strftime("%Y%m%d")
+    checkpoint = dt.datetime.now().strftime("%H%M")
     output_path = TRACK_PATH / f"opening_manual_advice_guard_{target_date}.json"
     audit_path = TRACK_PATH / f"opening_manual_advice_guard_{target_date}.jsonl"
     if not candidates:
-        raise ValueError(f"no candidates in ledger: {ledger_path}")
+        payload = {
+            "schema_version": SCHEMA_VERSION,
+            "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+            "phase": "opening",
+            "model_id": MODEL_ID,
+            "source_ledger": str(ledger_path),
+            "signal_date": str(ledger.get("signal_date", "")),
+            "target_date": target_date,
+            "checkpoint": checkpoint,
+            "manual_decision_only": True,
+            "auto_trade_eligible": False,
+            "trading_action_connected": False,
+            "push_enabled": not bool(no_push),
+            "threshold": threshold,
+            "output_path": str(output_path),
+            "summary": {
+                "candidate_count": 0,
+                "auction_context_count": 0,
+                "high_probability_count": 0,
+                "top_name": "",
+                "top_score": 0.0,
+            },
+            "scored": [],
+            "pushed": [],
+            "notes": [
+                "No accelerated-evolution candidates were available; empty evidence was written for downstream freshness.",
+                "This is a manual decision advice guard. It never places orders.",
+            ],
+        }
+        if write:
+            write_json(output_path, payload)
+            append_jsonl(audit_path, payload)
+        payload["pushed"] = [
+            push_status_notice(payload, "opening_no_candidates", bool(no_push)),
+        ]
+        if write:
+            write_json(output_path, payload)
+            append_jsonl(audit_path, payload)
+        ensure_push_delivery(payload["pushed"], bool(no_push))
+        return payload
     latest_rows, daily_rows = fetch_minute_bars([row["ts_code"] for row in candidates])
     latest_map = latest_by_code(latest_rows)
     daily_map = group_daily_bars(daily_rows)
@@ -549,13 +732,16 @@ def evaluate_once(ledger_path: Path, threshold: float, write: bool, no_push: boo
     payload = {
         "schema_version": SCHEMA_VERSION,
         "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+        "phase": "opening",
         "model_id": MODEL_ID,
         "source_ledger": str(ledger_path),
         "signal_date": str(ledger.get("signal_date", "")),
         "target_date": target_date,
+        "checkpoint": checkpoint,
         "manual_decision_only": True,
         "auto_trade_eligible": False,
         "trading_action_connected": False,
+        "push_enabled": not bool(no_push),
         "threshold": threshold,
         "output_path": str(output_path),
         "summary": {
@@ -573,17 +759,22 @@ def evaluate_once(ledger_path: Path, threshold: float, write: bool, no_push: boo
         ],
     }
     pushed = push_if_needed(scored, payload, threshold, no_push)
+    if not pushed:
+        pushed = [
+            push_status_notice(payload, "opening_no_high_probability", bool(no_push)),
+        ]
     payload["pushed"] = pushed
     if write:
         write_json(output_path, payload)
         append_jsonl(audit_path, payload)
+    ensure_push_delivery(payload["pushed"], bool(no_push))
     return payload
 
 
 def run_loop(args: argparse.Namespace) -> dict[str, Any]:
     ledger_path = Path(str(args.ledger))
     if str(args.phase) == "auction":
-        return evaluate_auction_once(ledger_path, bool(args.write))
+        return evaluate_auction_once(ledger_path, bool(args.write), bool(args.no_push))
     deadline = time.time() + max(0, int(args.duration_minutes)) * 60
     last_payload: dict[str, Any] = {}
     while True:
@@ -594,7 +785,7 @@ def run_loop(args: argparse.Namespace) -> dict[str, Any]:
             break
         time.sleep(max(5, int(args.poll_seconds)))
     status = "success" if last_payload.get("pushed") else "partial_success"
-    message = "high_probability_push_sent" if last_payload.get("pushed") else "no_high_probability_signal"
+    message = "fangtang_status_recorded" if last_payload.get("pushed") else "no_fangtang_status_recorded"
     write_task_status(status, message, summary=last_payload.get("summary", {}))
     return last_payload
 

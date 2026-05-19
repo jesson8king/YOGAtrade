@@ -40,6 +40,12 @@ MIN_HIGH_PRIORITY_UPLIFT_PP = 0.15
 MAX_ACCEPTABLE_STOP_2PCT_RATE = 0.25
 
 
+def percent(value: Any) -> float | None:
+    if value is None:
+        return None
+    return float_value(value)
+
+
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Build three-line adjudication promotion-gate report.")
     parser.add_argument("command", choices=("build",))
@@ -114,16 +120,33 @@ def catalyst_days() -> dict[str, Any]:
     }
 
 
+def adjudication_record_key(record: dict[str, Any]) -> tuple[str, str, str, str]:
+    return (
+        str(record.get("trade_date", "")),
+        str(record.get("trigger_ts", "")),
+        str(record.get("code", "")),
+        str(record.get("name", "")),
+    )
+
+
 def adjudication_rows(payloads: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
+    selected: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     for payload in payloads:
         records = payload.get("records", [])
         if not isinstance(records, list):
             continue
         for record in records:
             if isinstance(record, dict):
-                rows.append(record)
-    return rows
+                selected[adjudication_record_key(record)] = record
+    return list(selected.values())
+
+
+def record_lookup(records: list[dict[str, Any]]) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    selected: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for record in records:
+        key = (str(record.get("trade_date", "")), str(record.get("code", "")))
+        selected.setdefault(key, []).append(record)
+    return selected
 
 
 def verdict_of(record: dict[str, Any]) -> str:
@@ -163,12 +186,27 @@ def adjudication_summary(payloads: list[dict[str, Any]], records: list[dict[str,
         }
     )
     high_priority = [record for record in records if verdict_of(record) == "HIGH_PRIORITY"]
+    shadow_priority = [
+        record for record in records
+        if bool(((record.get("adjudication") or {}).get("shadow_priority_candidate") or {}).get("eligible"))
+    ]
+    shadow_priority_tiers: dict[str, int] = {}
+    for record in shadow_priority:
+        candidate = (record.get("adjudication") or {}).get("shadow_priority_candidate")
+        tier = str(candidate.get("tier", "unknown")) if isinstance(candidate, dict) else "unknown"
+        shadow_priority_tiers[tier] = shadow_priority_tiers.get(tier, 0) + 1
     watch = [record for record in records if verdict_of(record) == "WATCH"]
     invalidated = [record for record in records if verdict_of(record) == "INVALIDATED"]
     push_allowed = [
         record for record in records
         if bool((record.get("adjudication") or {}).get("fangtang_push_allowed"))
     ]
+    freshness_grade_counts: dict[str, int] = {}
+    for record in records:
+        evidence_ref = record.get("evidence_ref") if isinstance(record.get("evidence_ref"), dict) else {}
+        freshness = evidence_ref.get("data_freshness") if isinstance(evidence_ref.get("data_freshness"), dict) else {}
+        grade = str(freshness.get("freshness_grade", "unknown"))
+        freshness_grade_counts[grade] = freshness_grade_counts.get(grade, 0) + 1
     return {
         "payload_count": len(payloads),
         "record_count": len(records),
@@ -176,26 +214,152 @@ def adjudication_summary(payloads: list[dict[str, Any]], records: list[dict[str,
         "first_shadow_date": effective_days[0] if effective_days else "",
         "last_shadow_date": effective_days[-1] if effective_days else "",
         "high_priority_count": len(high_priority),
+        "official_high_priority_count": len(high_priority),
+        "shadow_priority_candidate_count": len(shadow_priority),
+        "shadow_priority_candidate_tier_counts": dict(sorted(shadow_priority_tiers.items())),
         "watch_count": len(watch),
         "invalidated_count": len(invalidated),
         "fangtang_push_allowed_count": len(push_allowed),
+        "freshness_grade_counts": dict(sorted(freshness_grade_counts.items())),
     }
 
 
-def outcome_metrics_ready(records: list[dict[str, Any]]) -> dict[str, Any]:
+def truth_ledger_rows(trade_date: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    latest = read_json(TRACK_PATH / "truth_ledger_unified_latest.json")
+    if isinstance(latest.get("rows"), list):
+        summary = latest.get("summary") if isinstance(latest.get("summary"), dict) else {}
+        return [row for row in latest["rows"] if isinstance(row, dict)], summary
+    rows = read_jsonl(TRACK_PATH / f"truth_ledger_unified_{trade_date}.jsonl")
+    summary = read_json(TRACK_PATH / f"truth_ledger_unified_{trade_date}.json").get("summary", {})
+    return rows, summary if isinstance(summary, dict) else {}
+
+
+def truth_outcome_value(row: dict[str, Any]) -> float | None:
+    next_day = row.get("next_day_outcome") if isinstance(row.get("next_day_outcome"), dict) else {}
+    intraday = row.get("intraday_outcome") if isinstance(row.get("intraday_outcome"), dict) else {}
+    for value in (next_day.get("high_pct"), next_day.get("close_pct"), intraday.get("max_high_pct")):
+        result = percent(value)
+        if result is not None:
+            return result
+    return None
+
+
+def truth_stop_value(row: dict[str, Any]) -> bool | None:
+    next_day = row.get("next_day_outcome") if isinstance(row.get("next_day_outcome"), dict) else {}
+    intraday = row.get("intraday_outcome") if isinstance(row.get("intraday_outcome"), dict) else {}
+    for value in (next_day.get("stop_2pct_t1"), intraday.get("stop_2pct")):
+        if value is not None:
+            return bool(value)
+    return None
+
+
+def matched_actual_fill_keys(row: dict[str, Any]) -> set[str]:
+    keys: set[str] = set()
+    matches = row.get("manual_execution_truth_matches") if isinstance(row.get("manual_execution_truth_matches"), list) else []
+    for match in matches:
+        if not isinstance(match, dict):
+            continue
+        truth = match.get("manual_execution_truth") if isinstance(match.get("manual_execution_truth"), dict) else {}
+        key = "|".join(
+            [
+                str(match.get("trade_date", "")),
+                str(match.get("code", "")),
+                str(match.get("reported_action", "")),
+                str(truth.get("fill_time", "")),
+                str(truth.get("fill_price", "")),
+                str(truth.get("signed_quantity", truth.get("quantity", ""))),
+                str(truth.get("broker_sequence", "")),
+            ]
+        )
+        keys.add(key)
+    return keys
+
+
+def outcome_metrics_from_truth(records: list[dict[str, Any]], truth_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    by_record = record_lookup(records)
+    actual_fill_keys: set[str] = set()
+    linked_truth_rows: list[dict[str, Any]] = []
+    matched_outcomes: dict[str, dict[str, Any]] = {}
+    for row in truth_rows:
+        if isinstance(row.get("truth_grade"), dict) and (
+            str(row["truth_grade"].get("intraday")) in {"ok", "partial"}
+            or str(row["truth_grade"].get("nextday")) in {"ok", "partial"}
+        ):
+            linked_truth_rows.append(row)
+        if not bool(row.get("manual_execution_truth_ready")):
+            continue
+        keys = matched_actual_fill_keys(row)
+        actual_fill_keys.update(keys)
+        outcome = truth_outcome_value(row)
+        if outcome is None:
+            continue
+        records_for_truth = by_record.get((str(row.get("signal_date", "")), str(row.get("code", ""))), [])
+        if not records_for_truth:
+            continue
+        for key in keys:
+            matched_outcomes[key] = {
+                "outcome_pct": outcome,
+                "stop_2pct": truth_stop_value(row),
+                "shadow_priority_candidate": any(
+                    bool(((record.get("adjudication") or {}).get("shadow_priority_candidate") or {}).get("eligible"))
+                    for record in records_for_truth
+                ),
+                "official_high_priority": any(verdict_of(record) == "HIGH_PRIORITY" for record in records_for_truth),
+            }
+    actual_fill_outcomes = list(matched_outcomes.values())
+    priority_outcomes = [
+        item for item in actual_fill_outcomes
+        if bool(item.get("shadow_priority_candidate")) or bool(item.get("official_high_priority"))
+    ]
+    baseline_outcomes = actual_fill_outcomes
+    high_priority_hit_rate = None
+    best_single_line_hit_rate = None
+    high_priority_uplift_pp = None
+    high_priority_stop_2pct_rate = None
+    if priority_outcomes:
+        priority_hit_count = sum(1 for item in priority_outcomes if float_value(item.get("outcome_pct")) >= 3.0)
+        high_priority_hit_rate = round(priority_hit_count / len(priority_outcomes), 6)
+        known_stops = [item for item in priority_outcomes if item.get("stop_2pct") is not None]
+        if known_stops:
+            stop_count = sum(1 for item in known_stops if bool(item.get("stop_2pct")))
+            high_priority_stop_2pct_rate = round(stop_count / len(known_stops), 6)
+    if baseline_outcomes:
+        baseline_hit_count = sum(1 for item in baseline_outcomes if float_value(item.get("outcome_pct")) >= 3.0)
+        best_single_line_hit_rate = round(baseline_hit_count / len(baseline_outcomes), 6)
+    if high_priority_hit_rate is not None and best_single_line_hit_rate is not None:
+        high_priority_uplift_pp = round(high_priority_hit_rate - best_single_line_hit_rate, 6)
+    return {
+        "outcome_linkage_ready": len(linked_truth_rows) > 0,
+        "actual_outcome_linkage_ready": len(actual_fill_keys) > 0,
+        "actual_fill_linkage_ready": len(actual_fill_keys) > 0,
+        "linked_outcome_count": len(linked_truth_rows),
+        "actual_linked_outcome_count": len(actual_fill_keys),
+        "actual_fill_outcome_count": len(actual_fill_outcomes),
+        "high_priority_actual_fill_outcome_count": len(priority_outcomes),
+        "truth_ledger_linked_count": len(linked_truth_rows),
+        "truth_ledger_actual_fill_count": len(actual_fill_keys),
+        "truth_ledger_actual_fill_matched_row_count": sum(1 for row in truth_rows if bool(row.get("manual_execution_truth_ready"))),
+        "high_priority_hit_rate": high_priority_hit_rate,
+        "best_single_line_hit_rate": best_single_line_hit_rate,
+        "high_priority_uplift_pp": high_priority_uplift_pp,
+        "high_priority_stop_2pct_rate": high_priority_stop_2pct_rate,
+        "max_acceptable_stop_2pct_rate": MAX_ACCEPTABLE_STOP_2PCT_RATE,
+    }
+
+
+def outcome_metrics_ready(records: list[dict[str, Any]], trade_date: str) -> dict[str, Any]:
     outcome_rows = [
         record for record in records
         if isinstance(record.get("actual_outcome"), dict) or isinstance(record.get("shadow_outcome"), dict)
     ]
-    return {
-        "actual_outcome_linkage_ready": len(outcome_rows) > 0,
-        "linked_outcome_count": len(outcome_rows),
-        "high_priority_hit_rate": None,
-        "best_single_line_hit_rate": None,
-        "high_priority_uplift_pp": None,
-        "high_priority_stop_2pct_rate": None,
-        "max_acceptable_stop_2pct_rate": MAX_ACCEPTABLE_STOP_2PCT_RATE,
-    }
+    truth_rows, truth_summary = truth_ledger_rows(trade_date)
+    metrics = outcome_metrics_from_truth(records, truth_rows)
+    metrics.update({
+        "linked_outcome_count": int(metrics["linked_outcome_count"]) + len(outcome_rows),
+        "actual_linked_outcome_count": int(metrics["actual_linked_outcome_count"]) + len(outcome_rows),
+        "truth_ledger_date_summary": truth_summary,
+    })
+    return metrics
 
 
 def gate_checks(
@@ -208,6 +372,8 @@ def gate_checks(
         int(historical["kpl_lock_king"].get("trade_day_count", 0)),
         int(historical["catalyst_hunter"].get("trade_day_count", 0)),
     )
+    high_priority_uplift_pp = outcomes.get("high_priority_uplift_pp")
+    high_priority_stop_2pct_rate = outcomes.get("high_priority_stop_2pct_rate")
     checks = [
         {
             "id": "historical_trade_days_ge_120",
@@ -223,26 +389,26 @@ def gate_checks(
         },
         {
             "id": "high_priority_samples_ge_30",
-            "ok": int(adjudication.get("high_priority_count", 0)) >= MIN_HIGH_PRIORITY_SAMPLES,
-            "observed": adjudication.get("high_priority_count", 0),
+            "ok": int(adjudication.get("shadow_priority_candidate_count", 0)) >= MIN_HIGH_PRIORITY_SAMPLES,
+            "observed": adjudication.get("shadow_priority_candidate_count", 0),
             "required": MIN_HIGH_PRIORITY_SAMPLES,
         },
         {
             "id": "high_priority_uplift_vs_best_single_line_ge_15pp",
-            "ok": bool(outcomes.get("actual_outcome_linkage_ready")) and float_value(outcomes.get("high_priority_uplift_pp")) >= MIN_HIGH_PRIORITY_UPLIFT_PP,
-            "observed": outcomes.get("high_priority_uplift_pp"),
+            "ok": bool(outcomes.get("actual_outcome_linkage_ready")) and high_priority_uplift_pp is not None and float_value(high_priority_uplift_pp) >= MIN_HIGH_PRIORITY_UPLIFT_PP,
+            "observed": high_priority_uplift_pp,
             "required": MIN_HIGH_PRIORITY_UPLIFT_PP,
         },
         {
             "id": "high_priority_stop_2pct_rate_controlled",
-            "ok": bool(outcomes.get("actual_outcome_linkage_ready")) and float_value(outcomes.get("high_priority_stop_2pct_rate")) <= MAX_ACCEPTABLE_STOP_2PCT_RATE,
-            "observed": outcomes.get("high_priority_stop_2pct_rate"),
+            "ok": bool(outcomes.get("actual_outcome_linkage_ready")) and high_priority_stop_2pct_rate is not None and float_value(high_priority_stop_2pct_rate) <= MAX_ACCEPTABLE_STOP_2PCT_RATE,
+            "observed": high_priority_stop_2pct_rate,
             "required": f"<={MAX_ACCEPTABLE_STOP_2PCT_RATE}",
         },
         {
             "id": "actual_outcome_linkage_ready",
             "ok": bool(outcomes.get("actual_outcome_linkage_ready")),
-            "observed": outcomes.get("linked_outcome_count", 0),
+            "observed": outcomes.get("actual_linked_outcome_count", 0),
             "required": ">0",
         },
         {
@@ -270,6 +436,7 @@ def markdown_report(payload: dict[str, Any]) -> str:
         f"- fangtang_production_enabled: {payload['fangtang_production_enabled']}",
         f"- shadow_effective_days: {payload['summary']['shadow_effective_days']}",
         f"- high_priority_count: {payload['summary']['high_priority_count']}",
+        f"- shadow_priority_candidate_count: {payload['summary'].get('shadow_priority_candidate_count', 0)}",
         "",
         "## Gate Checks",
     ]
@@ -296,7 +463,7 @@ def build_payload(trade_date: str) -> dict[str, Any]:
         "catalyst_hunter": catalyst_days(),
     }
     adjudication = adjudication_summary(payloads, records)
-    outcomes = outcome_metrics_ready(records)
+    outcomes = outcome_metrics_ready(records, trade_date)
     contracts = validate_contracts(records)
     checks = gate_checks(historical, adjudication, outcomes, contracts)
     blocked = [check for check in checks if not bool(check.get("ok"))]

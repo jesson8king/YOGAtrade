@@ -39,6 +39,7 @@ FRESHNESS_SLA_SEC = {
     "kline": 90,
     "sector_inflow": 120,
 }
+FRESHNESS_EXPIRED_SEC = 600
 PHASE_RANK = {
     "LOCK_WATCH": 1,
     "LOCK_FORMING": 2,
@@ -388,17 +389,31 @@ def data_freshness(source_files: list[dict[str, Any]], mode: str) -> dict[str, A
             "kline_age_sec": 0,
             "sector_inflow_age_sec": 0,
             "all_within_sla": bool(source_files),
+            "freshness_grade": "fresh" if source_files else "missing",
+            "max_age_sec": 0 if source_files else None,
+            "expired_after_sec": FRESHNESS_EXPIRED_SEC,
             "source_files": source_files,
         }
     ages = [item.get("age_sec") for item in source_files if item.get("age_sec") is not None]
     max_age = max([int(age) for age in ages], default=None)
     all_within = bool(ages) and max_age is not None and max_age <= max(FRESHNESS_SLA_SEC.values())
+    if not ages or max_age is None:
+        freshness_grade = "missing"
+    elif all_within:
+        freshness_grade = "fresh"
+    elif max_age <= FRESHNESS_EXPIRED_SEC:
+        freshness_grade = "stale"
+    else:
+        freshness_grade = "expired"
     return {
         "mode": mode,
         "auction_age_sec": max_age,
         "kline_age_sec": max_age,
         "sector_inflow_age_sec": max_age,
         "all_within_sla": all_within,
+        "freshness_grade": freshness_grade,
+        "max_age_sec": max_age,
+        "expired_after_sec": FRESHNESS_EXPIRED_SEC,
         "source_files": source_files,
     }
 

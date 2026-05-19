@@ -24,9 +24,9 @@ from yoga_data_harbor_daily_review import OUTPUT_PATH, TRACK_PATH, atomic_write_
 SCHEMA_VERSION = "data_harbor_midday_55_analysis_v1"
 MODULE = "DataHarborMidday55Analysis"
 MIDDAY_MODEL_CHAIN: tuple[tuple[str, str], ...] = (
-    ("kimi", "kimi-k2.5"),
-    ("qwen", "qwen-max"),
     ("deepseek", "deepseek-chat"),
+    ("qwen", "qwen-max"),
+    ("kimi", "kimi-k2.5"),
 )
 
 
@@ -419,18 +419,19 @@ def failure_output(context: Midday55Context, reason: str) -> Midday55Output:
 
 
 def call_structured_review(prompt: str, max_tokens: int) -> tuple[str | None, str | None]:
-    kimi_key = get_config("kimi_key")
-    if kimi_key:
-        raw = call_kimi(
+    deepseek_key = get_config("deepseek_key")
+    if deepseek_key:
+        raw, actual_model = _post_review_request(
+            DEEPSEEK_REVIEW_URL,
+            deepseek_key,
+            "deepseek-chat",
             prompt,
             timeout=120,
-            module=MODULE,
-            model="kimi-k2.5",
             max_tokens=max_tokens,
-            response_format={"type": "json_object"},
+            temperature=0.1,
         )
         if raw:
-            return raw, "kimi-k2.5"
+            return raw, actual_model or "deepseek-chat"
 
     qwen_key = get_config("qwen_key")
     if qwen_key:
@@ -446,19 +447,18 @@ def call_structured_review(prompt: str, max_tokens: int) -> tuple[str | None, st
         if raw:
             return raw, "qwen-max"
 
-    deepseek_key = get_config("deepseek_key")
-    if deepseek_key:
-        raw, actual_model = _post_review_request(
-            DEEPSEEK_REVIEW_URL,
-            deepseek_key,
-            "deepseek-chat",
+    kimi_key = get_config("kimi_key")
+    if kimi_key:
+        raw = call_kimi(
             prompt,
             timeout=120,
+            module=MODULE,
+            model="kimi-k2.5",
             max_tokens=max_tokens,
-            temperature=0.1,
+            response_format={"type": "json_object"},
         )
         if raw:
-            return raw, actual_model or "deepseek-chat"
+            return raw, "kimi-k2.5"
 
     return None, None
 

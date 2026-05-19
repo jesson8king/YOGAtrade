@@ -23,6 +23,7 @@ MODULE = "KPL_DEEP_REVIEW"
 DEFAULT_SOURCE_DIR = Path("/Users/guard-pig/Music/kpl")
 DEFAULT_VENDOR_REPORT = Path("/Users/guard-pig/开盘啦/kpl_test_report.md")
 SECRET_QUERY_KEYS = {"token", "deviceid", "userid"}
+PUSH_STATE_PATH = Path(TRACK_PATH) / "kpl_interface_deep_review_push_state.json"
 
 
 SourceName = Literal["core", "supplement"]
@@ -131,6 +132,7 @@ class ReviewResult(TypedDict):
     schema_version: int
     generated_at: str
     trade_date: str
+    covered_trade_dates: list[str]
     source_files: list[str]
     interface_total: int
     host_counts: dict[str, int]
@@ -156,6 +158,8 @@ def parse_args() -> argparse.Namespace:
     build.add_argument("--vendor-report", required=False, help="Markdown report from the KPL full-interface test.")
     build.add_argument("--write", action="store_true", help="Write JSON and Markdown artifacts.")
     build.add_argument("--push", action="store_true", help="Push the Markdown summary through Fangtang.")
+    build.add_argument("--lookback-trade-days", type=int, default=1, help="How many recent trade dates to summarize.")
+    build.add_argument("--push-min-trade-days", type=int, default=0, help="Minimum trade-day gap between pushes.")
 
     probe = subparsers.add_parser("probe", help="Run a full read-only probe for all configured interfaces.")
     probe.add_argument("--window", required=True, choices=["morning_open", "afternoon_open", "post_close"])
@@ -607,6 +611,24 @@ def load_probe_results(trade_date: str) -> list[dict[str, Any]]:
     return probes
 
 
+def available_probe_trade_dates() -> list[str]:
+    dates: set[str] = set()
+    for path in Path(TRACK_PATH).glob("kpl_interface_full_probe_*_*.json"):
+        match = re.match(r"^kpl_interface_full_probe_(\d{8})_(morning_open|afternoon_open|post_close)\.json$", path.name)
+        if match:
+            dates.add(match.group(1))
+    return sorted(dates)
+
+
+def recent_trade_dates(report_date: str, lookback_trade_days: int) -> list[str]:
+    if lookback_trade_days <= 0:
+        raise ValueError(f"lookback_trade_days must be positive: {lookback_trade_days}")
+    dates = [date for date in available_probe_trade_dates() if date <= report_date]
+    if not dates:
+        return []
+    return dates[-lookback_trade_days:]
+
+
 def count_by(records: list[InterfaceRecord], key: str) -> dict[str, int]:
     counts: dict[str, int] = {}
     for record in records:
@@ -690,14 +712,21 @@ def load_evidence() -> dict[str, EvidenceRecord]:
     return evidence
 
 
-def build_review(trade_date: str, source_dir: Path, vendor_report_path: Path) -> ReviewResult:
+def build_review(report_date: str, covered_trade_dates: list[str], source_dir: Path, vendor_report_path: Path) -> ReviewResult:
     interfaces = load_interfaces(source_dir)
     source_files = [str(source_dir / "test_apis.py"), str(source_dir / "test_apis_2.py")]
     secret_count = sum(1 for item in interfaces if item["contains_secret_params"])
+    probes: list[dict[str, Any]] = []
+    for trade_date in covered_trade_dates:
+        for probe in load_probe_results(trade_date):
+            probe_copy = dict(probe)
+            probe_copy["trade_date"] = trade_date
+            probes.append(probe_copy)
     return {
         "schema_version": 1,
         "generated_at": dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat(timespec="seconds"),
-        "trade_date": trade_date,
+        "trade_date": report_date,
+        "covered_trade_dates": covered_trade_dates,
         "source_files": source_files,
         "interface_total": len(interfaces),
         "host_counts": count_by(interfaces, "host"),
@@ -711,7 +740,7 @@ def build_review(trade_date: str, source_dir: Path, vendor_report_path: Path) ->
             "blocked_params": sorted(SECRET_QUERY_KEYS),
         },
         "vendor_report": read_vendor_report(vendor_report_path),
-        "probes": load_probe_results(trade_date),
+        "probes": probes,
         "high_value_lanes": [
             "core_data_port: auction, limit-up ecology, sector/theme, market emotion",
             "supporting_signal: L2 order-book, big-order flow, ranking heat",
@@ -758,6 +787,7 @@ def format_probe_results(probes: list[dict[str, Any]]) -> str:
             summary = {}
         lines.append(
             "- "
+            f"{probe.get('trade_date', '')} / "
             f"{probe.get('window', '')}: "
             f"HTTP 200 {summary.get('http_200', 0)}/{summary.get('total', 0)}, "
             f"业务有效 {summary.get('business_ok', 0)}, "
@@ -771,6 +801,9 @@ def format_probe_results(probes: list[dict[str, Any]]) -> str:
 
 def build_markdown(review: ReviewResult) -> str:
     vendor = review["vendor_report"]
+    covered_trade_dates = review.get("covered_trade_dates", [])
+    covered_label = "、".join(covered_trade_dates) if covered_trade_dates else review["trade_date"]
+    report_title = "KPL接口两日汇总" if len(covered_trade_dates) > 1 else "KPL接口收盘汇总"
     if vendor["exists"]:
         vendor_lines = [
             f"- 报告路径: {vendor['path']}",
@@ -784,14 +817,17 @@ def build_markdown(review: ReviewResult) -> str:
 
     return "\n".join(
         [
-            f"# KPL接口深挖收盘汇总 {review['trade_date']}",
+            f"# {report_title} {review['trade_date']}",
+            "",
+            "## 覆盖区间",
+            f"- 汇总交易日: {covered_label}",
             "",
             "## 结论",
             f"- 已纳入接口清单: {review['interface_total']} 个，报告不写入完整 URL、Token、DeviceID、UserID。",
             "- 当前用途限定为只读证据、接口资产分层和盘后复核；不接入 BUY、AUTO_PASS、AI Gate 或选股流水线。",
             "- HTTP 200 只证明可达；是否有交易价值继续按实盘时段有效行数、freshness、watermark、字段稳定性验收。",
             "",
-            "## 当日全量盘中探针",
+            "## 汇总探针结果",
             format_probe_results(review["probes"]),
             "",
             "## 完整测试报告基线",
@@ -834,10 +870,52 @@ def write_outputs(review: ReviewResult) -> tuple[Path, Path]:
     return json_path, markdown_path
 
 
+def read_push_state() -> dict[str, Any]:
+    if not PUSH_STATE_PATH.exists():
+        return {}
+    try:
+        payload = json.loads(PUSH_STATE_PATH.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def write_push_state(payload: dict[str, Any]) -> None:
+    ok = safe_json_save(str(PUSH_STATE_PATH), payload, atomic=True)
+    if not ok:
+        raise RuntimeError(f"failed to write push state: {PUSH_STATE_PATH}")
+
+
+def should_push_report(report_date: str, min_trade_days: int) -> tuple[bool, str]:
+    if min_trade_days <= 0:
+        return True, "push_interval_disabled"
+    state = read_push_state()
+    last_trade_date = str(state.get("last_pushed_trade_date", ""))
+    dates = available_probe_trade_dates()
+    if not dates:
+        return False, "no_probe_trade_dates"
+    if not last_trade_date:
+        return len(dates) >= min_trade_days, "initial_interval_gate"
+    since_last = [date for date in dates if last_trade_date < date <= report_date]
+    return len(since_last) >= min_trade_days, f"since_last_push_trade_days={len(since_last)}"
+
+
+def mark_report_pushed(report_date: str, covered_trade_dates: list[str]) -> None:
+    write_push_state(
+        {
+            "last_pushed_trade_date": report_date,
+            "last_pushed_at": dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat(timespec="seconds"),
+            "covered_trade_dates": covered_trade_dates,
+        }
+    )
+
+
 def push_report(review: ReviewResult) -> bool:
     content = build_markdown(review)
-    short = f"KPL接口{review['interface_total']}个，收盘后只读证据汇总"
-    return push_wechat("KPL接口深挖收盘汇总", content, module=MODULE, retry=True, short=short)
+    covered_trade_dates = review.get("covered_trade_dates", [])
+    day_count = len(covered_trade_dates) or 1
+    short = f"KPL接口{review['interface_total']}个，近{day_count}个交易日只读汇总"
+    return push_wechat("KPL接口情况汇总", content, module=MODULE, retry=True, short=short)
 
 
 def main() -> int:
@@ -864,7 +942,8 @@ def main() -> int:
         raise ValueError(f"unsupported command: {args.command}")
 
     vendor_report_path = Path(str(args.vendor_report)) if args.vendor_report else DEFAULT_VENDOR_REPORT
-    review = build_review(trade_date, source_dir, vendor_report_path)
+    covered_trade_dates = recent_trade_dates(trade_date, int(args.lookback_trade_days))
+    review = build_review(trade_date, covered_trade_dates, source_dir, vendor_report_path)
 
     if args.write:
         json_path, markdown_path = write_outputs(review)
@@ -874,10 +953,15 @@ def main() -> int:
         print(build_markdown(review))
 
     if args.push:
+        should_push, reason = should_push_report(trade_date, int(args.push_min_trade_days))
+        if not should_push:
+            print(f"push_skipped={reason}")
+            return 0
         pushed = push_report(review)
         print(f"push_ok={str(pushed).lower()}")
         if not pushed:
             return 1
+        mark_report_pushed(trade_date, covered_trade_dates)
 
     return 0
 

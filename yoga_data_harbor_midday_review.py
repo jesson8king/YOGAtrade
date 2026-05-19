@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Sequence, TypedDict
 
-from jaeger_core import safe_json_save
+from jaeger_core import push_wechat, safe_json_save
 from yoga_runtime import write_task_status
 from yoga_data_harbor_daily_review import (
     MorningBiddingRow,
@@ -160,6 +160,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("command", choices=("build",))
     parser.add_argument("--date", required=False)
     parser.add_argument("--write", action="store_true")
+    parser.add_argument("--push", action="store_true")
     return parser.parse_args(list(argv))
 
 
@@ -1159,14 +1160,23 @@ def main(argv: Sequence[str]) -> int:
     markdown_text, summary, warnings = render_markdown(context, extra)
     if args.write:
         outputs = write_outputs(date_key, markdown_text, summary)
+        push_ok = None
+        if args.push:
+            push_ok = push_wechat(
+                f"数据港午间复盘 | {date_key}",
+                markdown_text,
+                module=MODULE,
+            )
         write_task_status(
-            "partial_success" if warnings else "success",
+            "partial_success" if warnings or push_ok is False else "success",
             f"built data harbor midday review for {date_key}",
             markdown_path=outputs["markdown_path"],
             summary_path=outputs["summary_path"],
             session="midday",
             degradation_level=summary.get("degradation_level", "unknown"),
             warnings=warnings,
+            push_requested=bool(args.push),
+            push_ok=push_ok,
         )
         print(json.dumps(outputs, ensure_ascii=False))
         return 0

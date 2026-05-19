@@ -103,7 +103,7 @@ SCHEDULE = [
     ("09:24", "叙事确认(竞价)",  "intel",  "narrative-confirm"),  # V14.1: 竞价叙事确认
     ("09:24", "DaBanList探针",    "direct", "kpl_dabanlist_smoke.py"),
     # Critical open-window manual alerts: keep enabled and first within same-minute slots.
-    ("09:26", "KPL锁王预警", "direct", "kpl_lock_king_live_guard.py run --phase LOCK_WATCH --write --no-push"),
+    ("09:26", "KPL锁王预警", "direct", "kpl_lock_king_live_guard.py run --phase LOCK_WATCH --write"),
     ("09:26", "次日确认",        "intel",  "nextday-confirm"),   # V14.1: 昨日龙头次日确认
     ("09:26", "KPL竞价裁决",       "intel",  "kpl-auction-judge"),    # V17.0: 与brain同slot但列表靠前确保先执行
     ("09:26", "KPL观察验收(竞价)", "direct", "kpl_observation_acceptance.py confirm --stage auction --write"),
@@ -119,41 +119,41 @@ SCHEDULE = [
     ("09:15", "KPL竞价预热",       "intel",  "kpl-auction-warmup"),   # V15.0
     ("09:16", "KPL观察清单",       "direct", "kpl_observation_acceptance.py build-watchlist --write"),
     ("09:23", "KPL竞价快照",       "intel",  "kpl-auction-snapshot"), # V15.0
-    ("09:30", "开盘人工建议守护", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once --no-push"),
+    ("09:30", "开盘人工建议守护", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once"),
     ("09:30", "KPL采集启动",       "intel",  "kpl-collector-start"),  # V15.0
     ("15:05", "KPL采集汇总",       "intel",  "kpl-collector-stop"),   # V15.0
     ("15:10", "盘后复盘(V27)",      "direct", "kpl_post_review.py"),
     ("15:15", "KPL数据归档",       "intel",  "kpl-archive"),           # V18.1: KPL历史归档
     ("15:23", "KPL全量接口探针(收盘后)", "direct", "yoga_kpl_interface_deep_review.py probe --window post_close --write"),
-    ("15:36", "KPL接口深挖收盘汇总", "direct", "yoga_kpl_interface_deep_review.py build --write --push"),
+    ("15:36", "KPL接口两日汇总", "direct", "yoga_kpl_interface_deep_review.py build --write --push --lookback-trade-days 2 --push-min-trade-days 2"),
     # ("15:20", "共振雷达验证(V26)",  "direct", "kpl_intraday_tracker.py verify"),  # Disabled by user: reduce Fangtang push noise.
     ("15:10", "每日状态快照",       "intel",  "state-snapshot"),        # V20.1: 快照yoga_state+positions
 
-    ("09:20", "开盘人工建议竞价预判", "direct", "yoga_opening_manual_advice_guard.py run --phase auction --write --no-push"),
-    ("09:25", "开盘人工建议竞价定稿", "direct", "yoga_opening_manual_advice_guard.py run --phase auction --write --no-push"),
+    ("09:20", "开盘人工建议竞价预判", "direct", "yoga_opening_manual_advice_guard.py run --phase auction --write"),
+    ("09:25", "开盘人工建议竞价定稿", "direct", "yoga_opening_manual_advice_guard.py run --phase auction --write"),
     # ("09:30", "开盘监控",        "trade",  "morning"),  # 停用: 旧 Sentinel 推送噪音，保留开盘人工建议/KPL锁王
-    ("09:31", "KPL锁王形成提醒", "direct", "kpl_lock_king_live_guard.py run --phase LOCK_FORMING --write --no-push"),
-    ("09:32", "开盘人工建议守护(2)", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once --no-push"),
+    ("09:31", "KPL锁王形成提醒", "direct", "kpl_lock_king_live_guard.py run --phase LOCK_FORMING --write"),
+    ("09:32", "开盘人工建议守护(2)", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once"),
     ("09:33", "三主线证据包(早)", "direct", "yoga_three_line_evidence_builder.py build --trigger-time 09:33 --write"),
     ("09:34", "三主线AI裁决(早shadow)", "direct", "yoga_three_line_adjudicator.py run --trigger-time 09:33 --write"),
-    ("09:34", "开盘人工建议守护(3)", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once --no-push"),
-    ("09:35", "KPL锁王执行提醒", "direct", "kpl_lock_king_live_guard.py run --phase LOCK_EXECUTION --write --no-push"),
-    ("09:35", "三主线方糖闸门(早shadow)", "direct", "yoga_three_line_fangtang_guard.py run --trigger-time 09:33 --write"),
-    ("09:36", "开盘人工建议守护(4)", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once --no-push"),
+    ("09:34", "开盘人工建议守护(3)", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once"),
+    ("09:35", "KPL锁王执行提醒", "direct", "kpl_lock_king_live_guard.py run --phase LOCK_EXECUTION --write"),
+    ("09:35", "三主线方糖闸门(早shadow)", "direct", "yoga_three_line_fangtang_guard.py run --trigger-time 09:33 --allow-push --write"),
+    ("09:36", "开盘人工建议守护(4)", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once"),
     ("09:37", "三主线证据包(执行)", "direct", "yoga_three_line_evidence_builder.py build --trigger-time 09:37 --write"),
     ("09:38", "三主线AI裁决(执行shadow)", "direct", "yoga_three_line_adjudicator.py run --trigger-time 09:37 --write"),
-    ("09:38", "开盘人工建议守护(5)", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once --no-push"),
-    ("09:39", "三主线方糖闸门(执行shadow)", "direct", "yoga_three_line_fangtang_guard.py run --trigger-time 09:37 --write"),
-    ("09:40", "开盘人工建议守护(6)", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once --no-push"),
-    ("09:42", "开盘人工建议守护(7)", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once --no-push"),
-    ("09:44", "开盘人工建议守护(8)", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once --no-push"),
+    ("09:38", "开盘人工建议守护(5)", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once"),
+    ("09:39", "三主线方糖闸门(执行shadow)", "direct", "yoga_three_line_fangtang_guard.py run --trigger-time 09:37 --allow-push --write"),
+    ("09:40", "开盘人工建议守护(6)", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once"),
+    ("09:42", "开盘人工建议守护(7)", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once"),
+    ("09:44", "开盘人工建议守护(8)", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once"),
     ("09:45", "三主线证据包(收束)", "direct", "yoga_three_line_evidence_builder.py build --trigger-time 09:45 --write"),
     ("09:46", "KPL观察验收(分时)", "direct", "kpl_observation_acceptance.py confirm --stage minute --write"),
     ("09:46", "三主线AI裁决(收束shadow)", "direct", "yoga_three_line_adjudicator.py run --trigger-time 09:45 --write"),
-    ("09:47", "KPL锁王确认提醒", "direct", "kpl_lock_king_live_guard.py run --phase LOCK_CONFIRMED --write --no-push"),
-    ("09:48", "三主线方糖闸门(收束shadow)", "direct", "yoga_three_line_fangtang_guard.py run --trigger-time 09:45 --write"),
+    ("09:47", "KPL锁王确认提醒", "direct", "kpl_lock_king_live_guard.py run --phase LOCK_CONFIRMED --write"),
+    ("09:48", "三主线方糖闸门(收束shadow)", "direct", "yoga_three_line_fangtang_guard.py run --trigger-time 09:45 --allow-push --write"),
     ("09:50", "KPL观察验收(补跑)", "direct", "kpl_observation_acceptance.py confirm --stage minute-late --write"),
-    ("09:51", "KPL锁王确认补提醒", "direct", "kpl_lock_king_live_guard.py run --phase LOCK_CONFIRMED --write --no-push"),
+    ("09:51", "KPL锁王确认补提醒", "direct", "kpl_lock_king_live_guard.py run --phase LOCK_CONFIRMED --write"),
     ("09:52", "KPL全量接口探针(上午开盘)", "direct", "yoga_kpl_interface_deep_review.py probe --window morning_open --write"),
     # [V23.1精简] 龙头扫描: 14次→7次 (30min间隔足够)
     ("10:00", "龙头扫描",        "intel",  "leader-scan"),
@@ -163,6 +163,18 @@ SCHEDULE = [
     ("13:45", "龙头扫描",        "intel",  "leader-scan"),
     ("14:15", "龙头扫描",        "intel",  "leader-scan"),
     ("14:45", "龙头扫描",        "intel",  "leader-scan"),
+
+    # [V28.0 持仓盘中异动监控] factor_backtest sidecar, 接 DeepSeek + 方糖推送
+    # 推送门槛 conf>=0.65 且 action ∈ {exit,reduce,add,enter,drop};跨进程去重保证同票同异动当日只推 1 次
+    # 极度防噪:3 只持仓预计每天 0~2 次推送。如果某日推送 >3 条,先排查门槛是否被改。
+    ("09:35", "持仓盘中监控",     "direct", "factor_backtest/intraday_watch.py --date today"),
+    ("10:05", "持仓盘中监控",     "direct", "factor_backtest/intraday_watch.py --date today"),
+    ("10:35", "持仓盘中监控",     "direct", "factor_backtest/intraday_watch.py --date today"),
+    ("11:05", "持仓盘中监控",     "direct", "factor_backtest/intraday_watch.py --date today"),
+    ("13:35", "持仓盘中监控",     "direct", "factor_backtest/intraday_watch.py --date today"),
+    ("14:05", "持仓盘中监控",     "direct", "factor_backtest/intraday_watch.py --date today"),
+    ("14:50", "持仓盘中监控(尾盘)","direct", "factor_backtest/intraday_watch.py --date today"),
+    ("15:03", "盘中异动真值回填", "direct", "factor_backtest/intraday_truth_loop.py --date today"),
 
     # [V23.2修复] 盘中体检: 原tick串行调用monitor+resonance+watchdog导致超时(18次/天)
     # 拆分为3个独立任务并行调度，各自超时互不影响
@@ -238,14 +250,15 @@ SCHEDULE = [
     ("20:12", "持仓回测(V20.2)",  "intel",  "position-backtest"),  # V20.2: 持仓周期回测
     ("20:17", "回测聚合(V20.2)",  "intel",  "backtest-hub"),        # V20.2: 统一聚合+策略权重
     ("20:19", "数据契约校验(P0)",  "intel",  "schema-guard"),        # P0: track schema contract guard
-    ("19:30", "数据港每日复盘",    "direct", "yoga_data_harbor_daily_review.py build --stage first --write"),  # 准时首版；允许缺少后续晚到证据
+    ("19:30", "数据港每日复盘",    "direct", "yoga_data_harbor_daily_review.py build --stage first --write --push"),  # 准时首版；允许缺少后续晚到证据
     # ("20:20", "晚间战报(V17.2)",  "intel",  "evening-report"),  # 停用: 用户要求关闭 20:20 evening-report
     ("20:22", "SBVB影子扫描",     "intel",  "sbvb-shadow"),       # SBVB: after sector_rotation is available
-    ("20:30", "数据港每日复盘(刷新)", "direct", "yoga_data_harbor_daily_review.py build --stage refresh --write"),  # 晚到证据补齐后覆盖同日复盘
+    ("20:30", "数据港每日复盘(刷新)", "direct", "yoga_data_harbor_daily_review.py build --stage refresh --write --push"),  # 晚到证据补齐后覆盖同日复盘
     ("20:32", "加速进化影子账本",  "direct", "yoga_accelerated_evolution.py build --write"),  # 数据港样本 → T+1/T+2 影子收益闭环
     ("20:34", "加速进化验收看板",  "direct", "yoga_accelerated_evolution_dashboard.py build --write"),  # 多日汇总胜率/回撤/来源有效性
     ("20:35", "数据港晚间AI观察",  "direct", "yoga_data_harbor_55_analysis.py build --write --push"),  # 读取 refresh 复盘，输出次日观察与方糖推送
     ("20:36", "KPL锁王执行线账本", "direct", "kpl_lock_king_execution_ledger.py build --write"),  # 锁王执行证据/成交真值待回填
+    ("20:37", "三主线统一真值账本", "direct", "yoga_truth_ledger.py build --write"),
     ("20:38", "三主线AI裁决验收", "direct", "yoga_three_line_adjudication_backtest.py build --write"),
     ("20:42", "数据港AI准确率报告", "direct", "yoga_data_harbor_ai_accuracy_report.py build --write"),  # 聚合午间/晚间真实留样，自动更新只读评分面板
     ("16:35", "概念板块缓存(V14.1)", "intel",  "concept-cache"),
@@ -298,7 +311,7 @@ SCHEDULE = [
     ("11:31", "数据港午间数据口刷新", "direct", "yoga_data_port_observer.py build --observer-window midday_pre_review --ts-code AUTO --freq 1MIN --stock-id AUTO"),
     ("11:33", "午间快讯雷达留痕", "direct", "jaeger_intraday_radar.py --no-push"),
     ("11:34", "KPL板块竞价午间留痕", "direct", "kaipanla_collector.py sector_auction"),
-    ("11:35", "数据港午间观察版", "direct", "yoga_data_harbor_midday_review.py build --write"),
+    ("11:35", "数据港午间观察版", "direct", "yoga_data_harbor_midday_review.py build --write --push"),
     ("11:40", "数据港午间AI观察", "direct", "yoga_data_harbor_midday_55_analysis.py build --write --push"),
     ("13:05", "KPL全量接口探针(下午开盘)", "direct", "yoga_kpl_interface_deep_review.py probe --window afternoon_open --write"),
     ("14:33", "Tushare分钟价量确认", "direct", "yoga_data_port_adapters_tushare_rt.py build --from-accelerated-watch-set --freq 1MIN"),
@@ -450,44 +463,47 @@ TASK_TIMEOUT = {
     "signal-enrich": 600,      # V23 信号富化 10min
     "schema-guard": 90,        # P0 数据契约校验 1.5min
     "kpl_intraday_tracker.py verify": 120,  # V26 共振雷达验证 2min
-    "yoga_data_harbor_daily_review.py build --write": 120,
+    "yoga_data_harbor_daily_review.py build --stage first --write --push": 120,
+    "yoga_data_harbor_daily_review.py build --stage refresh --write --push": 120,
     "kpl_http_realtime_smoke.py": 90,
     "yoga_kpl_interface_deep_review.py probe --window morning_open --write": 1200,
     "yoga_kpl_interface_deep_review.py probe --window afternoon_open --write": 1200,
     "yoga_kpl_interface_deep_review.py probe --window post_close --write": 1200,
-    "yoga_kpl_interface_deep_review.py build --write --push": 180,
+    "yoga_kpl_interface_deep_review.py build --write --push --lookback-trade-days 2 --push-min-trade-days 2": 180,
     "yoga_data_port_observer.py build --observer-window midday_pre_review --ts-code AUTO --freq 1MIN --stock-id AUTO": 150,
     "jaeger_intraday_radar.py --no-push": 120,
     "kaipanla_collector.py sector_auction": 60,
-    "yoga_data_harbor_midday_review.py build --write": 120,
+    "yoga_data_harbor_midday_review.py build --write --push": 120,
     "yoga_data_harbor_midday_55_analysis.py build --write --push": 180,
     "yoga_data_harbor_55_analysis.py build --write --push": 180,
     "yoga_data_harbor_ai_accuracy_report.py build --write": 120,
     "yoga_accelerated_evolution.py build --write": 120,
     "yoga_accelerated_evolution_dashboard.py build --write": 120,
     "kpl_lock_king_execution_ledger.py build --write": 90,
+    "yoga_truth_ledger.py build --write": 120,
     "yoga_data_port_adapters_tushare_rt.py build --from-accelerated-watch-set --freq 1MIN": 90,
-    "yoga_opening_manual_advice_guard.py run --phase auction --write --no-push": 120,
+    "factor_backtest/intraday_truth_loop.py --date today": 120,
+    "yoga_opening_manual_advice_guard.py run --phase auction --write": 120,
     "yoga_opening_manual_advice_guard.py run --phase opening --write": 1080,
-    "yoga_opening_manual_advice_guard.py run --phase opening --write --once --no-push": 120,
+    "yoga_opening_manual_advice_guard.py run --phase opening --write --once": 120,
     "yoga_three_line_evidence_builder.py build --trigger-time 09:33 --write": 90,
     "yoga_three_line_adjudicator.py run --trigger-time 09:33 --write": 90,
-    "yoga_three_line_fangtang_guard.py run --trigger-time 09:33 --write": 60,
+    "yoga_three_line_fangtang_guard.py run --trigger-time 09:33 --allow-push --write": 60,
     "yoga_three_line_evidence_builder.py build --trigger-time 09:37 --write": 90,
     "yoga_three_line_adjudicator.py run --trigger-time 09:37 --write": 90,
-    "yoga_three_line_fangtang_guard.py run --trigger-time 09:37 --write": 60,
+    "yoga_three_line_fangtang_guard.py run --trigger-time 09:37 --allow-push --write": 60,
     "yoga_three_line_evidence_builder.py build --trigger-time 09:45 --write": 90,
     "yoga_three_line_adjudicator.py run --trigger-time 09:45 --write": 90,
-    "yoga_three_line_fangtang_guard.py run --trigger-time 09:45 --write": 60,
+    "yoga_three_line_fangtang_guard.py run --trigger-time 09:45 --allow-push --write": 60,
     "yoga_three_line_adjudication_backtest.py build --write": 90,
     "kpl_observation_acceptance.py build-watchlist --write": 90,
     "kpl_observation_acceptance.py confirm --stage auction --write": 120,
     "kpl_observation_acceptance.py confirm --stage minute --write": 120,
     "kpl_observation_acceptance.py confirm --stage minute-late --write": 120,
-    "kpl_lock_king_live_guard.py run --phase LOCK_WATCH --write --no-push": 90,
-    "kpl_lock_king_live_guard.py run --phase LOCK_FORMING --write --no-push": 90,
-    "kpl_lock_king_live_guard.py run --phase LOCK_EXECUTION --write --no-push": 90,
-    "kpl_lock_king_live_guard.py run --phase LOCK_CONFIRMED --write --no-push": 90,
+    "kpl_lock_king_live_guard.py run --phase LOCK_WATCH --write": 90,
+    "kpl_lock_king_live_guard.py run --phase LOCK_FORMING --write": 90,
+    "kpl_lock_king_live_guard.py run --phase LOCK_EXECUTION --write": 90,
+    "kpl_lock_king_live_guard.py run --phase LOCK_CONFIRMED --write": 90,
 
       # 隔夜新闻采集 2min  # P12 资金合力 3min     # P9 逻辑线选股 2min # 研报生成 3min
 }
@@ -502,19 +518,20 @@ TASK_DEPS = {
     "confluence": "pipeline",      # V22: 汇合引擎 依赖 管线(河流3)
     "distill-correct": "brain-eve",  # V23: 纠偏依赖晚场决策完成
     "yoga_accelerated_evolution.py build --write": "yoga_data_harbor_daily_review.py build --stage refresh --write",
-    "yoga_data_harbor_midday_55_analysis.py build --write --push": "yoga_data_harbor_midday_review.py build --write",
-    "yoga_data_harbor_55_analysis.py build --write --push": "yoga_data_harbor_daily_review.py build --stage refresh --write",
+    "yoga_data_harbor_midday_55_analysis.py build --write --push": "yoga_data_harbor_midday_review.py build --write --push",
+    "yoga_data_harbor_55_analysis.py build --write --push": "yoga_data_harbor_daily_review.py build --stage refresh --write --push",
     "yoga_data_harbor_ai_accuracy_report.py build --write": "yoga_data_harbor_55_analysis.py build --write --push",
-    "yoga_kpl_interface_deep_review.py build --write --push": "yoga_kpl_interface_deep_review.py probe --window post_close --write",
+    "yoga_kpl_interface_deep_review.py build --write --push --lookback-trade-days 2 --push-min-trade-days 2": "yoga_kpl_interface_deep_review.py probe --window post_close --write",
     "yoga_accelerated_evolution_dashboard.py build --write": "yoga_accelerated_evolution.py build --write",
     "kpl_lock_king_execution_ledger.py build --write": "yoga_accelerated_evolution_dashboard.py build --write",
+    "yoga_truth_ledger.py build --write": "kpl_lock_king_execution_ledger.py build --write",
     "yoga_three_line_adjudicator.py run --trigger-time 09:33 --write": "yoga_three_line_evidence_builder.py build --trigger-time 09:33 --write",
-    "yoga_three_line_fangtang_guard.py run --trigger-time 09:33 --write": "yoga_three_line_adjudicator.py run --trigger-time 09:33 --write",
+    "yoga_three_line_fangtang_guard.py run --trigger-time 09:33 --allow-push --write": "yoga_three_line_adjudicator.py run --trigger-time 09:33 --write",
     "yoga_three_line_adjudicator.py run --trigger-time 09:37 --write": "yoga_three_line_evidence_builder.py build --trigger-time 09:37 --write",
-    "yoga_three_line_fangtang_guard.py run --trigger-time 09:37 --write": "yoga_three_line_adjudicator.py run --trigger-time 09:37 --write",
+    "yoga_three_line_fangtang_guard.py run --trigger-time 09:37 --allow-push --write": "yoga_three_line_adjudicator.py run --trigger-time 09:37 --write",
     "yoga_three_line_adjudicator.py run --trigger-time 09:45 --write": "yoga_three_line_evidence_builder.py build --trigger-time 09:45 --write",
-    "yoga_three_line_fangtang_guard.py run --trigger-time 09:45 --write": "yoga_three_line_adjudicator.py run --trigger-time 09:45 --write",
-    "yoga_three_line_adjudication_backtest.py build --write": "kpl_lock_king_execution_ledger.py build --write",
+    "yoga_three_line_fangtang_guard.py run --trigger-time 09:45 --allow-push --write": "yoga_three_line_adjudicator.py run --trigger-time 09:45 --write",
+    "yoga_three_line_adjudication_backtest.py build --write": "yoga_truth_ledger.py build --write",
 }
 
 TASK_DEP_ARTIFACTS = {
@@ -525,15 +542,15 @@ TASK_DEP_ARTIFACTS = {
     "yoga_data_port_observer.py build --observer-window midday_pre_review --ts-code AUTO --freq 1MIN --stock-id AUTO": ["track/daily_market_data_port_summary_{date}.json"],
     "jaeger_intraday_radar.py --no-push": ["track/intraday_alert_{date}.json"],
     "kaipanla_collector.py sector_auction": ["track/kaipanla/sector_auction_{date}.json"],
-    "yoga_data_harbor_midday_review.py build --write": ["track/data_harbor_midday_review_{date}.json"],
+    "yoga_data_harbor_midday_review.py build --write --push": ["track/data_harbor_midday_review_{date}.json"],
     "yoga_data_harbor_midday_55_analysis.py build --write --push": ["track/data_harbor_midday_55_analysis_{date}.json"],
-    "yoga_data_harbor_daily_review.py build --stage refresh --write": ["track/data_harbor_daily_review_{date}.json"],
+    "yoga_data_harbor_daily_review.py build --stage refresh --write --push": ["track/data_harbor_daily_review_{date}.json"],
     "yoga_data_harbor_55_analysis.py build --write --push": ["track/data_harbor_55_analysis_{date}.json"],
     "yoga_data_harbor_ai_accuracy_report.py build --write": ["track/data_harbor_ai_accuracy_report_latest.json"],
     "yoga_kpl_interface_deep_review.py probe --window morning_open --write": ["track/kpl_interface_full_probe_{date}_morning_open.json"],
     "yoga_kpl_interface_deep_review.py probe --window afternoon_open --write": ["track/kpl_interface_full_probe_{date}_afternoon_open.json"],
     "yoga_kpl_interface_deep_review.py probe --window post_close --write": ["track/kpl_interface_full_probe_{date}_post_close.json"],
-    "yoga_kpl_interface_deep_review.py build --write --push": ["track/kpl_interface_deep_review_{date}.json"],
+    "yoga_kpl_interface_deep_review.py build --write --push --lookback-trade-days 2 --push-min-trade-days 2": ["track/kpl_interface_deep_review_{date}.json"],
 }
 
 ACCELERATION_PAUSED_METHODS = {
@@ -586,10 +603,7 @@ THREE_LINE_QUALIFICATION_PAUSED_METHODS: dict[str, str] = {
     "training-compile": "legacy_training_compile_waiting_for_three_line_promotion",
     "jaeger_judgement_backtest.py": "legacy_ai_judgement_backtest_waiting_for_three_line_promotion",
     "jaeger_intraday_radar.py --no-push": "legacy_intraday_radar_waiting_for_three_line_promotion",
-    "yoga_data_harbor_midday_55_analysis.py build --write --push": "standalone_ai_push_waiting_for_three_line_promotion",
-    "yoga_data_harbor_55_analysis.py build --write --push": "standalone_ai_push_waiting_for_three_line_promotion",
     "yoga_data_harbor_ai_accuracy_report.py build --write": "standalone_ai_report_waiting_for_three_line_promotion",
-    "yoga_kpl_interface_deep_review.py build --write --push": "standalone_kpl_push_waiting_for_three_line_promotion",
     "yoga_truth_recorder.py record": "legacy_training_sample_write_waiting_for_three_line_promotion",
     "yoga_shadow_quant_scorer.py": "legacy_shadow_quant_waiting_for_three_line_promotion",
     "yoga_xgb_trainer.py train": "legacy_model_training_waiting_for_three_line_promotion",
@@ -611,36 +625,38 @@ NEEDS_MARKET_DATA = {
     'yoga_data_port_observer.py build --observer-window midday_pre_review --ts-code AUTO --freq 1MIN --stock-id AUTO',
     'jaeger_intraday_radar.py --no-push',
     'kaipanla_collector.py sector_auction',
-    'yoga_data_harbor_midday_review.py build --write',
+    'yoga_data_harbor_midday_review.py build --write --push',
     'yoga_data_harbor_midday_55_analysis.py build --write --push',
     'yoga_kpl_interface_deep_review.py probe --window morning_open --write',
     'yoga_kpl_interface_deep_review.py probe --window afternoon_open --write',
     'yoga_kpl_interface_deep_review.py probe --window post_close --write',
-    'yoga_kpl_interface_deep_review.py build --write --push',
+    'yoga_kpl_interface_deep_review.py build --write --push --lookback-trade-days 2 --push-min-trade-days 2',
     'yoga_data_harbor_55_analysis.py build --write --push',
-    'yoga_data_harbor_daily_review.py build --write',
+    'yoga_data_harbor_daily_review.py build --stage first --write --push',
+    'yoga_data_harbor_daily_review.py build --stage refresh --write --push',
     'kpl_observation_acceptance.py build-watchlist --write',
     'kpl_observation_acceptance.py confirm --stage auction --write',
     'kpl_observation_acceptance.py confirm --stage minute --write',
     'kpl_observation_acceptance.py confirm --stage minute-late --write',
-    'kpl_lock_king_live_guard.py run --phase LOCK_WATCH --write --no-push',
-    'kpl_lock_king_live_guard.py run --phase LOCK_FORMING --write --no-push',
-    'kpl_lock_king_live_guard.py run --phase LOCK_EXECUTION --write --no-push',
-    'kpl_lock_king_live_guard.py run --phase LOCK_CONFIRMED --write --no-push',
+    'kpl_lock_king_live_guard.py run --phase LOCK_WATCH --write',
+    'kpl_lock_king_live_guard.py run --phase LOCK_FORMING --write',
+    'kpl_lock_king_live_guard.py run --phase LOCK_EXECUTION --write',
+    'kpl_lock_king_live_guard.py run --phase LOCK_CONFIRMED --write',
     'yoga_accelerated_evolution.py build --write',
     'kpl_lock_king_execution_ledger.py build --write',
-    'yoga_opening_manual_advice_guard.py run --phase auction --write --no-push',
+    'yoga_truth_ledger.py build --write',
+    'yoga_opening_manual_advice_guard.py run --phase auction --write',
     'yoga_opening_manual_advice_guard.py run --phase opening --write',
-    'yoga_opening_manual_advice_guard.py run --phase opening --write --once --no-push',
+    'yoga_opening_manual_advice_guard.py run --phase opening --write --once',
     'yoga_three_line_evidence_builder.py build --trigger-time 09:33 --write',
     'yoga_three_line_adjudicator.py run --trigger-time 09:33 --write',
-    'yoga_three_line_fangtang_guard.py run --trigger-time 09:33 --write',
+    'yoga_three_line_fangtang_guard.py run --trigger-time 09:33 --allow-push --write',
     'yoga_three_line_evidence_builder.py build --trigger-time 09:37 --write',
     'yoga_three_line_adjudicator.py run --trigger-time 09:37 --write',
-    'yoga_three_line_fangtang_guard.py run --trigger-time 09:37 --write',
+    'yoga_three_line_fangtang_guard.py run --trigger-time 09:37 --allow-push --write',
     'yoga_three_line_evidence_builder.py build --trigger-time 09:45 --write',
     'yoga_three_line_adjudicator.py run --trigger-time 09:45 --write',
-    'yoga_three_line_fangtang_guard.py run --trigger-time 09:45 --write',
+    'yoga_three_line_fangtang_guard.py run --trigger-time 09:45 --allow-push --write',
     'yoga_three_line_adjudication_backtest.py build --write',
 }
 

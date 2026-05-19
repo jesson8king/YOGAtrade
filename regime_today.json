@@ -1,25 +1,25 @@
 {
-  "detect_date": "20260518",
-  "detect_time": "20:16:01",
-  "regime_score": 41,
+  "detect_date": "20260519",
+  "detect_time": "20:10:31",
+  "regime_score": 49,
   "regime_type": "OSCILLATION",
   "regime": "OSCILLATION",
-  "score": 41,
+  "score": 49,
   "dimensions": {
     "index_trend": 9,
-    "breadth_trend": 0,
+    "breadth_trend": 5,
     "volume_trend": 8,
-    "volatility": 12,
+    "volatility": 10,
     "sector_rotation": 8,
-    "fund_flow": 4
+    "fund_flow": 9
   },
   "dimension_details": {
     "index_trend": "",
-    "breadth_trend": "均比38% 趋势↓",
-    "volume_trend": "量比1.15x",
-    "volatility": "ATR%:1.4% 收膨比:1.46",
-    "sector_rotation": "集中度28% 热点:元器件/软件服务",
-    "fund_flow": "融资9521亿(-0.2%近5日) | 量价1/5日偏多"
+    "breadth_trend": "均比32% 趋势↑",
+    "volume_trend": "量比1.11x",
+    "volatility": "ATR%:1.5% 收膨比:1.56",
+    "sector_rotation": "集中度28% 热点:软件服务/半导体",
+    "fund_flow": "融资9573亿(+0.6%近5日) | 量价2/5日偏多"
   },
   "adaptive_params": {
     "hunter_max_picks": 2,
@@ -35,5 +35,5 @@
   },
   "substate": "一般震荡",
   "substate_desc": "OSCILLATION/一般震荡",
-  "updated_by_state": "2026-05-18 20:16:05"
+  "updated_by_state": "2026-05-19 20:10:35"
 }

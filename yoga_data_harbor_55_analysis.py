@@ -23,9 +23,9 @@ from yoga_data_harbor_daily_review import OUTPUT_PATH, TRACK_PATH, atomic_write_
 SCHEMA_VERSION = "data_harbor_55_analysis_v1"
 MODULE = "DataHarbor55Analysis"
 EVENING_MODEL_CHAIN: tuple[tuple[str, str], ...] = (
-    ("kimi", "kimi-k2.5"),
-    ("qwen", "qwen-max"),
     ("deepseek", "deepseek-chat"),
+    ("qwen", "qwen-max"),
+    ("kimi", "kimi-k2.5"),
 )
 
 
@@ -63,6 +63,13 @@ class Checkpoint(TypedDict):
     check: str
 
 
+class EvidenceDigest(TypedDict):
+    close_summary: list[str]
+    diffusion_focus: list[str]
+    minute_rhythm: list[str]
+    data_health: list[str]
+
+
 class Evening55Output(TypedDict):
     schema_version: str
     date: str
@@ -79,6 +86,7 @@ class Evening55Output(TypedDict):
     abstain_reason: list[str]
     action_boundary: dict[str, Any]
     market_read: MarketRead
+    evidence_digest: EvidenceDigest
     continuation_judgments: list[ContinuationJudgment]
     key_samples: list[KeySample]
     next_day_checkpoints: list[Checkpoint]
@@ -343,9 +351,39 @@ def fallback_continuation(payload: dict[str, Any]) -> list[ContinuationJudgment]
 
 
 def fallback_key_samples(payload: dict[str, Any]) -> list[KeySample]:
+    raw_samples = [normalize_object_like(raw) for raw in payload.get("samples", [])]
+    selected_samples: list[dict[str, Any]] = []
+
+    anchor_sample = next(
+        (
+            item
+            for item in raw_samples
+            if "最强锚" in str(item.get("role", "")) or "市场最强锚" in str(item.get("role", ""))
+        ),
+        None,
+    )
+    if anchor_sample is not None:
+        selected_samples.append(anchor_sample)
+
+    diffusion_sample = next(
+        (
+            item
+            for item in raw_samples
+            if "持续性观察" in str(item.get("role", "")) or "扩散" in str(item.get("trigger", "")) or "扩散" in str(item.get("intraday", ""))
+        ),
+        None,
+    )
+    if diffusion_sample is not None and diffusion_sample is not anchor_sample:
+        selected_samples.append(diffusion_sample)
+
+    for item in raw_samples:
+        if item not in selected_samples:
+            selected_samples.append(item)
+        if len(selected_samples) >= 2:
+            break
+
     rows: list[KeySample] = []
-    for raw in payload.get("samples", [])[:2]:
-        item = normalize_object_like(raw)
+    for item in selected_samples[:2]:
         role_text = str(item.get("role", "观察样本"))
         if "最强" in role_text:
             role = "market_anchor"
@@ -368,6 +406,63 @@ def fallback_key_samples(payload: dict[str, Any]) -> list[KeySample]:
     return rows
 
 
+def select_brief_samples(payload: dict[str, Any]) -> list[dict[str, str]]:
+    selected = fallback_key_samples(payload)
+    rows: list[dict[str, str]] = []
+    for item in selected[:2]:
+        rows.append(
+            {
+                "name": str(item.get("name", "")),
+                "role": str(item.get("source_role", item.get("role", ""))),
+                "trigger": str(item.get("use", "")),
+                "close": str(item.get("confirm_condition", "")),
+            }
+        )
+    return rows
+
+
+def ensure_anchor_and_diffusion_samples(
+    current_samples: list[KeySample],
+    payload: dict[str, Any],
+) -> list[KeySample]:
+    fallback_samples = fallback_key_samples(payload)
+    if not fallback_samples:
+        return current_samples[:2]
+
+    merged: list[KeySample] = []
+    seen_names: set[str] = set()
+    for item in current_samples + fallback_samples:
+        name = str(item.get("name", "")).strip()
+        if not name or name in seen_names:
+            continue
+        merged.append(item)
+        seen_names.add(name)
+        if len(merged) >= 4:
+            break
+
+    anchor_sample = next((item for item in merged if str(item.get("role", "")) == "market_anchor"), None)
+    diffusion_sample = next(
+        (
+            item
+            for item in merged
+            if "持续性观察" in str(item.get("source_role", "")) or "扩散" in str(item.get("use", "")) or "扩散" in str(item.get("limitation", ""))
+        ),
+        None,
+    )
+
+    selected: list[KeySample] = []
+    if anchor_sample is not None:
+        selected.append(anchor_sample)
+    if diffusion_sample is not None and diffusion_sample is not anchor_sample:
+        selected.append(diffusion_sample)
+    for item in merged:
+        if item not in selected:
+            selected.append(item)
+        if len(selected) >= 2:
+            break
+    return selected[:2]
+
+
 def fallback_checkpoints(payload: dict[str, Any]) -> list[Checkpoint]:
     rows: list[Checkpoint] = []
     continuation_rows = payload.get("continuation", [])
@@ -381,6 +476,62 @@ def fallback_checkpoints(payload: dict[str, Any]) -> list[Checkpoint]:
         time_value = ("09:45", "10:30", "close")[index]
         rows.append({"time": time_value, "check": str(text)})
     return rows
+
+
+def build_evidence_digest(payload: dict[str, Any]) -> EvidenceDigest:
+    close_summary_payload = normalize_object_like(payload.get("close_summary", {}))
+    close_summary: list[str] = []
+    if close_summary_payload:
+        close_summary.append(
+            " / ".join(
+                [
+                    f"指数 {close_summary_payload.get('sh_pct', '未知')} {close_summary_payload.get('sz_pct', '未知')} {close_summary_payload.get('cy_pct', '未知')}",
+                    f"成交额 {close_summary_payload.get('turnover', '未知')}",
+                    f"涨跌家数 {close_summary_payload.get('up_count', '未知')}/{close_summary_payload.get('down_count', '未知')}",
+                    f"涨停家数 {close_summary_payload.get('limit_up_count', '未知')}",
+                ]
+            )
+        )
+        leading = normalize_string_list(close_summary_payload.get("leading_sectors", []))
+        lagging = normalize_string_list(close_summary_payload.get("lagging_sectors", []))
+        if leading:
+            close_summary.append(f"新闻收评强势方向: {', '.join(leading[:5])}")
+        if lagging:
+            close_summary.append(f"新闻收评承压方向: {', '.join(lagging[:4])}")
+
+    diffusion_focus: list[str] = []
+    for raw in payload.get("diffusion", [])[:3]:
+        item = normalize_object_like(raw)
+        name = str(item.get("sector_name", "")).strip()
+        direction_type = str(item.get("direction_type", "")).strip()
+        score = safe_float_value(item.get("score", 0.0))
+        reasons = normalize_string_list(item.get("reasons", []))
+        if name:
+            diffusion_focus.append(
+                f"{name} {direction_type or '扩散方向'} score={score:.1f} 理由={'；'.join(reasons[:3]) or '证据不足'}"
+            )
+
+    minute_rhythm: list[str] = []
+    for raw in payload.get("minute_segments", [])[:3]:
+        item = normalize_object_like(raw)
+        label = str(item.get("label", "")).strip()
+        start_time = str(item.get("start_time", "")).strip()
+        end_time = str(item.get("end_time", "")).strip()
+        return_pct = str(item.get("return_pct", "")).strip()
+        interpretation = str(item.get("interpretation", "")).strip()
+        amount_total = str(item.get("amount_total", "")).strip()
+        if label:
+            minute_rhythm.append(
+                f"{label} {start_time}-{end_time} 涨跌={return_pct or '未知'} 量能={amount_total or '未知'} 判断={interpretation or '证据不足'}"
+            )
+
+    data_health = [str(item) for item in payload.get("data_health_lines", [])[:3]]
+    return {
+        "close_summary": close_summary[:3],
+        "diffusion_focus": diffusion_focus[:3],
+        "minute_rhythm": minute_rhythm[:3],
+        "data_health": data_health,
+    }
 
 
 def build_compact_brief(payload: dict[str, Any]) -> dict[str, Any]:
@@ -398,16 +549,8 @@ def build_compact_brief(payload: dict[str, Any]) -> dict[str, Any]:
             }
         )
     sample_rows = []
-    for row in payload.get("samples", [])[:2]:
-        item = normalize_object_like(row)
-        sample_rows.append(
-            {
-                "name": str(item.get("name", "")),
-                "role": str(item.get("role", "")),
-                "trigger": str(item.get("trigger", "")),
-                "close": str(item.get("close", "")),
-            }
-        )
+    for item in select_brief_samples(payload):
+        sample_rows.append(item)
     scenario_rows = []
     for row in payload.get("scenarios", [])[:3]:
         item = normalize_object_like(row)
@@ -435,6 +578,7 @@ def build_compact_brief(payload: dict[str, Any]) -> dict[str, Any]:
         "baseline_ready": baseline_ready(payload),
         "market_strength": market_strength,
         "top_sectors": top_sector_rows,
+        "evidence_digest": build_evidence_digest(payload),
         "continuation": continuation_rows,
         "samples": sample_rows,
         "scenarios": scenario_rows,
@@ -460,9 +604,15 @@ def compact_brief_text(payload: dict[str, Any]) -> str:
     ) or "none"
     warning_text = " | ".join(brief["warnings"]) or "none"
     driver_text = " ; ".join(market_strength["drivers"]) or "none"
+    digest = brief["evidence_digest"]
+    close_text = " ; ".join(digest["close_summary"]) or "none"
+    diffusion_text = " ; ".join(digest["diffusion_focus"]) or "none"
+    minute_text = " ; ".join(digest["minute_rhythm"]) or "none"
+    health_text = " ; ".join(digest["data_health"]) or "none"
     return (
         f"stage={brief['stage']} degradation={brief['degradation_level']} baseline_ready={brief['baseline_ready']} "
         f"market={market_strength['label']} score={market_strength['score']:.1f} drivers={driver_text} "
+        f"close_summary={close_text} diffusion={diffusion_text} minute_rhythm={minute_text} data_health={health_text} "
         f"top_sectors={sector_text} continuation={continuation_text} "
         f"samples={sample_text} scenarios={scenario_text} warnings={warning_text}"
     )
@@ -478,6 +628,7 @@ def build_prompt(context: Evening55Context) -> str:
         "{\n"
         '  "market_read": {"label": "强|中性|弱|证据不足", "score": 0-100, "drivers": ["..."], '
         '"conclusion": "strong_continuation_candidate|selective_continuation_only|no_strong_continuation_claim|risk_only"},\n'
+        '  "evidence_digest": {"close_summary": ["..."], "diffusion_focus": ["..."], "minute_rhythm": ["..."], "data_health": ["..."]},\n'
         '  "continuation_judgments": [\n'
         '    {"name": "...", "classification": "continuation_candidate|divergence_candidate|risk_candidate", '
         '"confidence": 0-1, "priority": "primary_watch|bridge_watch|risk_watch", '
@@ -494,10 +645,11 @@ def build_prompt(context: Evening55Context) -> str:
         "}\n\n"
         "要求:\n"
         "1. 只使用给定证据，不要虚构额外数据。\n"
-        "2. 如果市场偏弱或证据退化，明确收缩判断，不给强延续。\n"
-        "3. continuation_judgments 最多 3 条，key_samples 最多 2 条，risk_controls 4-6 条。\n"
-        "4. drivers / positive_evidence / negative_evidence / checkpoints 用简洁中文短句。\n"
-        "5. blocked_paths 不要写进返回内容，动作边界由系统外层固定处理。"
+        "2. 如果市场偏弱或证据退化，明确收缩判断，不给强延续，但仍要保留完整复盘分析，不要把 continuation_judgments 清空。\n"
+        "3. evidence_digest 要把收盘结构、扩散方向、分钟节奏、数据健康各压成 1-3 条短句。\n"
+        "4. continuation_judgments 最多 3 条，key_samples 最多 2 条，risk_controls 4-6 条。\n"
+        "5. drivers / positive_evidence / negative_evidence / checkpoints 用简洁中文短句。\n"
+        "6. blocked_paths 不要写进返回内容，动作边界由系统外层固定处理。"
     )
 
 
@@ -570,6 +722,10 @@ def normalize_checkpoint(value: Any) -> Checkpoint:
 def failure_output(context: Evening55Context, reason: str) -> Evening55Output:
     warnings = [str(item) for item in context.payload.get("warnings", [])]
     profile = evening_accuracy_profile(context.payload)
+    risk_controls = [f"AI 分析未成功生成，本次晚间 AI 回退为确定性观察映射：{reason}"]
+    if profile.constraint_reason:
+        risk_controls = profile.constraint_reason + risk_controls
+    risk_controls = risk_controls + warnings
     return {
         "schema_version": SCHEMA_VERSION,
         "date": context.date_key,
@@ -589,33 +745,30 @@ def failure_output(context: Evening55Context, reason: str) -> Evening55Output:
             "allowed_use": "next_day_observation_and_validation",
             "blocked_paths": ["BUY", "AUTO_PASS", "AI Gate", "stock_pipeline"],
         },
-        "market_read": {
-            "label": "证据不足",
-            "score": 0.0,
-            "drivers": [f"AI 分析未成功生成: {reason}"],
-            "conclusion": "no_strong_continuation_claim",
-        },
-        "continuation_judgments": [],
-        "key_samples": [],
-        "next_day_checkpoints": [],
-        "risk_controls": ["不把 AI 缺席伪装成高概率延续判断。"] + profile.constraint_reason + warnings,
+        "market_read": fallback_market_read(context.payload),
+        "evidence_digest": build_evidence_digest(context.payload),
+        "continuation_judgments": fallback_continuation(context.payload),
+        "key_samples": fallback_key_samples(context.payload),
+        "next_day_checkpoints": fallback_checkpoints(context.payload),
+        "risk_controls": risk_controls,
         "input_warnings": warnings,
     }
 
 
 def call_structured_review(prompt: str, max_tokens: int) -> tuple[str | None, str | None]:
-    kimi_key = get_config("kimi_key")
-    if kimi_key:
-        raw = call_kimi(
+    deepseek_key = get_config("deepseek_key")
+    if deepseek_key:
+        raw, actual_model = _post_review_request(
+            DEEPSEEK_REVIEW_URL,
+            deepseek_key,
+            "deepseek-chat",
             prompt,
             timeout=120,
-            module=MODULE,
-            model="kimi-k2.5",
             max_tokens=max_tokens,
-            response_format={"type": "json_object"},
+            temperature=0.1,
         )
         if raw:
-            return raw, "kimi-k2.5"
+            return raw, actual_model or "deepseek-chat"
 
     qwen_key = get_config("qwen_key")
     if qwen_key:
@@ -631,19 +784,18 @@ def call_structured_review(prompt: str, max_tokens: int) -> tuple[str | None, st
         if raw:
             return raw, "qwen-max"
 
-    deepseek_key = get_config("deepseek_key")
-    if deepseek_key:
-        raw, actual_model = _post_review_request(
-            DEEPSEEK_REVIEW_URL,
-            deepseek_key,
-            "deepseek-chat",
+    kimi_key = get_config("kimi_key")
+    if kimi_key:
+        raw = call_kimi(
             prompt,
             timeout=120,
+            module=MODULE,
+            model="kimi-k2.5",
             max_tokens=max_tokens,
-            temperature=0.1,
+            response_format={"type": "json_object"},
         )
         if raw:
-            return raw, actual_model or "deepseek-chat"
+            return raw, "kimi-k2.5"
 
     return None, None
 
@@ -675,6 +827,7 @@ def deterministic_observation_output(context: Evening55Context, reason: str, act
             "blocked_paths": ["BUY", "AUTO_PASS", "AI Gate", "stock_pipeline"],
         },
         "market_read": fallback_market_read(context.payload),
+        "evidence_digest": build_evidence_digest(context.payload),
         "continuation_judgments": fallback_continuation(context.payload),
         "key_samples": fallback_key_samples(context.payload),
         "next_day_checkpoints": fallback_checkpoints(context.payload),
@@ -702,6 +855,13 @@ def build_analysis(context: Evening55Context) -> Evening55Output:
         "drivers": normalize_string_list(market_read_payload.get("drivers", [])),
         "conclusion": str(market_read_payload.get("conclusion", "no_strong_continuation_claim")),
     }
+    evidence_digest_payload = normalize_object_like(parsed.get("evidence_digest", {}))
+    evidence_digest = {
+        "close_summary": normalize_string_list(evidence_digest_payload.get("close_summary", [])),
+        "diffusion_focus": normalize_string_list(evidence_digest_payload.get("diffusion_focus", [])),
+        "minute_rhythm": normalize_string_list(evidence_digest_payload.get("minute_rhythm", [])),
+        "data_health": normalize_string_list(evidence_digest_payload.get("data_health", [])),
+    }
     continuation_judgments = [
         normalize_continuation(item) for item in normalize_object_list(parsed.get("continuation_judgments", []))[:3]
     ]
@@ -711,15 +871,25 @@ def build_analysis(context: Evening55Context) -> Evening55Output:
     input_warnings = [str(item) for item in context.payload.get("warnings", [])]
     if not market_read["drivers"]:
         market_read = fallback_market_read(context.payload)
+    if not any(evidence_digest.values()):
+        evidence_digest = build_evidence_digest(context.payload)
     if not continuation_judgments:
         continuation_judgments = fallback_continuation(context.payload)
     if not key_samples:
         key_samples = fallback_key_samples(context.payload)
+    key_samples = ensure_anchor_and_diffusion_samples(key_samples, context.payload)
     if not next_day_checkpoints:
         next_day_checkpoints = fallback_checkpoints(context.payload)
     if profile.mode == "abstain":
         market_read["conclusion"] = "risk_only"
-        continuation_judgments = []
+        continuation_judgments = [
+            {
+                **item,
+                "confidence": min(item["confidence"], profile.max_confidence),
+                "priority": "risk_watch",
+            }
+            for item in continuation_judgments
+        ]
         if not next_day_checkpoints:
             next_day_checkpoints = [{"time": "09:45", "check": "先看最强方向能否形成新增扩板，再决定是否继续观察。"}]
     elif profile.mode == "guarded":
@@ -765,6 +935,7 @@ def build_analysis(context: Evening55Context) -> Evening55Output:
             "blocked_paths": ["BUY", "AUTO_PASS", "AI Gate", "stock_pipeline"],
         },
         "market_read": market_read,
+        "evidence_digest": evidence_digest,
         "continuation_judgments": continuation_judgments,
         "key_samples": key_samples,
         "next_day_checkpoints": next_day_checkpoints,
@@ -800,6 +971,18 @@ def render_markdown(output: Evening55Output) -> str:
     if output["abstain_reason"]:
         lines.append(f"- 弃权原因：{'；'.join(output['abstain_reason'])}")
     lines.append("- 动作边界：本分析只用于次日观察和验证，不接入 `BUY / AUTO_PASS / AI Gate / stock_pipeline`。")
+    lines.append("")
+    lines.append("## 证据摘要")
+    for row in output["evidence_digest"]["close_summary"]:
+        lines.append(f"- 收盘结构：{row}")
+    for row in output["evidence_digest"]["diffusion_focus"]:
+        lines.append(f"- 扩散方向：{row}")
+    for row in output["evidence_digest"]["minute_rhythm"]:
+        lines.append(f"- 分钟节奏：{row}")
+    for row in output["evidence_digest"]["data_health"]:
+        lines.append(f"- 数据健康：{row}")
+    if not any(output["evidence_digest"].values()):
+        lines.append("- 当前缺少可稳定提炼的证据摘要。")
     lines.append("")
     lines.append("## 持续性判断")
     if output["continuation_judgments"]:

@@ -536,14 +536,54 @@ def _format_push_payload(result: Dict[str, Any]) -> Tuple[str, str, str]:
     return title, "\n".join(lines), short
 
 
+def _result_has_stale_feature_date(result: Dict[str, Any]) -> bool:
+    source_meta = result.get("source_meta", {})
+    if not isinstance(source_meta, dict):
+        return False
+    output_date = str(result.get("date") or "")
+    feature_date = str(source_meta.get("feature_date") or "")
+    return bool(output_date and feature_date and output_date != feature_date)
+
+
+def _apply_feature_date_guard(result: Dict[str, Any]) -> Dict[str, Any]:
+    if not _result_has_stale_feature_date(result):
+        return result
+
+    source_meta = result.get("source_meta", {})
+    if not isinstance(source_meta, dict):
+        raise TypeError("source_meta must be a dict when applying feature-date guard")
+    candidates = result.get("candidates", [])
+    if not isinstance(candidates, list):
+        raise TypeError("candidates must be a list when applying feature-date guard")
+
+    output_date = str(result.get("date") or "")
+    feature_date = str(source_meta.get("feature_date") or "")
+    stale_count = len(candidates)
+    guarded_meta = dict(source_meta)
+    guarded_meta["status"] = "data_stale"
+    guarded_meta["target_trade_date"] = output_date
+    guarded_meta["stale_reason"] = "feature_date_mismatch"
+    guarded_meta["stale_candidate_count"] = stale_count
+    guarded_meta["selected_count"] = 0
+
+    print(
+        f"[S7] 数据陈旧: target_trade_date={output_date} "
+        f"feature_date={feature_date} stale_candidate_count={stale_count}"
+    )
+    return {
+        **result,
+        "source_meta": guarded_meta,
+        "candidates": [],
+        "count": 0,
+    }
+
+
 def push_catalyst_result(result: Dict[str, Any]) -> bool:
     source_meta = result.get("source_meta", {})
     if not isinstance(source_meta, dict):
         source_meta = {}
-    output_date = str(result.get("date") or "")
-    feature_date = str(source_meta.get("feature_date") or "")
-    if output_date and feature_date and output_date != feature_date:
-        print(f"[S7] 方糖推送跳过: output_date={output_date} feature_date={feature_date}")
+    if str(source_meta.get("status") or "") == "data_stale":
+        print("[S7] 方糖推送跳过: data_stale")
         return False
 
     from jaeger_core import urgent_push_wechat
@@ -559,10 +599,8 @@ def push_catalyst_shadow_ready(result: Dict[str, Any]) -> bool:
     source_meta = result.get("source_meta", {})
     if not isinstance(source_meta, dict):
         source_meta = {}
-    output_date = str(result.get("date") or "")
-    feature_date = str(source_meta.get("feature_date") or "")
-    if not output_date or output_date != feature_date:
-        print(f"[S7] shadow_ready 推送跳过: output_date={output_date} feature_date={feature_date}")
+    if str(source_meta.get("status") or "") == "data_stale":
+        print("[S7] shadow_ready 推送跳过: data_stale")
         return False
 
     from yoga_catalyst_hunter_shadow import push_shadow_ready, run_shadow
@@ -709,6 +747,7 @@ def run_s7_for_date(target_date: str, backfill_mode: bool, push_enabled: bool) -
         "count": len(candidates),
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
+    result = _apply_feature_date_guard(result)
 
     save_path = os.path.join(TRACK_PATH, f"catalyst_hunter_{output_date}.json")
     with open(save_path, "w", encoding="utf-8") as handle:
@@ -716,9 +755,12 @@ def run_s7_for_date(target_date: str, backfill_mode: bool, push_enabled: bool) -
     print(f"[S7] 已保存: {save_path}")
 
     if push_enabled:
-        if not push_catalyst_result(result):
+        if str((result.get("source_meta") or {}).get("status") or "") == "data_stale":
+            print("[S7] 跳过方糖/影子: data_stale")
+        elif not push_catalyst_result(result):
             raise RuntimeError("S7CatalystHunter push failed")
-        push_catalyst_shadow_ready(result)
+        else:
+            push_catalyst_shadow_ready(result)
 
     return result
 

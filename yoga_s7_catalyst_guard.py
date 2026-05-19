@@ -46,13 +46,20 @@ def today_key() -> str:
     return datetime.now().strftime("%Y%m%d")
 
 
-def read_candidate_count(path: Path) -> int | None:
+def read_artifact(path: Path) -> dict[str, Any]:
     if not path.exists():
-        return None
+        return {}
     with path.open("r", encoding="utf-8") as file_obj:
         data = json.load(file_obj)
     if not isinstance(data, dict):
         raise TypeError(f"artifact root must be object: {path}")
+    return data
+
+
+def read_candidate_count(path: Path) -> int | None:
+    if not path.exists():
+        return None
+    data = read_artifact(path)
     candidates = data.get("candidates", [])
     if not isinstance(candidates, list):
         raise TypeError(f"artifact candidates must be list: {path}")
@@ -100,7 +107,14 @@ def build_decision(date_key: str, backfill_missing: bool, backfill_empty: bool, 
     output_path = TRACK_PATH / f"catalyst_hunter_{date_key}.json"
     existed_before = output_path.exists()
     if existed_before:
+        artifact = read_artifact(output_path)
+        source_meta = artifact.get("source_meta", {})
+        if not isinstance(source_meta, dict):
+            raise TypeError(f"artifact source_meta must be object: {output_path}")
+        artifact_status = str(source_meta.get("status") or "")
         count = read_candidate_count(output_path)
+        if artifact_status == "data_stale":
+            return GuardDecision(date_key, output_path, True, False, None, "data_stale", count, "artifact_feature_date_mismatch")
         if count and count > 0:
             return GuardDecision(date_key, output_path, True, False, None, "ok_with_candidates", count, "artifact_exists")
         if not backfill_empty:
@@ -112,6 +126,11 @@ def build_decision(date_key: str, backfill_missing: bool, backfill_empty: bool, 
         return GuardDecision(date_key, output_path, False, False, None, "missing", None, "artifact_missing")
 
     result = run_s7_catalyst(date_key, push_enabled)
+    artifact = read_artifact(output_path) if output_path.exists() else {}
+    source_meta = artifact.get("source_meta", {}) if artifact else {}
+    if artifact and not isinstance(source_meta, dict):
+        raise TypeError(f"artifact source_meta must be object: {output_path}")
+    artifact_status = str(source_meta.get("status") or "") if isinstance(source_meta, dict) else ""
     count = read_candidate_count(output_path) if output_path.exists() else None
     if result.returncode != 0:
         write_guard_event(
@@ -131,6 +150,8 @@ def build_decision(date_key: str, backfill_missing: bool, backfill_empty: bool, 
         raise RuntimeError(f"s7-catalyst rerun failed returncode={result.returncode}")
     if count is None:
         return GuardDecision(date_key, output_path, False, True, result.returncode, "rerun_no_artifact", None, "rerun_finished_without_artifact")
+    if artifact_status == "data_stale":
+        return GuardDecision(date_key, output_path, existed_before, True, result.returncode, "rerun_data_stale", count, "feature_date_mismatch")
     status = "rerun_ok_with_candidates" if count > 0 else "rerun_empty_candidates"
     reason = "empty_artifact_backfilled" if existed_before else "missing_artifact_backfilled"
     return GuardDecision(date_key, output_path, existed_before, True, result.returncode, status, count, reason)

@@ -70,8 +70,11 @@ def hard_filter(evidence: dict[str, Any]) -> dict[str, Any]:
 
     if not lines:
         blockers.append({"type": "three_lines_absent", "detail": "no primary source line is present"})
-    if not bool(freshness.get("all_within_sla")):
-        blockers.append({"type": "freshness_sla_failed", "detail": freshness})
+    freshness_grade = str(freshness.get("freshness_grade", "expired"))
+    if freshness_grade in {"expired", "missing"}:
+        blockers.append({"type": "freshness_expired", "detail": freshness})
+    elif freshness_grade == "stale":
+        warnings.append({"type": "freshness_stale_shadow_only", "detail": freshness})
     if str(auction.get("auction_payload_day_status", "unknown")) == "mismatched":
         blockers.append({"type": "auction_payload_day_mismatched", "detail": auction})
     if float_value(auction.get("auction_pct")) >= 9.0 and float_value(minute.get("close_0945_pct")) <= 2.0:
@@ -129,6 +132,7 @@ def deterministic_adjudication(evidence: dict[str, Any], filter_result: dict[str
     return {
         "adjudication_verdict": verdict,
         "historical_analog_hit_rate": hit_rate,
+        "shadow_priority_candidate": shadow_priority_candidate(evidence, filter_result),
         "reasons": reasons[:3],
         "invalidation_conditions": evidence.get("invalidation_predicates", []),
         "execution_risk": evidence.get("execution_difficulty", {}),
@@ -141,6 +145,50 @@ def deterministic_adjudication(evidence: dict[str, Any], filter_result: dict[str
         "manual_decision_only": True,
         "verdict_namespace": VERDICT_NAMESPACE,
         "ai_mode": "deterministic_shadow",
+    }
+
+
+def shadow_priority_candidate(evidence: dict[str, Any], filter_result: dict[str, Any]) -> dict[str, Any]:
+    state = str(filter_result.get("state", "MUST_BLOCK"))
+    if state == "MUST_BLOCK":
+        return {
+            "eligible": False,
+            "tier": "blocked",
+            "reason": "hard_filter_must_block",
+            "counts_for_promotion": False,
+        }
+    analogs = evidence.get("historical_analogs") if isinstance(evidence.get("historical_analogs"), dict) else {}
+    overlap = evidence.get("cross_line_overlap") if isinstance(evidence.get("cross_line_overlap"), dict) else {}
+    execution = evidence.get("execution_difficulty") if isinstance(evidence.get("execution_difficulty"), dict) else {}
+    hit_rate = float_value(analogs.get("hit_rate_t1"))
+    stop_rate = float_value(analogs.get("stop_2pct_rate"))
+    sample_count = int(float_value(analogs.get("k")))
+    independent_count = int(float_value(overlap.get("independent_evidence_count")))
+    execution_gap = execution.get("outstanding_execution_evidence_gap", [])
+    has_execution_gap = isinstance(execution_gap, list) and len(execution_gap) > 0
+    if sample_count >= 30 and hit_rate >= 0.6 and stop_rate <= 0.25:
+        tier = "multi_line_strong" if independent_count >= 2 else "single_line_strong"
+        return {
+            "eligible": True,
+            "tier": tier,
+            "reason": "shadow_candidate_only_execution_or_single_line_caps_official_verdict",
+            "counts_for_promotion": False,
+            "sample_count": sample_count,
+            "hit_rate_t1": hit_rate,
+            "stop_2pct_rate": stop_rate,
+            "independent_evidence_count": independent_count,
+            "execution_gap_present": has_execution_gap,
+        }
+    return {
+        "eligible": False,
+        "tier": "insufficient_shadow_strength",
+        "reason": "historical_strength_threshold_not_met",
+        "counts_for_promotion": False,
+        "sample_count": sample_count,
+        "hit_rate_t1": hit_rate,
+        "stop_2pct_rate": stop_rate,
+        "independent_evidence_count": independent_count,
+        "execution_gap_present": has_execution_gap,
     }
 
 
@@ -230,8 +278,19 @@ def adjudicate_one(evidence: dict[str, Any], ai_mode: str) -> dict[str, Any]:
             "source_lines": present_lines(evidence),
             "historical_analogs": evidence.get("historical_analogs"),
             "execution_difficulty": evidence.get("execution_difficulty"),
+            "data_freshness": evidence.get("data_freshness"),
         },
     }
+
+
+def freshness_grade_counts(records: list[dict[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for record in records:
+        evidence_ref = record.get("evidence_ref") if isinstance(record.get("evidence_ref"), dict) else {}
+        freshness = evidence_ref.get("data_freshness") if isinstance(evidence_ref.get("data_freshness"), dict) else {}
+        grade = str(freshness.get("freshness_grade", "unknown"))
+        counts[grade] = counts.get(grade, 0) + 1
+    return dict(sorted(counts.items()))
 
 
 def load_or_build_evidence(args: argparse.Namespace) -> dict[str, Any]:
@@ -250,14 +309,27 @@ def build_adjudication_payload(args: argparse.Namespace) -> dict[str, Any]:
     if not isinstance(evidences, list):
         raise TypeError("evidence payload must contain evidences list")
     records = [adjudicate_one(evidence, str(args.ai_mode)) for evidence in evidences if isinstance(evidence, dict)]
+    shadow_priority = [
+        record for record in records
+        if bool(((record.get("adjudication") or {}).get("shadow_priority_candidate") or {}).get("eligible"))
+    ]
+    shadow_priority_tiers: dict[str, int] = {}
+    for record in shadow_priority:
+        candidate = (record.get("adjudication") or {}).get("shadow_priority_candidate")
+        tier = str(candidate.get("tier", "unknown")) if isinstance(candidate, dict) else "unknown"
+        shadow_priority_tiers[tier] = shadow_priority_tiers.get(tier, 0) + 1
     trade_date = str(evidence_payload.get("trade_date") or args.date or today_key())
     summary = {
         "record_count": len(records),
         "high_priority_count": sum(1 for row in records if row.get("adjudication", {}).get("adjudication_verdict") == "HIGH_PRIORITY"),
+        "official_high_priority_count": sum(1 for row in records if row.get("adjudication", {}).get("adjudication_verdict") == "HIGH_PRIORITY"),
+        "shadow_priority_candidate_count": len(shadow_priority),
+        "shadow_priority_candidate_tier_counts": dict(sorted(shadow_priority_tiers.items())),
         "watch_count": sum(1 for row in records if row.get("adjudication", {}).get("adjudication_verdict") == "WATCH"),
         "invalidated_count": sum(1 for row in records if row.get("adjudication", {}).get("adjudication_verdict") == "INVALIDATED"),
         "no_action_count": sum(1 for row in records if row.get("adjudication", {}).get("adjudication_verdict") == "NO_ACTION"),
         "fangtang_push_allowed_count": sum(1 for row in records if bool(row.get("adjudication", {}).get("fangtang_push_allowed"))),
+        "freshness_grade_counts": freshness_grade_counts(records),
         "shadow_mode": True,
     }
     return {

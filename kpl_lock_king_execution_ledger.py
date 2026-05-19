@@ -35,6 +35,8 @@ sys.path.insert(0, str(BASE_PATH))
 
 from kpl_minute_lock_execution_review import execution_proxy_label
 from kpl_minute_lock_execution_review import is_queue_only
+from kpl_minute_lock_execution_review import quantile
+from kpl_minute_lock_execution_review import queue_fill_proxy_metrics
 from yoga_runtime import write_task_status
 
 
@@ -83,6 +85,16 @@ def latest_top1_artifact() -> Path:
     candidates = sorted(KAIPANLA_TRACK_PATH.glob("minute_confirmation_backtest_top1_historical_*.json"))
     if not candidates:
         raise FileNotFoundError("no minute_confirmation_backtest_top1_historical_*.json artifact found")
+    ranked: list[tuple[str, int, Path]] = []
+    for path in candidates:
+        match = re.fullmatch(r"minute_confirmation_backtest_top1_historical_(\d{8})_(\d{8})\.json", path.name)
+        if match is None:
+            continue
+        start, end = match.group(1), match.group(2)
+        span = (dt.datetime.strptime(end, "%Y%m%d") - dt.datetime.strptime(start, "%Y%m%d")).days
+        ranked.append((end, span, path))
+    if ranked:
+        return sorted(ranked)[-1][2]
     return candidates[-1]
 
 
@@ -118,7 +130,80 @@ def execution_bucket(event: dict[str, Any]) -> str:
     return "openable_pool"
 
 
-def event_row(event: dict[str, Any], source_path: Path) -> dict[str, Any]:
+def safe_queue_fill_proxy_metrics(event: dict[str, Any]) -> dict[str, float]:
+    trend_path = str(event.get("trend_path") or "")
+    if not trend_path:
+        return {}
+    return dict(queue_fill_proxy_metrics(event))
+
+
+def queue_proxy_thresholds(events: list[dict[str, Any]]) -> dict[str, Any]:
+    ratios: list[float] = []
+    for event in events:
+        if not bool(event.get("minute_lock_confirmed")) or not is_queue_only(event):
+            continue
+        metrics = safe_queue_fill_proxy_metrics(event)
+        if "early_volume_ratio" in metrics:
+            ratios.append(float_value(metrics["early_volume_ratio"]))
+    return {
+        "one_word_queue_p25": round(quantile(ratios, 0.25), 8),
+        "one_word_queue_p75": round(quantile(ratios, 0.75), 8),
+        "sample_count": len(ratios),
+        "min_sample_for_inference": MIN_SAMPLE_FOR_INFERENCE,
+    }
+
+
+def one_word_turnover_bucket(ratio: float | None, thresholds: dict[str, Any]) -> str:
+    if ratio is None:
+        return "one_word_missing_volume"
+    p25 = float_value(thresholds.get("one_word_queue_p25"))
+    p75 = float_value(thresholds.get("one_word_queue_p75"))
+    if ratio < p25:
+        return "one_word_low_turnover"
+    if ratio < p75:
+        return "one_word_medium_turnover"
+    return "one_word_high_turnover"
+
+
+def would_fill_proxy(event: dict[str, Any], bucket: str, proxy_label: str, thresholds: dict[str, Any]) -> dict[str, Any]:
+    metrics = safe_queue_fill_proxy_metrics(event)
+    ratio = metrics.get("early_volume_ratio")
+    if bucket == "not_minute_lock":
+        fill_proxy_tier = "not_minute_lock"
+        tier_computable = False
+        reason = "minute_lock_not_confirmed"
+    elif bucket == "openable_pool":
+        fill_proxy_tier = "openable_pool"
+        tier_computable = True
+        reason = "opened_or_loosened_below_limit_like_by_0945"
+    elif proxy_label == "one_word_queue":
+        fill_proxy_tier = one_word_turnover_bucket(ratio, thresholds)
+        tier_computable = ratio is not None
+        reason = "one_word_queue_requires_order_book_for_actual_fill"
+    else:
+        fill_proxy_tier = f"{proxy_label}_proxy"
+        tier_computable = ratio is not None
+        reason = "queue_proxy_lacks_order_book_and_actual_fill"
+    return {
+        "schema_version": "kpl_would_fill_proxy_v1",
+        "proxy_only": True,
+        "not_actual_fill": True,
+        "inference_allowed": False,
+        "would_fill": None,
+        "tier_computable": tier_computable,
+        "fill_proxy_tier": fill_proxy_tier,
+        "execution_proxy_label": proxy_label,
+        "early_volume": metrics.get("early_volume"),
+        "total_volume": metrics.get("total_volume"),
+        "early_volume_ratio": ratio,
+        "thresholds": thresholds,
+        "method": "09:30-09:45 early_volume_ratio tier; no order book, queue position, cancel data, or actual order fill.",
+        "reason": reason,
+        "missing_evidence": EXECUTION_EVIDENCE_GAP,
+    }
+
+
+def event_row(event: dict[str, Any], source_path: Path, thresholds: dict[str, Any]) -> dict[str, Any]:
     minute_metrics = event.get("minute_metrics") if isinstance(event.get("minute_metrics"), dict) else {}
     trend_outcome = event.get("trend_outcome") if isinstance(event.get("trend_outcome"), dict) else {}
     locked = bool(event.get("minute_lock_confirmed"))
@@ -148,6 +233,7 @@ def event_row(event: dict[str, Any], source_path: Path) -> dict[str, Any]:
         "execution_proxy": {
             "execution_bucket": bucket,
             "execution_proxy_label": proxy_label,
+            "would_fill_proxy": would_fill_proxy(event, bucket, proxy_label, thresholds),
             "queue_fill_inference_allowed": False,
             "openable_inference_ready": False,
             "evidence_gap": EXECUTION_EVIDENCE_GAP,
@@ -190,6 +276,16 @@ def count_by(rows: list[dict[str, Any]], key_path: tuple[str, str]) -> dict[str,
     return dict(sorted(counts.items()))
 
 
+def count_would_fill_buckets(rows: list[dict[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in rows:
+        execution_proxy = row.get("execution_proxy") if isinstance(row.get("execution_proxy"), dict) else {}
+        proxy = execution_proxy.get("would_fill_proxy") if isinstance(execution_proxy.get("would_fill_proxy"), dict) else {}
+        label = str(proxy.get("fill_proxy_tier", "unknown"))
+        counts[label] = counts.get(label, 0) + 1
+    return dict(sorted(counts.items()))
+
+
 def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
     locked = [row for row in rows if bool((row.get("strength_gate") or {}).get("minute_lock_confirmed"))]
     openable = [row for row in rows if (row.get("execution_proxy") or {}).get("execution_bucket") == "openable_pool"]
@@ -198,12 +294,18 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
         row for row in rows
         if (row.get("manual_execution_truth") or {}).get("attempted") is not None
     ]
+    proxy_ready = [
+        row for row in rows
+        if bool((((row.get("execution_proxy") or {}).get("would_fill_proxy") or {}).get("tier_computable")))
+    ]
     return {
         "total_candidates": len(rows),
         "minute_lock_count": len(locked),
         "queue_buy_uncertain_fill_count": len(queue),
         "openable_pool_count": len(openable),
         "openable_inference_ready": len(openable) >= MIN_SAMPLE_FOR_INFERENCE,
+        "would_fill_proxy_tier_computable_count": len(proxy_ready),
+        "would_fill_proxy_tier_counts": count_would_fill_buckets(rows),
         "manual_attempt_truth_count": len(actual_attempts),
         "actual_fill_truth_ready": False,
         "execution_bucket_counts": count_by(rows, ("execution_proxy", "execution_bucket")),
@@ -218,7 +320,9 @@ def build_payload(input_path: Path) -> dict[str, Any]:
     events = source.get("events")
     if not isinstance(events, list):
         events = []
-    rows = [event_row(event, input_path) for event in events if isinstance(event, dict)]
+    typed_events = [event for event in events if isinstance(event, dict)]
+    thresholds = queue_proxy_thresholds(typed_events)
+    rows = [event_row(event, input_path, thresholds) for event in typed_events]
     return {
         "schema_version": SCHEMA_VERSION,
         "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
@@ -240,6 +344,7 @@ def build_payload(input_path: Path) -> dict[str, Any]:
             "This ledger records KPL Lock King execution evidence only.",
             "manual_execution_truth is intentionally empty until the user records actual order attempts and fills.",
             "queue_buy_uncertain_fill is not actual fill probability.",
+            "would_fill_proxy is a per-row buyability proxy and must not be treated as actual fill truth.",
             "No BUY, AUTO_PASS, AI Gate, or broker action is connected.",
         ],
     }

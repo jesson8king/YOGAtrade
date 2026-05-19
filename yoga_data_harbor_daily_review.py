@@ -22,7 +22,7 @@ TRACK_PATH = BASE_PATH / "track"
 OUTPUT_PATH = BASE_PATH / "output"
 sys.path.insert(0, str(BASE_PATH))
 
-from jaeger_core import safe_json_save
+from jaeger_core import push_wechat, safe_json_save
 from yoga_runtime import write_task_status
 
 
@@ -307,6 +307,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--date", required=False)
     parser.add_argument("--stage", choices=("first", "refresh"), default="refresh", required=False)
     parser.add_argument("--write", action="store_true")
+    parser.add_argument("--push", action="store_true")
     return parser.parse_args(list(argv))
 
 
@@ -3216,6 +3217,11 @@ def write_outputs(date_key: str, markdown_text: str, summary: dict[str, Any]) ->
     }
 
 
+def log(message: str) -> None:
+    timestamp = datetime.now().strftime("%H:%M:%S")
+    print(f"[{timestamp}][{MODULE}] {message}")
+
+
 def main(argv: Sequence[str]) -> int:
     args = parse_args(argv)
     date_key = resolve_date_key(args.date)
@@ -3223,7 +3229,17 @@ def main(argv: Sequence[str]) -> int:
     markdown_text, summary, warnings = render_markdown(context)
     if args.write:
         outputs = write_outputs(date_key, markdown_text, summary)
-        status_name = "partial_success" if warnings else "success"
+        push_ok = None
+        if args.push:
+            stage_label = "刷新" if str(args.stage) == "refresh" else "首版"
+            log(f"📱 推送中: 数据港晚间复盘({stage_label}) | {date_key}")
+            push_ok = push_wechat(
+                f"数据港晚间复盘({stage_label}) | {date_key}",
+                markdown_text,
+                module=MODULE,
+            )
+            log("✅ 推送成功" if push_ok else "❌ 推送失败")
+        status_name = "partial_success" if warnings or push_ok is False else "success"
         write_task_status(
             status_name,
             f"built data harbor daily review for {date_key}",
@@ -3232,6 +3248,8 @@ def main(argv: Sequence[str]) -> int:
             stage=args.stage,
             degradation_level=summary.get("degradation_level", "unknown"),
             warnings=warnings,
+            push_requested=bool(args.push),
+            push_ok=push_ok,
         )
         print(json.dumps(outputs, ensure_ascii=False))
         return 0

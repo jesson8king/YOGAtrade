@@ -181,7 +181,7 @@ def normalize_symbol_to_ts_code(symbol: str) -> str:
     return f"{code}.SZ"
 
 
-def load_kpl_static_concept_map() -> dict[str, set[str]]:
+def load_kpl_static_concept_map(protected_names: set[str]) -> dict[str, set[str]]:
     path = cfg.REPO_DIR / "data" / "kpl_concepts 2.csv"
     if not path.exists():
         return {}
@@ -195,8 +195,9 @@ def load_kpl_static_concept_map() -> dict[str, set[str]]:
             concept_text = str(row.get("完整概念", ""))
             for concept_name in [item.strip() for item in concept_text.split("、") if item.strip()]:
                 result.setdefault(concept_name, set()).add(ts_code)
-                if not concept_name.endswith("概念"):
-                    result.setdefault(f"{concept_name}概念", set()).add(ts_code)
+                alias_name = f"{concept_name}概念"
+                if not concept_name.endswith("概念") and concept_name not in protected_names and alias_name not in protected_names:
+                    result.setdefault(alias_name, set()).add(ts_code)
     return result
 
 
@@ -218,22 +219,32 @@ def load_kpl_sector_member_map() -> dict[str, set[str]]:
     return result
 
 
-def merge_concept_maps(*maps: dict[str, set[str]]) -> dict[str, set[str]]:
+def overlay_concept_maps(*maps: dict[str, set[str]]) -> dict[str, set[str]]:
     merged: dict[str, set[str]] = {}
     for item in maps:
         for sector_name, ts_codes in item.items():
             if not sector_name or not ts_codes:
                 continue
-            merged.setdefault(sector_name, set()).update(ts_codes)
+            merged.setdefault(sector_name, set(ts_codes))
     return merged
 
 
 def load_t2_stock_map() -> dict[str, set[str]]:
-    return merge_concept_maps(
-        load_concept_stock_map(),
-        load_kpl_static_concept_map(),
-        load_kpl_sector_member_map(),
-    )
+    concept_map = load_concept_stock_map()
+    kpl_sector_map = load_kpl_sector_member_map()
+    protected_names = set(concept_map) | set(kpl_sector_map)
+    kpl_static_map = load_kpl_static_concept_map(protected_names)
+    return overlay_concept_maps(kpl_sector_map, kpl_static_map, concept_map)
+
+
+def load_t2_cache_metadata() -> dict[str, Any]:
+    if not cfg.T2_KPL_SECTOR_MEMBERS_PATH.exists():
+        return {}
+    cache = read_json(cfg.T2_KPL_SECTOR_MEMBERS_PATH)
+    return {
+        "trade_date": cache.get("trade_date"),
+        "truncated_sector_count": cache.get("truncated_sector_count", 0),
+    }
 
 
 def load_ths_index_name_map() -> dict[str, str]:
@@ -541,6 +552,7 @@ def build_t2_triggers(
 ) -> tuple[pd.DataFrame, list[str]]:
     sector_ranks = build_t2_sector_rank_frame(start_date, end_date)
     concept_map = load_t2_stock_map()
+    cache_metadata = load_t2_cache_metadata()
     warnings: list[str] = []
     unmapped_sectors: set[str] = set()
     records: list[dict[str, Any]] = []
@@ -557,6 +569,16 @@ def build_t2_triggers(
             "T2 dense rank history missing "
             f"{len(missing_dense_dates)}/{len(expected_dates)} trade days: "
             + ",".join(missing_dense_dates[:5])
+        )
+    if cache_metadata.get("trade_date"):
+        warnings.append(
+            "T2 sector membership snapshot="
+            f"{cache_metadata['trade_date']} introduces time-point inconsistency"
+        )
+    if int(cache_metadata.get("truncated_sector_count") or 0) > 0:
+        warnings.append(
+            "T2 sector membership cache has "
+            f"{cache_metadata['truncated_sector_count']} truncated sectors"
         )
 
     trigger_frames = [
@@ -601,7 +623,7 @@ def build_t2_triggers(
     if unmapped_sectors:
         warnings.append(
             "T2 skipped "
-            f"{len(unmapped_sectors)} sectors missing concept mapping"
+            f"{len(unmapped_sectors)} THS internal index sectors outside concept universe"
         )
     if not records:
         return pd.DataFrame(columns=["trigger", "ts_code", "trigger_date", "close_t", "sector"]), warnings
@@ -728,6 +750,27 @@ def parse_kpl_sector_members(payload: dict[str, Any]) -> list[dict[str, str]]:
     return members
 
 
+def fetch_kpl_sector_members(
+    client: Any,
+    plate_id: str,
+    limit: int,
+    trade_date_text: str,
+) -> tuple[list[dict[str, str]], bool]:
+    members_by_code: dict[str, dict[str, str]] = {}
+    page_index = 0
+    while True:
+        payload = client.get_sector_stock_list(plate_id, limit, page_index, "0925", "1500", trade_date_text)
+        page_members = parse_kpl_sector_members(payload or {})
+        for member in page_members:
+            members_by_code[member["ts_code"]] = member
+        if len(page_members) < limit:
+            return list(members_by_code.values()), False
+        next_page_index = page_index + limit
+        if next_page_index == page_index:
+            return list(members_by_code.values()), True
+        page_index = next_page_index
+
+
 def build_kpl_sector_members_cache(
     trade_date: str,
     limit: int,
@@ -744,17 +787,19 @@ def build_kpl_sector_members_cache(
 
     cache_sectors: dict[str, Any] = {}
     failed: list[dict[str, str]] = []
+    truncated: list[dict[str, Any]] = []
     trade_date_text = f"{trade_date[:4]}-{trade_date[4:6]}-{trade_date[6:8]}"
     for index, sector in enumerate(sectors, start=1):
         plate_id = sector["plate_id"]
-        payload = client.get_sector_stock_list(plate_id, limit, 0, "0925", "1500", trade_date_text)
-        members = parse_kpl_sector_members(payload or {})
+        members, is_truncated = fetch_kpl_sector_members(client, plate_id, limit, trade_date_text)
         if members:
             cache_sectors[sector["name"]] = {
                 "plate_id": plate_id,
                 "member_count": len(members),
                 "members": members,
             }
+            if is_truncated:
+                truncated.append({"plate_id": plate_id, "name": sector["name"], "member_count": len(members)})
         else:
             failed.append(sector)
         if index % 25 == 0:
@@ -769,6 +814,8 @@ def build_kpl_sector_members_cache(
         "sector_count": len(sectors),
         "mapped_sector_count": len(cache_sectors),
         "failed_sector_count": len(failed),
+        "truncated_sector_count": len(truncated),
+        "truncated_sectors": truncated,
         "failed_sectors": failed,
         "sectors": cache_sectors,
     }
