@@ -88,7 +88,7 @@ MODULE = "GeminiFeed"
 RELAY_URL = get_config("relay_url", "http://127.0.0.1:5088")
 RELAY_SECRET = get_config("relay_secret", "")
 DOWNLOAD_DIR = os.path.expanduser("~/Downloads")
-OUTPUT_DIR = os.path.join(DOWNLOAD_DIR, "gemini_feed")
+OUTPUT_DIR = os.path.join(DOWNLOAD_DIR, "gemini feed")
 _RELAY_HEALTH_CACHE: Optional[Dict[str, Any]] = None
 
 

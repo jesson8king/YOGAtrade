@@ -51,6 +51,18 @@
       "entry_zone_low": null,
       "entry_zone_high": null,
       "note": "成本 23.072 × 1500 股"
+    },
+    {
+      "ts_code": "300265.SZ",
+      "name": "通光线缆",
+      "role": "hold",
+      "buy_price": 22.668,
+      "shares": 2900,
+      "stop_loss": null,
+      "target": null,
+      "entry_zone_low": null,
+      "entry_zone_high": null,
+      "note": "成本 22.668 × 2900 股（按 2026-05-19 交割单汇总）"
     }
   ]
 }

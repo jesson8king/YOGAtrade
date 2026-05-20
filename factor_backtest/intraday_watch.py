@@ -50,6 +50,8 @@ PUSH_STATE_PATH = INTRADAY_DIR / "_push_state.json"  # 跨进程冷却记录
 DEEPSEEK_ENDPOINT = "https://api.deepseek.com/chat/completions"
 DEEPSEEK_MODEL = "deepseek-v4-pro"
 DEEPSEEK_TIMEOUT_SECONDS = 60
+LLM_BUDGET_SECONDS = 210.0
+LLM_MIN_REMAINING_SECONDS = 8.0
 
 # 规则层阈值
 VOL_BURST_RATIO = 2.5          # 本分钟量 > 前 N 分钟均量 × 该值 = 量能异动
@@ -66,6 +68,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--date", required=True, help="日期 YYYY-MM-DD / YYYYMMDD;一般 = 今日")
     parser.add_argument("--no-llm", action="store_true", help="跳过 DeepSeek,只出规则异动")
     parser.add_argument("--no-push", action="store_true", help="跳过方糖推送(测试用)")
+    parser.add_argument(
+        "--llm-budget-seconds",
+        type=float,
+        default=LLM_BUDGET_SECONDS,
+        help="整轮 LLM 诊断总预算秒数;超出后跳过剩余诊断,默认 210",
+    )
     parser.add_argument("--cutoff-time", default=None, help="只取该时间之前的分钟,如 11:00 / 14:30")
     parser.add_argument("--push-min-conf", type=float, default=0.65,
                         help="高信号推送门槛 confidence,默认 0.65")
@@ -279,7 +287,7 @@ def build_minute_window_summary(bars: pd.DataFrame, alert_time: pd.Timestamp, lo
     }
 
 
-def call_deepseek(system: str, user: str) -> dict[str, Any] | None:
+def call_deepseek(system: str, user: str, timeout_seconds: float) -> dict[str, Any] | None:
     api_key = (get_config("deepseek_key") or "").strip()
     if not api_key:
         print("[warn] deepseek_key empty, skipping LLM", file=sys.stderr)
@@ -293,7 +301,7 @@ def call_deepseek(system: str, user: str) -> dict[str, Any] | None:
         "max_tokens": 2048,
     }
     try:
-        resp = requests.post(DEEPSEEK_ENDPOINT, headers=headers, json=payload, timeout=DEEPSEEK_TIMEOUT_SECONDS)
+        resp = requests.post(DEEPSEEK_ENDPOINT, headers=headers, json=payload, timeout=timeout_seconds)
         resp.raise_for_status()
         data = resp.json()
         content = data["choices"][0]["message"]["content"]
@@ -308,6 +316,7 @@ def diagnose_alert(
     watch_item: dict[str, Any],
     window_summary: dict[str, Any],
     priors: dict[tuple[str, str], dict[str, Any]],
+    timeout_seconds: float,
 ) -> dict[str, Any] | None:
     """单条异动调一次 DeepSeek 出诊断。"""
     role = watch_item.get("role", "watch")
@@ -345,7 +354,7 @@ def diagnose_alert(
         "minute_window_summary": window_summary,
         "phase1_priors_for_reference": relevant_priors,
     }
-    result = call_deepseek(system, json.dumps(user_payload, ensure_ascii=False, indent=2, default=str))
+    result = call_deepseek(system, json.dumps(user_payload, ensure_ascii=False, indent=2, default=str), timeout_seconds)
     if not isinstance(result, dict):
         return None
     return result
@@ -437,11 +446,13 @@ def push_alert_if_high_signal(
 
 def render_markdown(records: list[dict[str, Any]], trade_date: str) -> str:
     high_signal = [r for r in records if r.get("diagnosis") and (r["diagnosis"].get("confidence") or 0) >= 0.65]
+    llm_budget_skipped = sum(1 for r in records if (r.get("diagnosis_meta") or {}).get("status") == "skipped_budget")
     lines = []
     lines.append(f"# 盘中异动监控简报 {trade_date}")
     lines.append("")
     lines.append(f"- 总异动数: {len(records)}")
     lines.append(f"- 高信号 (conf ≥ 0.65): {len(high_signal)}")
+    lines.append(f"- LLM 预算跳过数: {llm_budget_skipped}")
     lines.append(f"- 生成时间: {datetime.now().isoformat(timespec='seconds')}")
     lines.append("")
 
@@ -505,9 +516,12 @@ def main() -> None:
     lift_path = Path(args.lift_report) if args.lift_report else find_latest_lift_report()
     priors = load_lift_priors(lift_path)
     print(f"[info] watch list: {len(watch_items)} items; lift report: {lift_path.name}")
+    print(f"[info] llm budget seconds: {args.llm_budget_seconds:.1f}")
 
     INTRADAY_DIR.mkdir(parents=True, exist_ok=True)
     all_records: list[dict[str, Any]] = []
+    llm_budget_exhausted = False
+    llm_budget_started_at = time.monotonic()
     for item in watch_items:
         ts_code = item["ts_code"]
         print(f"[info] fetching minutes for {ts_code} ({item.get('name','')})", flush=True)
@@ -522,12 +536,32 @@ def main() -> None:
         print(f"[info]   {ts_code}: {len(alerts)} alerts")
         for alert in alerts:
             window = build_minute_window_summary(bars, pd.Timestamp(alert["time"]), DIAGNOSE_LOOKBACK_MINUTES)
-            diagnosis = None if args.no_llm else diagnose_alert(alert, item, window, priors)
+            diagnosis = None
+            diagnosis_meta: dict[str, Any] | None = None
+            if not args.no_llm:
+                elapsed = time.monotonic() - llm_budget_started_at
+                remaining = args.llm_budget_seconds - elapsed
+                if remaining < LLM_MIN_REMAINING_SECONDS:
+                    if not llm_budget_exhausted:
+                        print(
+                            f"[warn] llm budget exhausted after {elapsed:.1f}s; skipping remaining diagnoses",
+                            file=sys.stderr,
+                        )
+                        llm_budget_exhausted = True
+                    diagnosis_meta = {"status": "skipped_budget", "remaining_seconds": round(max(remaining, 0.0), 1)}
+                else:
+                    timeout_seconds = min(DEEPSEEK_TIMEOUT_SECONDS, remaining)
+                    diagnosis = diagnose_alert(alert, item, window, priors, timeout_seconds)
+                    diagnosis_meta = {
+                        "status": "completed" if diagnosis else "failed_or_empty",
+                        "timeout_seconds": round(timeout_seconds, 1),
+                    }
             all_records.append({
                 "watch_item": item,
                 "alert": alert,
                 "window_summary": window,
                 "diagnosis": diagnosis,
+                "diagnosis_meta": diagnosis_meta,
             })
 
     run_stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
