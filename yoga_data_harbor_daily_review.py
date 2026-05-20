@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Build a detailed daily data-harbor review report from local YOGA artifacts."""
+"""Build a detailed daily data-harbor review report from local YOGA artifacts.
+
+The current output baseline is anchored to the repaired 2026-05-20 review and
+must not regress in completeness, field semantics, degradation boundaries, or
+evidence density without an explicit baseline replacement.
+"""
 
 from __future__ import annotations
 
@@ -412,6 +417,17 @@ def first_match_value(news: list[dict[str, Any]], patterns: list[str]) -> str:
     return "未知"
 
 
+def extract_index_pct(content: str, labels: Sequence[str]) -> str:
+    for label in labels:
+        match = re.search(rf"{label}(?P<dir>涨|跌)(?P<value>[\d.]+)%", content)
+        if match:
+            return f"{parse_pct(match.group('dir'), match.group('value')):+.2f}%"
+        flat_match = re.search(rf"{label}平盘(?:报收)?", content)
+        if flat_match:
+            return f"{0.0:+.2f}%"
+    return "未知"
+
+
 def find_close_summary(post_market_news: LoadedArtifact) -> CloseSummary:
     news = parse_news_list(post_market_news)
     chosen: dict[str, Any] | None = None
@@ -449,19 +465,19 @@ def find_close_summary(post_market_news: LoadedArtifact) -> CloseSummary:
 
     content = str(chosen.get("content", ""))
     title = str(chosen.get("title", ""))
-    sh_match = re.search(r"沪指(?P<dir>涨|跌)(?P<value>[\d.]+)%", content)
-    sz_match = re.search(r"深(?:证成指|成指)(?P<dir>涨|跌)(?P<value>[\d.]+)%", content)
-    cy_match = re.search(r"创业板指(?P<dir>涨|跌)(?P<value>[\d.]+)%", content)
+    sh_pct = extract_index_pct(content, ("沪指",))
+    sz_pct = extract_index_pct(content, ("深证成指", "深成指"))
+    cy_pct = extract_index_pct(content, ("创业板指",))
     turnover_match = re.search(
         r"(?:沪深(?:京)?两市|沪深京三市)成交额(?:达到)?(?P<value>[\d.]+)(?P<unit>万亿|亿)",
         content,
     )
     if not turnover_match:
         turnover_match = re.search(r"成交额(?:超|近|达|达到|为)?(?P<value>[\d.]+)(?P<unit>万亿|亿)", content)
-    up_match = re.search(r"(?:上涨股票数量超过|全市场超)(?P<value>\d+)只(?:个)?股上涨", content)
-    down_match = re.search(r"(?:全市场超|有超)(?P<value>\d+)只(?:个)?股下跌", content)
-    limit_match = re.search(r"(?:近|超|共计)(?P<value>\d+)只(?:股票|个股)涨停", content)
-    if not (sh_match and sz_match and cy_match and turnover_match):
+    up_match = re.search(r"(?:上涨股票数量超过|上涨股票数量达|全市场超)(?P<value>\d+)只(?:个)?(?:股票|个股|股)?(?:上涨)?", content)
+    down_match = re.search(r"(?:下跌股票数量超过|下跌股票数量达|全市场超|有超)(?P<value>\d+)只(?:个)?(?:股票|个股|股)?下跌", content)
+    limit_match = re.search(r"(?:近|超|共计)(?P<value>\d+)只(?:股票|个股|股)涨停", content)
+    if "未知" in (sh_pct, sz_pct, cy_pct) or turnover_match is None:
         return {
             "sh_pct": "未知",
             "sz_pct": "未知",
@@ -494,9 +510,9 @@ def find_close_summary(post_market_news: LoadedArtifact) -> CloseSummary:
         down_value = down_match.group("value")
 
     return {
-        "sh_pct": f"{parse_pct(sh_match.group('dir'), sh_match.group('value')):+.2f}%",
-        "sz_pct": f"{parse_pct(sz_match.group('dir'), sz_match.group('value')):+.2f}%",
-        "cy_pct": f"{parse_pct(cy_match.group('dir'), cy_match.group('value')):+.2f}%",
+        "sh_pct": sh_pct,
+        "sz_pct": sz_pct,
+        "cy_pct": cy_pct,
         "turnover": normalize_turnover(turnover_match.group("value"), turnover_match.group("unit")),
         "up_count": up_value,
         "down_count": down_value,
@@ -1423,6 +1439,7 @@ def build_source_reliability_rows(context: ReportContext, supplement: KPLSupplem
     tushare_ready = bool(read_dict(context.tushare_port).get("summary", {}).get("read_only_port_ready", False))
     kpl_summary = read_dict(context.kpl_http_port).get("summary", {})
     kpl_closed_ready = bool(kpl_summary.get("read_only_port_ready_same_day_closed", False))
+    kpl_port_ready = bool(kpl_summary.get("read_only_port_ready", False))
     close_summary = find_close_summary(context.post_market_news)
     radar_payload = read_json_path(Path(supplement["radar_path"]))
     radar_full_day_ready = bool(supplement["radar_digest"]) and radar_has_full_day_coverage(radar_payload)
@@ -1446,7 +1463,7 @@ def build_source_reliability_rows(context: ReportContext, supplement: KPLSupplem
             "kpl_same_day_closed",
             "core_stable",
             "KPL 盘后同日闭环状态",
-            kpl_closed_ready,
+            kpl_closed_ready if context.stage == "refresh" else kpl_port_ready,
             str(context.kpl_http_port.path),
         ),
         source_reliability_row(
@@ -1517,18 +1534,30 @@ def build_source_reliability_rows(context: ReportContext, supplement: KPLSupplem
 
 def build_kpl_supplement(context: ReportContext) -> KPLSupplement:
     warnings: list[str] = []
-    disk_review, disk_review_path = ({}, TRACK_PATH / "kaipanla" / f"disk_review_hist_{context.date_key}.json")
-    money_hist, money_hist_path = ({}, TRACK_PATH / "kaipanla" / f"money_effect_hist_30_{context.date_key}.json")
-    zhangfu, zhangfu_path = ({}, TRACK_PATH / "kaipanla" / f"zhangfu_detail_{context.date_key}.json")
-    all_sector_interval, all_sector_interval_path = ({}, TRACK_PATH / "kaipanla" / f"all_sector_interval_{context.date_key}.json")
-    morning_bidding, morning_bidding_path = ({}, TRACK_PATH / "kaipanla" / f"morning_bidding_hist_{context.date_key}.json")
-    sector_auction, sector_auction_path = ({}, TRACK_PATH / "kaipanla" / f"sector_auction_{context.date_key}.json")
-    rise_fall, rise_fall_path = ({}, TRACK_PATH / "kaipanla" / f"rise_fall_analysis_{context.date_key}.json")
-    sharp_withdrawal, sharp_withdrawal_path = ({}, TRACK_PATH / "kaipanla" / f"sharp_withdrawal_{context.date_key}.json")
-    market_capacity, market_capacity_path = ({}, TRACK_PATH / "kaipanla" / f"market_capacity_hist_{context.date_key}.json")
-    mood_count, mood_count_path = ({}, TRACK_PATH / "kaipanla" / f"mood_count_{context.date_key}.json")
-    sentiment_history, sentiment_history_path = ({}, TRACK_PATH / "kaipanla" / f"sentiment_hist_{context.date_key}.json")
-    radar, radar_path = ({}, TRACK_PATH / "kaipanla" / f"radar_{context.date_key}.json")
+    disk_review_path = TRACK_PATH / "kaipanla" / f"disk_review_hist_{context.date_key}.json"
+    money_hist_path = TRACK_PATH / "kaipanla" / f"money_effect_hist_30_{context.date_key}.json"
+    zhangfu_path = TRACK_PATH / "kaipanla" / f"zhangfu_detail_{context.date_key}.json"
+    all_sector_interval_path = TRACK_PATH / "kaipanla" / f"all_sector_interval_{context.date_key}.json"
+    morning_bidding_path = TRACK_PATH / "kaipanla" / f"morning_bidding_hist_{context.date_key}.json"
+    sector_auction_path = TRACK_PATH / "kaipanla" / f"sector_auction_{context.date_key}.json"
+    rise_fall_path = TRACK_PATH / "kaipanla" / f"rise_fall_analysis_{context.date_key}.json"
+    sharp_withdrawal_path = TRACK_PATH / "kaipanla" / f"sharp_withdrawal_{context.date_key}.json"
+    market_capacity_path = TRACK_PATH / "kaipanla" / f"market_capacity_hist_{context.date_key}.json"
+    mood_count_path = TRACK_PATH / "kaipanla" / f"mood_count_{context.date_key}.json"
+    sentiment_history_path = TRACK_PATH / "kaipanla" / f"sentiment_hist_{context.date_key}.json"
+    radar_path = TRACK_PATH / "kaipanla" / f"radar_{context.date_key}.json"
+    disk_review = read_json_path(disk_review_path)
+    money_hist = read_json_path(money_hist_path)
+    zhangfu = read_json_path(zhangfu_path)
+    all_sector_interval = read_json_path(all_sector_interval_path)
+    morning_bidding = read_json_path(morning_bidding_path)
+    sector_auction = read_json_path(sector_auction_path)
+    rise_fall = read_json_path(rise_fall_path)
+    sharp_withdrawal = read_json_path(sharp_withdrawal_path)
+    market_capacity = read_json_path(market_capacity_path)
+    mood_count = read_json_path(mood_count_path)
+    sentiment_history = read_json_path(sentiment_history_path)
+    radar = read_json_path(radar_path)
     if context.stage == "refresh":
         disk_review, disk_review_path = fetch_disk_review_history(context.date_key)
         money_hist, money_hist_path = fetch_money_effect_history(context.date_key)
