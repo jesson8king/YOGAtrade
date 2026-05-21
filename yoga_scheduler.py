@@ -168,6 +168,7 @@ SCHEDULE = [
     ("14:15", "龙头扫描",        "intel",  "leader-scan"),
     ("14:45", "龙头扫描",        "intel",  "leader-scan"),
     ("14:51", "Gemini剧本前瞻(14:50)", "direct", "yoga_opening_scenario_validator.py run --date today --phase t1450 --fetch-live --write --push --push-policy critical"),
+    ("15:04", "Gemini剧本准确性追踪", "direct", "yoga_gemini_scenario_accuracy_tracker.py build --date today --fetch-live --write"),
 
     # [V23.2修复] 盘中体检: 原tick串行调用monitor+resonance+watchdog导致超时(18次/天)
     # 拆分为3个独立任务并行调度，各自超时互不影响
@@ -461,6 +462,7 @@ TASK_TIMEOUT = {
     "yoga_opening_scenario_validator.py run --date today --phase t1335 --fetch-live --write --push --push-policy critical": 120,
     "yoga_opening_scenario_validator.py run --date today --phase t1405 --fetch-live --write --push --push-policy critical": 120,
     "yoga_opening_scenario_validator.py run --date today --phase t1450 --fetch-live --write --push --push-policy critical": 120,
+    "yoga_gemini_scenario_accuracy_tracker.py build --date today --fetch-live --write": 120,
     "yoga_three_line_evidence_builder.py build --trigger-time 09:33 --write": 90,
     "yoga_three_line_adjudicator.py run --trigger-time 09:33 --write": 90,
     "yoga_three_line_fangtang_guard.py run --trigger-time 09:33 --write": 60,
@@ -552,6 +554,7 @@ NEEDS_MARKET_DATA = {
     'yoga_opening_scenario_validator.py run --date today --phase t1335 --fetch-live --write --push --push-policy critical',
     'yoga_opening_scenario_validator.py run --date today --phase t1405 --fetch-live --write --push --push-policy critical',
     'yoga_opening_scenario_validator.py run --date today --phase t1450 --fetch-live --write --push --push-policy critical',
+    'yoga_gemini_scenario_accuracy_tracker.py build --date today --fetch-live --write',
     'yoga_three_line_evidence_builder.py build --trigger-time 09:33 --write',
     'yoga_three_line_adjudicator.py run --trigger-time 09:33 --write',
     'yoga_three_line_fangtang_guard.py run --trigger-time 09:33 --write',
