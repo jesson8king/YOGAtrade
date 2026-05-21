@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Validate next-morning A/B/C scenarios from the nightly Gemini brief.
+"""Forecast next-morning A/B/C paths from the nightly Gemini brief.
 
 This module is read-only. It writes observation artifacts only and does not
 touch strategy pools, AI Gate, stock_pipeline, or trading actions.
@@ -23,7 +23,7 @@ BASE_PATH = Path(os.environ.get("YOGA_BASE_PATH", Path(__file__).resolve().paren
 TRACK_PATH = BASE_PATH / "track"
 OUTPUT_PATH = BASE_PATH / "output"
 INTEL_PATH = BASE_PATH / "intel"
-SCHEMA_VERSION = "opening_scenario_validator_v1"
+SCHEMA_VERSION = "opening_scenario_forecast_v1"
 
 sys.path.insert(0, str(BASE_PATH))
 
@@ -35,6 +35,12 @@ PHASE_CUTOFF = {
     "t0925": "09:25:30",
     "t0935": "09:35:00",
     "t0945": "09:45:00",
+    "t1005": "10:05:00",
+    "t1035": "10:35:00",
+    "t1105": "11:05:00",
+    "t1335": "13:35:00",
+    "t1405": "14:05:00",
+    "t1450": "14:50:00",
 }
 SCENARIO_LABELS = {
     "A": "剧本兑现",
@@ -337,6 +343,182 @@ def vwap(bars: list[MinuteBar]) -> float | None:
     return sum(bar["close"] * max(0.0, bar["vol"]) for bar in bars) / total_vol
 
 
+def pct_change(start: float, end: float) -> float:
+    if start <= 0:
+        return 0.0
+    return (end - start) / start * 100.0
+
+
+def normalize_path_likelihoods(raw: Mapping[str, float]) -> dict[str, float]:
+    cleaned = {key: max(0.05, float(value)) for key, value in raw.items()}
+    total = sum(cleaned.values())
+    if total <= 0:
+        return {"A": 0.0, "B": 0.0, "C": 0.0}
+    rounded = {key: round(value / total, 4) for key, value in cleaned.items()}
+    drift = round(1.0 - sum(rounded.values()), 4)
+    top_key = max(rounded, key=lambda item: rounded[item])
+    rounded[top_key] = round(rounded[top_key] + drift, 4)
+    return rounded
+
+
+def next_phase_after(phase: str) -> str:
+    phases = list(PHASE_CUTOFF)
+    if phase not in phases:
+        return ""
+    index = phases.index(phase)
+    if index + 1 >= len(phases):
+        return "close_review"
+    return phases[index + 1]
+
+
+def forecast_window_for_phase(phase: str) -> str:
+    if phase in {"t1005", "t1035"}:
+        return "next_30_to_90_minutes"
+    if phase == "t1105":
+        return "lunch_break_then_next_30_minutes"
+    if phase in {"t1335", "t1405"}:
+        return "next_30_to_85_minutes"
+    if phase == "t1450":
+        return "pre_close_10_minutes"
+    return "opening_confirmation_window"
+
+
+def forward_forecast(
+    selected: list[MinuteBar],
+    spec: TriggerSpec,
+    score_a: float,
+    score_c: float,
+    window_vwap: float | None,
+    has_volume: bool,
+    phase: str,
+) -> dict[str, Any]:
+    latest = selected[-1]
+    latest_close = latest["close"]
+    first_open = selected[0]["open"]
+    last_window = selected[-3:] if len(selected) >= 3 else selected
+    last_window_return_pct = pct_change(last_window[0]["open"], latest_close)
+    opening_return_pct = pct_change(first_open, latest_close)
+    high_since_open = max(bar["high"] for bar in selected)
+    low_since_open = min(bar["low"] for bar in selected)
+    drawdown_from_high_pct = pct_change(high_since_open, latest_close)
+    recovery_from_low_pct = pct_change(low_since_open, latest_close)
+
+    raw_a = 0.30 + score_a * 0.70
+    raw_b = 0.60
+    raw_c = 0.30 + score_c * 0.70
+    reasons: list[str] = []
+
+    if window_vwap is not None:
+        if latest_close > window_vwap:
+            raw_a += 0.18
+            raw_c -= 0.08
+            reasons.append("latest_above_vwap_supports_A")
+        elif latest_close < window_vwap:
+            raw_c += 0.16
+            raw_a -= 0.06
+            reasons.append("latest_below_vwap_pressures_C")
+
+    if last_window_return_pct >= 0.35:
+        raw_a += 0.16
+        raw_c -= 0.05
+        reasons.append("last_window_repair_momentum")
+    elif last_window_return_pct <= -0.35:
+        raw_c += 0.16
+        raw_a -= 0.05
+        reasons.append("last_window_downside_momentum")
+
+    support_low = spec.get("support_low")
+    resistance_high = spec.get("resistance_high")
+    stop_loss = spec.get("stop_loss")
+    abort_price = spec.get("abort_price")
+
+    if support_low is not None:
+        distance_to_support_pct = pct_change(support_low, latest_close)
+        if latest_close >= support_low and 0.0 <= distance_to_support_pct <= 1.0:
+            raw_b += 0.16
+            reasons.append("near_support_keeps_repair_or_range_live")
+
+    downside_hits: dict[float, tuple[int, float, float, str]] = {}
+    if support_low is not None and latest_close < support_low:
+        downside_hits[round(support_low, 4)] = (1, 0.24, 0.08, "below_support_keeps_breakdown_risk_high")
+    if abort_price is not None and latest_close <= abort_price:
+        downside_hits[round(abort_price, 4)] = max(
+            downside_hits.get(round(abort_price, 4), (0, 0.0, 0.0, "")),
+            (2, 0.18, 0.0, "abort_trigger_area_has_been_touched"),
+        )
+    if stop_loss is not None and latest_close <= stop_loss:
+        downside_hits[round(stop_loss, 4)] = max(
+            downside_hits.get(round(stop_loss, 4), (0, 0.0, 0.0, "")),
+            (3, 0.28, 0.0, "stop_loss_area_has_been_touched"),
+        )
+    for _rank, c_weight, b_weight, reason_text in downside_hits.values():
+        raw_c += c_weight
+        raw_b += b_weight
+        reasons.append(reason_text)
+
+    if resistance_high is not None and latest_close >= resistance_high:
+        raw_a += 0.24
+        reasons.append("above_resistance_keeps_continuation_live")
+
+    if recovery_from_low_pct >= 0.55:
+        raw_b += 0.18
+        raw_c -= 0.07
+        reasons.append("intraday_recovery_from_low_reduces_breakdown_certainty")
+    if drawdown_from_high_pct <= -1.0:
+        raw_c += 0.12
+        reasons.append("drawdown_from_opening_high_warns_against_A")
+
+    if has_volume:
+        if score_c > score_a:
+            raw_c += 0.10
+            reasons.append("volume_confirms_dominant_breakdown_evidence")
+        elif score_a > score_c:
+            raw_a += 0.10
+            reasons.append("volume_confirms_dominant_attack_evidence")
+    else:
+        raw_a -= 0.06
+        raw_c -= 0.06
+        raw_b += 0.10
+        reasons.append("volume_not_confirmed_keeps_forecast_probabilistic")
+
+    if abs(opening_return_pct) <= 0.35:
+        raw_b += 0.10
+        reasons.append("opening_range_still_unresolved")
+
+    heuristic_probabilities = normalize_path_likelihoods({"A": raw_a, "B": raw_b, "C": raw_c})
+    most_likely = max(heuristic_probabilities, key=lambda key: heuristic_probabilities[key])
+    top_probability = heuristic_probabilities[most_likely]
+    top_share_band = "high" if top_probability >= 0.60 else ("medium" if top_probability >= 0.45 else "low")
+    next_phase = next_phase_after(phase)
+    invalidation: list[str] = []
+    if most_likely == "A":
+        invalidation = ["跌回 VWAP 下方并连续两根分钟不能收回", "跌破昨夜剧本支撑/防守位"]
+    elif most_likely == "C":
+        invalidation = ["重新站回 VWAP 上方并维持 2 根分钟", "缩量回抽支撑位上方且不再创新低"]
+    else:
+        invalidation = ["放量突破上沿则转 A 概率上升", "跌破防守位且放量则转 C 概率上升"]
+
+    return {
+        "heuristic_probabilities": heuristic_probabilities,
+        "probability_calibration": "uncalibrated_heuristic_score_normalized_to_1",
+        "most_likely_path": most_likely,
+        "heuristic_top_share_band": top_share_band,
+        "forecast_window": forecast_window_for_phase(phase),
+        "next_check_phase": next_phase,
+        "features": {
+            "opening_return_pct": round(opening_return_pct, 4),
+            "last_window_return_pct": round(last_window_return_pct, 4),
+            "drawdown_from_high_pct": round(drawdown_from_high_pct, 4),
+            "recovery_from_low_pct": round(recovery_from_low_pct, 4),
+            "latest_vs_vwap_pct": None if window_vwap is None else round(pct_change(window_vwap, latest_close), 4),
+            "volume_gate_ready": has_volume,
+        },
+        "reasons": reasons[:6],
+        "invalidation_conditions": invalidation,
+        "advisory_boundary": "probability_forecast_only_manual_decision_required",
+    }
+
+
 def atr_noise(spec: TriggerSpec, latest_price: float) -> float:
     atr = spec.get("atr_14")
     if atr is not None and atr > 0:
@@ -496,6 +678,8 @@ def evaluate_one(ts_code: str, tactic: Mapping[str, Any], bars: list[MinuteBar],
             scenario = "B"
             reason = str(prior_confirmation.get("reason") or "t0935_same_direction_missing")
 
+    forecast = forward_forecast(selected, spec, score_a, score_c, window_vwap, has_volume, phase)
+
     return {
         "ts_code": ts_code,
         "name": str(tactic.get("name") or ""),
@@ -510,6 +694,7 @@ def evaluate_one(ts_code: str, tactic: Mapping[str, Any], bars: list[MinuteBar],
         "dropped_bar_count": dropped_bars,
         "volume_gate_ready": has_volume,
         "prior_confirmation": prior_confirmation,
+        "forward_forecast": forecast,
         "latest_bar": latest,
         "vwap": None if window_vwap is None else round(window_vwap, 4),
     }
@@ -525,8 +710,9 @@ def validate_no_forbidden_values(payload: Any) -> None:
 
 
 def render_markdown(report: dict[str, Any]) -> str:
+    title = "盘中 A/B/C 剧本前瞻" if str(report["phase"]) not in {"t0925", "t0935", "t0945"} else "开盘 A/B/C 剧本验证"
     lines = [
-        f"# 开盘 A/B/C 剧本验证 {report['date']} {report['phase']}",
+        f"# {title} {report['date']} {report['phase']}",
         "",
         f"- 剧本来源：`{report['brief_path']}`",
         f"- 剧本日期：`{report['brief_date']}`，验证日期：`{report['date']}`",
@@ -541,6 +727,22 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines.append(f"### {row['ts_code']} {row.get('name') or ''}".strip())
         lines.append(f"- 场景：`{row['scenario']}` {row['label']}")
         lines.append(f"- 分数：A=`{row['score_A']}` C=`{row['score_C']}`")
+        forecast = row.get("forward_forecast") if isinstance(row.get("forward_forecast"), dict) else {}
+        if forecast:
+            probabilities = (
+                forecast.get("heuristic_probabilities")
+                if isinstance(forecast.get("heuristic_probabilities"), dict)
+                else {}
+            )
+            lines.append(
+                f"- 前瞻启发式概率：A=`{probabilities.get('A')}` B=`{probabilities.get('B')}` "
+                f"C=`{probabilities.get('C')}` most=`{forecast.get('most_likely_path')}` "
+                f"dominance=`{forecast.get('heuristic_top_share_band')}` "
+                f"calibration=`{forecast.get('probability_calibration')}`"
+            )
+            invalidation = forecast.get("invalidation_conditions")
+            if isinstance(invalidation, list) and invalidation:
+                lines.append(f"- 推翻条件：{'；'.join(str(item) for item in invalidation[:2])}")
         lines.append(f"- 原因：{row['reason']}")
         lines.append(f"- 分钟样本：`{row['data_rows']}`")
         source = report.get("data_sources", {}).get(row["ts_code"], {})
@@ -564,6 +766,9 @@ def render_markdown(report: dict[str, Any]) -> str:
 
 def build_report(args: argparse.Namespace) -> dict[str, Any]:
     trade_date = normalize_date(args.date)
+    today = dt.datetime.now().strftime("%Y%m%d")
+    if bool(args.fetch_live) and trade_date != today:
+        raise ValueError(f"--fetch-live only supports today's date: trade_date={trade_date} today={today}")
     if dt.datetime.now() < cutoff_datetime(trade_date, str(args.phase)) - dt.timedelta(seconds=30):
         raise RuntimeError(f"phase run is too early for {trade_date} {args.phase}")
     brief_path = latest_brief_path(trade_date, str(args.brief_date or ""))
@@ -636,23 +841,44 @@ def write_outputs(report: dict[str, Any]) -> dict[str, str]:
 def row_push_line(row: Mapping[str, Any]) -> str:
     score_a = row.get("score_A")
     score_c = row.get("score_C")
+    forecast = row.get("forward_forecast") if isinstance(row.get("forward_forecast"), dict) else {}
+    probabilities = (
+        forecast.get("heuristic_probabilities")
+        if isinstance(forecast.get("heuristic_probabilities"), dict)
+        else {}
+    )
+    forecast_text = ""
+    if probabilities:
+        forecast_text = (
+            f" heuristic_P(A/B/C)={probabilities.get('A')}/{probabilities.get('B')}/{probabilities.get('C')}"
+            f" most={forecast.get('most_likely_path')}"
+            f" dominance={forecast.get('heuristic_top_share_band')}(uncalibrated)"
+        )
     latest = row.get("latest_bar") if isinstance(row.get("latest_bar"), dict) else {}
     close_text = ""
     if latest:
         close_text = f" close={latest.get('close')}"
     return (
         f"{row.get('ts_code')} {row.get('scenario')}({row.get('label')}) "
-        f"A={score_a} C={score_c}{close_text} reason={row.get('reason')}"
+        f"A={score_a} C={score_c}{forecast_text}{close_text} reason={row.get('reason')}"
     )
 
 
 def push_report(report: dict[str, Any], outputs: dict[str, str], push_policy: str) -> dict[str, Any]:
     rows = [row for row in report.get("rows", []) if isinstance(row, dict)]
     if push_policy == "critical":
-        rows = [row for row in rows if row.get("scenario") in {"C", "CONFLICT"}]
+        rows = [
+            row
+            for row in rows
+            if row.get("scenario") in {"C", "CONFLICT"}
+            or (
+                isinstance(row.get("forward_forecast"), dict)
+                and row["forward_forecast"].get("most_likely_path") == "C"
+            )
+        ]
         if not rows:
             return {"attempted": False, "ok": True, "reason": "no_critical_scenario"}
-        title = "Gemini剧本校验 C风险"
+        title = "Gemini剧本前瞻 C风险"
         sender = urgent_push_wechat
     else:
         title = "Gemini剧本校验"
