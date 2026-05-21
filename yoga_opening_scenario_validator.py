@@ -146,8 +146,11 @@ def atomic_write_text(path: Path, text: str) -> None:
 def latest_brief_path(validation_date: str, brief_date: str) -> Path:
     if brief_date:
         normalized_brief_date = normalize_date(brief_date)
-        if normalized_brief_date > validation_date:
-            raise ValueError(f"brief_date must not be later than validation date: {normalized_brief_date} > {validation_date}")
+        if normalized_brief_date >= validation_date:
+            raise ValueError(
+                "brief_date must be earlier than validation date under the nightly Gemini/feed-sync convention: "
+                f"{normalized_brief_date} >= {validation_date}"
+            )
         path = INTEL_PATH / f"brief_{normalized_brief_date}.json"
         if not path.exists():
             raise FileNotFoundError(f"brief file missing: {path}")
@@ -158,10 +161,10 @@ def latest_brief_path(validation_date: str, brief_date: str) -> Path:
         match = re.search(r"brief_(\d{8})\.json$", path.name)
         if match:
             dated.append((match.group(1), path))
-    candidates = [(date_key, path) for date_key, path in dated if date_key <= validation_date]
+    candidates = [(date_key, path) for date_key, path in dated if date_key < validation_date]
     if candidates:
         return candidates[-1][1]
-    raise FileNotFoundError(f"no brief_YYYYMMDD.json files <= {validation_date} under {INTEL_PATH}")
+    raise FileNotFoundError(f"no nightly brief_YYYYMMDD.json files < {validation_date} under {INTEL_PATH}")
 
 
 def float_or_none(value: Any) -> float | None:
