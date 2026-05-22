@@ -1152,6 +1152,77 @@ def write_outputs(date_key: str, markdown_text: str, summary: dict[str, Any]) ->
     }
 
 
+def compact_push_body(date_key: str, summary: dict[str, Any], outputs: MiddayPaths) -> str:
+    lines: list[str] = [
+        f"# 数据港午间复盘 {iso_date(date_key)}",
+        "",
+        f"- 降级状态：`{summary.get('degradation_level', 'unknown')}`",
+        f"- 基线就绪：`{summary.get('baseline_ready', False)}`",
+    ]
+    summary_lines = summary.get("summary_lines", [])
+    if isinstance(summary_lines, list) and summary_lines:
+        lines.append("")
+        lines.append("## 午间结论")
+        for row in summary_lines[:4]:
+            lines.append(f"- {row}")
+
+    themes = summary.get("themes", [])
+    if isinstance(themes, list) and themes:
+        lines.append("")
+        lines.append("## 上午主线")
+        for row in themes[:3]:
+            if not isinstance(row, dict):
+                lines.append(f"- {row}")
+                continue
+            name = row.get("name", "未命名")
+            confidence = row.get("confidence", "")
+            keyword = row.get("representative_keyword", "")
+            source_mix = row.get("source_mix", "")
+            lines.append(f"- {name}：置信={confidence}；关键词={keyword}；来源={source_mix}")
+
+    watch_windows = summary.get("watch_windows", [])
+    if isinstance(watch_windows, list) and watch_windows:
+        lines.append("")
+        lines.append("## 重点观察")
+        for row in watch_windows[:3]:
+            if not isinstance(row, dict):
+                lines.append(f"- {row}")
+                continue
+            lines.append(
+                f"- {row.get('code', '')} {row.get('name', '')}："
+                f"{row.get('interpretation', '')}，涨跌 `{row.get('return_pct', 0):+.2f}%`"
+            )
+
+    samples = summary.get("samples", [])
+    if isinstance(samples, list) and samples:
+        lines.append("")
+        lines.append("## 关键样本复盘")
+        for row in samples[:2]:
+            if not isinstance(row, dict):
+                lines.append(f"- {row}")
+                continue
+            name = row.get("name", "未命名")
+            role = row.get("role", "样本")
+            theme = row.get("theme", "主题未明")
+            trigger = row.get("trigger", "")
+            afternoon = row.get("afternoon", "")
+            lines.append(f"- {name} / {role} / {theme}：{trigger} 下午看：{afternoon}".rstrip())
+
+    warnings = summary.get("warnings", [])
+    if isinstance(warnings, list) and warnings:
+        lines.append("")
+        lines.append("## 风险提示")
+        for row in warnings[:3]:
+            lines.append(f"- {row}")
+
+    lines.append("")
+    lines.append(f"完整报告：{outputs['markdown_path']}")
+    body = "\n".join(lines)
+    if len(body) <= 1800:
+        return body
+    return f"{body[:1700].rstrip()}\n\n内容较长，完整报告：{outputs['markdown_path']}"
+
+
 def main(argv: Sequence[str]) -> int:
     args = parse_args(argv)
     date_key = resolve_date_key(args.date)
@@ -1164,7 +1235,7 @@ def main(argv: Sequence[str]) -> int:
         if args.push:
             push_ok = push_wechat(
                 f"数据港午间复盘 | {date_key}",
-                markdown_text,
+                compact_push_body(date_key, summary, outputs),
                 module=MODULE,
             )
         write_task_status(

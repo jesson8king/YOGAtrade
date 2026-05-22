@@ -1018,8 +1018,59 @@ def push_title(date_key: str) -> str:
     return f"🌙 数据港晚间AI | {iso_date(date_key)}"
 
 
-def push_body(markdown_text: str) -> str:
-    return markdown_text
+def compact_push_body(output: Evening55Output, paths: dict[str, str]) -> str:
+    market_read = output["market_read"]
+    lines: list[str] = [
+        f"# 数据港晚间AI {iso_date(output['date'])}",
+        "",
+        f"- 状态：`{output['analysis_status']}`",
+        f"- 置信档：`{output['confidence_grade']}`",
+        f"- 市场判断：`{market_read['label']}` score=`{market_read['score']:.1f}`",
+        f"- 结论：{market_read['conclusion']}",
+    ]
+    drivers = market_read.get("drivers", [])
+    if drivers:
+        lines.append(f"- 依据：{'；'.join(str(item) for item in drivers[:3])}")
+
+    continuation = output.get("continuation_judgments", [])
+    if continuation:
+        lines.append("")
+        lines.append("## 延续观察")
+        for row in continuation[:3]:
+            lines.append(
+                f"- {row['name']}：{row['classification']}，置信 `{row['confidence']:.2f}`"
+            )
+
+    key_samples = output.get("key_samples", [])
+    if key_samples:
+        lines.append("")
+        lines.append("## 关键样本复盘")
+        for row in key_samples[:2]:
+            lines.append(
+                f"- {row['name']} / {row['source_role']}：用途={row['use']}；"
+                f"确认={row['confirm_condition']}；失效={row['invalidate_condition']}"
+            )
+
+    checkpoints = output.get("next_day_checkpoints", [])
+    if checkpoints:
+        lines.append("")
+        lines.append("## 次日验证")
+        for row in checkpoints[:4]:
+            lines.append(f"- {row['time']}：{row['check']}")
+
+    risk_controls = output.get("risk_controls", [])
+    if risk_controls:
+        lines.append("")
+        lines.append("## 风险控制")
+        for row in risk_controls[:4]:
+            lines.append(f"- {row}")
+
+    lines.append("")
+    lines.append(f"完整报告：{paths['markdown_path']}")
+    body = "\n".join(lines)
+    if len(body) <= 1800:
+        return body
+    return f"{body[:1700].rstrip()}\n\n内容较长，完整报告：{paths['markdown_path']}"
 
 
 def write_outputs(output: Evening55Output, markdown_text: str) -> dict[str, str]:
@@ -1044,7 +1095,7 @@ def main(argv: Sequence[str]) -> int:
         if args.push:
             push_ok = push_wechat(
                 push_title(date_key),
-                push_body(markdown_text),
+                compact_push_body(output, paths),
                 module=MODULE,
             )
         write_task_status(

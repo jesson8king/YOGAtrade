@@ -64,6 +64,7 @@ class Midday55Output(TypedDict):
     high_probability_judgment: AfternoonScenario
     mid_probability_judgment: AfternoonScenario
     low_probability_judgment: AfternoonScenario
+    key_samples: list[dict[str, str]]
     checkpoints: list[str]
     risk_controls: list[str]
     input_warnings: list[str]
@@ -238,6 +239,24 @@ def compact_brief_text(payload: dict[str, Any]) -> str:
     )
 
 
+def key_samples_from_payload(payload: dict[str, Any]) -> list[dict[str, str]]:
+    samples: list[dict[str, str]] = []
+    for row in payload.get("samples", [])[:2]:
+        if not isinstance(row, dict):
+            continue
+        samples.append(
+            {
+                "name": str(row.get("name", "")),
+                "role": str(row.get("role", "")),
+                "theme": str(row.get("theme", "")),
+                "trigger": str(row.get("trigger", "")),
+                "midday": str(row.get("midday", "")),
+                "afternoon": str(row.get("afternoon", "")),
+            }
+        )
+    return samples
+
+
 def build_prompt(context: Midday55Context) -> str:
     payload = context.payload
     profile = midday_accuracy_profile(payload)
@@ -382,6 +401,7 @@ def failure_output(context: Midday55Context, reason: str) -> Midday55Output:
             "market_strength": "证据不足",
             "evidence": "保留午间确定性复盘原文，不追加 AI 场景外推。",
         },
+        "key_samples": key_samples_from_payload(context.payload),
         "high_probability_judgment": {
             "probability": 0,
             "label": "下午高概率场景",
@@ -526,6 +546,7 @@ def build_analysis(context: Midday55Context) -> Midday55Output:
         "high_probability_judgment": high,
         "mid_probability_judgment": mid,
         "low_probability_judgment": low,
+        "key_samples": key_samples_from_payload(context.payload),
         "checkpoints": checkpoints,
         "risk_controls": risk_controls,
         "input_warnings": input_warnings,
@@ -559,6 +580,17 @@ def render_markdown(output: Midday55Output) -> str:
     lines.append("## 下午低概率风险")
     lines.extend(render_scenario(output["low_probability_judgment"]))
     lines.append("")
+    lines.append("## 关键样本复盘")
+    key_samples = output.get("key_samples", [])
+    if key_samples:
+        for row in key_samples:
+            lines.append(f"- `{row['name']}` / {row['role']} / 主题=`{row['theme']}`：")
+            lines.append(f"  触发逻辑：{row['trigger']}")
+            lines.append(f"  午盘观察：{row['midday']}")
+            lines.append(f"  下午要看：{row['afternoon']}")
+    else:
+        lines.append("- 当前没有可写入 AI 复盘的关键样本。")
+    lines.append("")
     lines.append("## 下午验证条件")
     for row in output["checkpoints"]:
         lines.append(f"- {row}")
@@ -587,8 +619,44 @@ def push_title(date_key: str) -> str:
     return f"🛰️ 午间观察AI | {iso_date(date_key)}"
 
 
-def push_body(markdown_text: str) -> str:
-    return markdown_text
+def compact_push_body(output: Midday55Output, paths: dict[str, str]) -> str:
+    lines: list[str] = [
+        f"# 午间观察AI {iso_date(output['date'])}",
+        "",
+        f"- 状态: {output['analysis_status']} / {output['confidence_grade']}",
+        f"- 结论: {output['market_read']['conclusion']}",
+        f"- 强度: {output['market_read']['market_strength']}",
+        f"- 证据: {output['market_read']['evidence']}",
+        "",
+        "## 高概率场景",
+    ]
+    lines.extend(render_scenario(output["high_probability_judgment"]))
+    key_samples = output.get("key_samples", [])
+    if key_samples:
+        lines.append("")
+        lines.append("## 关键样本复盘")
+        for row in key_samples[:2]:
+            lines.append(
+                f"- {row['name']} / {row['role']} / {row['theme']}："
+                f"{row['trigger']} 下午看：{row['afternoon']}"
+            )
+    if output["checkpoints"]:
+        lines.append("")
+        lines.append("## 下午验证")
+        for row in output["checkpoints"][:4]:
+            lines.append(f"- {row}")
+    if output["risk_controls"]:
+        lines.append("")
+        lines.append("## 风控")
+        for row in output["risk_controls"][:4]:
+            lines.append(f"- {row}")
+    lines.append("")
+    lines.append(f"完整报告: {paths['markdown_path']}")
+    text = "\n".join(lines)
+    max_chars = 1800
+    if len(text) > max_chars:
+        text = text[: max_chars - 80].rstrip() + f"\n\n...完整报告: {paths['markdown_path']}"
+    return text
 
 
 def write_outputs(output: Midday55Output, markdown_text: str) -> dict[str, str]:
@@ -613,8 +681,9 @@ def main(argv: Sequence[str]) -> int:
         if args.push:
             push_ok = push_wechat(
                 push_title(date_key),
-                push_body(markdown_text),
+                compact_push_body(output, paths),
                 module=MODULE,
+                short=f"午间观察AI {iso_date(date_key)}: {output['market_read']['conclusion'][:60]}",
             )
         write_task_status(
             "success"

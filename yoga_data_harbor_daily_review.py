@@ -3246,6 +3246,92 @@ def write_outputs(date_key: str, markdown_text: str, summary: dict[str, Any]) ->
     }
 
 
+def compact_push_body(date_key: str, stage_label: str, summary: dict[str, Any], outputs: ReportPaths) -> str:
+    lines: list[str] = [
+        f"# 数据港晚间复盘({stage_label}) {iso_date(date_key)}",
+        "",
+        f"- 降级状态：`{summary.get('degradation_level', 'unknown')}`",
+        f"- 基线就绪：`{summary.get('deterministic_baseline_ready', False)}`",
+    ]
+    market_strength = summary.get("market_strength", {})
+    if isinstance(market_strength, dict):
+        label = market_strength.get("label", "unknown")
+        reason = market_strength.get("reason", "")
+        lines.append(f"- 市场强度：`{label}` {reason}".rstrip())
+    else:
+        lines.append(f"- 市场强度：`{market_strength}`")
+
+    market_lines = summary.get("market_summary_lines", [])
+    if isinstance(market_lines, list) and market_lines:
+        lines.append("")
+        lines.append("## 市场摘要")
+        for row in market_lines[:3]:
+            lines.append(f"- {row}")
+
+    top_sectors = summary.get("top_sectors", [])
+    if isinstance(top_sectors, list) and top_sectors:
+        lines.append("")
+        lines.append("## 强势方向")
+        for row in top_sectors[:3]:
+            if not isinstance(row, dict):
+                lines.append(f"- {row}")
+                continue
+            name = row.get("name", "未命名")
+            count = row.get("count", row.get("limit_count", ""))
+            stocks = row.get("stocks", [])
+            stock_text = "、".join(str(item) for item in stocks[:3]) if isinstance(stocks, list) else str(stocks)
+            lines.append(f"- {name}：数量={count}；样本={stock_text or '未列出'}")
+
+    continuation = summary.get("continuation", [])
+    if isinstance(continuation, list) and continuation:
+        lines.append("")
+        lines.append("## 延续判断")
+        for row in continuation[:3]:
+            if not isinstance(row, dict):
+                lines.append(f"- {row}")
+                continue
+            name = row.get("name", "未命名")
+            classification = row.get("classification", "未分类")
+            confidence = row.get("confidence", "")
+            reason = row.get("reason", "")
+            lines.append(f"- {name}：{classification} 置信={confidence} {reason}".rstrip())
+
+    samples = summary.get("samples", [])
+    if isinstance(samples, list) and samples:
+        lines.append("")
+        lines.append("## 关键样本复盘")
+        for row in samples[:2]:
+            if not isinstance(row, dict):
+                lines.append(f"- {row}")
+                continue
+            name = row.get("name", "未命名")
+            role = row.get("role", "样本")
+            trigger = row.get("trigger", "")
+            close = row.get("close", "")
+            lines.append(f"- {name} / {role}：{trigger} 收盘结论：{close}".rstrip())
+
+    warnings = summary.get("warnings", [])
+    if isinstance(warnings, list) and warnings:
+        lines.append("")
+        lines.append("## 风险提示")
+        for row in warnings[:3]:
+            lines.append(f"- {row}")
+
+    health_lines = summary.get("data_health_lines", [])
+    if isinstance(health_lines, list) and health_lines:
+        lines.append("")
+        lines.append("## 数据健康")
+        for row in health_lines[:2]:
+            lines.append(f"- {row}")
+
+    lines.append("")
+    lines.append(f"完整报告：{outputs['markdown_path']}")
+    body = "\n".join(lines)
+    if len(body) <= 1800:
+        return body
+    return f"{body[:1700].rstrip()}\n\n内容较长，完整报告：{outputs['markdown_path']}"
+
+
 def log(message: str) -> None:
     timestamp = datetime.now().strftime("%H:%M:%S")
     print(f"[{timestamp}][{MODULE}] {message}")
@@ -3264,7 +3350,7 @@ def main(argv: Sequence[str]) -> int:
             log(f"📱 推送中: 数据港晚间复盘({stage_label}) | {date_key}")
             push_ok = push_wechat(
                 f"数据港晚间复盘({stage_label}) | {date_key}",
-                markdown_text,
+                compact_push_body(date_key, stage_label, summary, outputs),
                 module=MODULE,
             )
             log("✅ 推送成功" if push_ok else "❌ 推送失败")
