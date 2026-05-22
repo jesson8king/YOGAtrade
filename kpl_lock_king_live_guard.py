@@ -219,16 +219,6 @@ def phase_title(phase: str, row: dict[str, Any]) -> str:
     return f"{labels[phase]} {row.get('name')}"
 
 
-def empty_phase_title(phase: str) -> str:
-    labels = {
-        "LOCK_WATCH": "锁王预警",
-        "LOCK_FORMING": "锁王形成",
-        "LOCK_EXECUTION": "锁王执行",
-        "LOCK_CONFIRMED": "锁王确认",
-    }
-    return f"{labels[phase]} 无候选"
-
-
 def push_body(phase: str, row: dict[str, Any], source_path: str, output_path: Path) -> str:
     metrics = row.get("minute_metrics") if isinstance(row.get("minute_metrics"), dict) else {}
     lines = [
@@ -257,22 +247,6 @@ def push_body(phase: str, row: dict[str, Any], source_path: str, output_path: Pa
     return "\n".join(lines)
 
 
-def empty_push_body(phase: str, target_date: str, source_path: str, output_path: Path) -> str:
-    lines = [
-        "人工拍板提醒，不自动下单。",
-        f"策略：{STRATEGY_NAME}",
-        f"阶段：{phase}",
-        f"模型：{MODEL_ID}",
-        f"日期：{target_date}",
-        "结果：本阶段无候选/无确认票。",
-        f"解释：{phase_explanation(phase)}",
-        "处理：不触发 BUY / AUTO_PASS / AI Gate / broker action。",
-        f"证据文件：{output_path}",
-        f"源文件：{source_path}",
-    ]
-    return "\n".join(lines)
-
-
 def push_if_needed(phase: str, target_date: str, candidates: list[dict[str, Any]], source_path: str, output_path: Path, no_push: bool) -> list[dict[str, Any]]:
     if no_push:
         return []
@@ -281,14 +255,7 @@ def push_if_needed(phase: str, target_date: str, candidates: list[dict[str, Any]
     pushed_keys = set(str(item) for item in state.get("pushed_keys", []) if str(item)) if state else set()
     pushed: list[dict[str, Any]] = []
     if not candidates:
-        key = f"{target_date}:{phase}:NO_CANDIDATE"
-        if key in pushed_keys:
-            return []
-        push_ok = urgent_push_wechat(empty_phase_title(phase), empty_push_body(phase, target_date, source_path, output_path), module="KPLLockKing")
-        pushed_keys.add(key)
-        write_json(state_path, {"target_date": target_date, "pushed_keys": sorted(pushed_keys)})
-        pushed.append({"key": key, "code": "", "name": "无候选", "phase": phase, "push_ok": push_ok, "empty_result": True})
-        return pushed
+        return []
     for row in candidates:
         key = f"{target_date}:{phase}:{row.get('code')}"
         if key in pushed_keys:

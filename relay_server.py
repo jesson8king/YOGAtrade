@@ -53,6 +53,7 @@ import time
 import re
 import datetime
 import threading
+import contextlib
 from kpl_engine import get_engine as get_kpl_engine, shutdown_engine as shutdown_kpl_engine
 import atexit
 
@@ -144,6 +145,17 @@ KLINE_CACHE_TTL = 60  # K线缓存60秒（5分钟图一分钟更新一次就够�
 # ══════════════════════════════════════════════
 # 基础工具
 # ══════════════════════════════════════════════
+
+def run_noisy_fetch(fetch_func):
+    """Run noisy third-party calls with stdout/stderr captured to a relay log file."""
+    base_path = _os.environ.get("YOGA_BASE_PATH", _os.path.dirname(_os.path.abspath(__file__)))
+    log_dir = _os.path.join(base_path, "logs")
+    _os.makedirs(log_dir, exist_ok=True)
+    log_path = _os.path.join(log_dir, "relay_third_party_stdio.log")
+    with open(log_path, "a", encoding="utf-8", buffering=1) as handle:
+        with contextlib.redirect_stdout(handle), contextlib.redirect_stderr(handle):
+            return fetch_func()
+
 
 def check_auth():
     if not API_SECRET:
@@ -924,7 +936,7 @@ _AK_LONG_TTL   = 86400 # 24小时，低频数据
 def ak_northbound():
     days = int(request.args.get("days", 10))
     def _do():
-        df = _ak.stock_hsgt_hist_em(symbol="北向资金")
+        df = run_noisy_fetch(lambda: _ak.stock_hsgt_hist_em(symbol="北向资金"))
         df = df.dropna(subset=["当日成交净买额"])
         df = df.tail(days)[["日期","当日成交净买额","买入成交额","卖出成交额","历史累计净买额","沪深300","沪深300-涨跌幅"]]
         records = df.to_dict(orient="records")
@@ -949,7 +961,11 @@ def ak_northbound():
 def ak_dragon_tiger():
     trade_date = request.args.get("date", "")
     def _do():
-        df = _ak.stock_lhb_detail_em(start_date=trade_date, end_date=trade_date) if trade_date else _ak.stock_lhb_detail_em()
+        df = run_noisy_fetch(
+            lambda: _ak.stock_lhb_detail_em(start_date=trade_date, end_date=trade_date)
+            if trade_date
+            else _ak.stock_lhb_detail_em()
+        )
         df = df.head(200)
         records = df.to_dict(orient="records")
         for r in records:
@@ -975,9 +991,9 @@ def ak_block_flow():
     top_n  = int(request.args.get("top", 0))   # 0=全部
     def _do():
         if sector == "industry":
-            df = _ak.stock_fund_flow_industry(symbol="即时")
+            df = run_noisy_fetch(lambda: _ak.stock_fund_flow_industry(symbol="即时"))
         else:
-            df = _ak.stock_fund_flow_concept(symbol="即时")
+            df = run_noisy_fetch(lambda: _ak.stock_fund_flow_concept(symbol="即时"))
         # 统一字段：序号/行业/净额/涨跌幅/领涨股
         records = df.to_dict(orient="records")
         for r in records:

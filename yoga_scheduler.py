@@ -623,7 +623,6 @@ THREE_LINE_QUALIFICATION_PAUSED_METHODS: dict[str, str] = {
     "training-compile": "legacy_training_compile_waiting_for_three_line_promotion",
     "jaeger_judgement_backtest.py": "legacy_ai_judgement_backtest_waiting_for_three_line_promotion",
     "jaeger_intraday_radar.py --no-push": "legacy_intraday_radar_waiting_for_three_line_promotion",
-    "yoga_data_harbor_ai_accuracy_report.py build --write": "standalone_ai_report_waiting_for_three_line_promotion",
     "yoga_truth_recorder.py record": "legacy_training_sample_write_waiting_for_three_line_promotion",
     "yoga_shadow_quant_scorer.py": "legacy_shadow_quant_waiting_for_three_line_promotion",
     "yoga_xgb_trainer.py train": "legacy_model_training_waiting_for_three_line_promotion",

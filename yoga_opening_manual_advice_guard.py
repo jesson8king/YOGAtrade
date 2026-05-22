@@ -613,6 +613,14 @@ def push_status_notice(payload: dict[str, Any], reason: str, no_push: bool) -> d
     phase = str(payload.get("phase", "opening"))
     checkpoint = str(payload.get("checkpoint", dt.datetime.now().strftime("%H%M")))
     key = f"{target_date}:{phase}:{checkpoint}:{reason}"
+    if reason in {
+        "auction_no_candidates",
+        "auction_no_qualified",
+        "auction_qualified",
+        "opening_no_candidates",
+        "opening_no_high_probability",
+    }:
+        return {"key": key, "reason": reason, "push_ok": False, "skipped_status_only": True}
     if no_push:
         return {"key": key, "reason": reason, "push_ok": False, "skipped_no_push": True}
     state_path = push_state_path(target_date)
@@ -658,9 +666,12 @@ def push_if_needed(scored: list[dict[str, Any]], payload: dict[str, Any], thresh
 def ensure_push_delivery(pushed: list[dict[str, Any]], no_push: bool) -> None:
     if no_push:
         return
+    actionable = [item for item in pushed if not bool(item.get("skipped_status_only"))]
+    if not actionable:
+        return
     if not pushed:
         raise RuntimeError("OpeningAdvice FangTang push missing")
-    failed = [item for item in pushed if not bool(item.get("push_ok"))]
+    failed = [item for item in actionable if not bool(item.get("push_ok"))]
     if failed:
         raise RuntimeError(f"OpeningAdvice FangTang push failed: {failed}")
 
@@ -784,8 +795,14 @@ def run_loop(args: argparse.Namespace) -> dict[str, Any]:
         if bool(args.once) or time.time() >= deadline:
             break
         time.sleep(max(5, int(args.poll_seconds)))
-    status = "success" if last_payload.get("pushed") else "partial_success"
-    message = "fangtang_status_recorded" if last_payload.get("pushed") else "no_fangtang_status_recorded"
+    pushed_rows = last_payload.get("pushed", [])
+    actual_push_recorded = any(
+        bool(item.get("push_ok")) and not bool(item.get("skipped_status_only"))
+        for item in pushed_rows
+        if isinstance(item, dict)
+    ) if isinstance(pushed_rows, list) else False
+    status = "success"
+    message = "fangtang_push_recorded" if actual_push_recorded else "opening_advice_checked_no_push"
     write_task_status(status, message, summary=last_payload.get("summary", {}))
     return last_payload
 

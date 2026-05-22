@@ -52,8 +52,55 @@ SCENARIO_LABELS = {
     "DATA_FETCH_FAIL": "分钟数据不足",
     "EARLY_PHASE_RUN": "阶段过早运行",
 }
+PATH_LABELS = {
+    "A": "修复/兑现",
+    "B": "未确认",
+    "C": "破裂风险",
+    "CONFLICT": "多空冲突",
+    "BASELINE": "竞价基线",
+    "INSUFFICIENT_BRIEF": "剧本字段不足",
+    "DATA_FETCH_FAIL": "分钟数据不足",
+}
+REASON_LABELS = {
+    "phase_t0925_builds_baseline_only": "竞价阶段只建立基线，不做方向确认",
+    "minute_bar_time_parse_failed": "分钟数据时间无法解析",
+    "no_minute_bars_before_phase_cutoff": "当前检查点前没有可用分钟数据",
+    "brief_trigger_fields_empty": "剧本触发价位字段不足",
+    "both_attack_and_breakdown_evidence_present": "修复与破裂证据同时出现，方向冲突",
+    "attack_scenario_evidence_passed": "修复剧本证据达到确认条件",
+    "breakdown_scenario_evidence_passed": "破裂剧本证据达到确认条件",
+    "volume_gate_not_confirmed": "量能没有确认，方向暂不能定",
+    "no_direction_reached_confirmation_threshold": "没有任何方向达到确认阈值",
+    "t0935_same_direction_confirmed": "早盘同方向确认通过",
+    "t0935_same_direction_score_low": "早盘同方向分数不足",
+    "t0935_same_direction_missing": "早盘缺少同方向确认",
+    "t0935_snapshot_invalid": "早盘快照不可用",
+    "t0935_snapshot_code_missing": "早盘快照缺少该标的",
+}
+FORECAST_REASON_LABELS = {
+    "latest_above_vwap_supports_A": "站上 VWAP，修复剧本仍有支撑",
+    "latest_below_vwap_pressures_C": "低于 VWAP，破裂风险上升",
+    "last_window_repair_momentum": "最近窗口有修复动能",
+    "last_window_downside_momentum": "最近窗口有下行动能",
+    "near_support_keeps_repair_or_range_live": "靠近支撑，仍可能修复或震荡",
+    "below_support_keeps_breakdown_risk_high": "低于支撑，破裂风险偏高",
+    "above_resistance_keeps_continuation_live": "站上压力位，延续修复仍可观察",
+    "intraday_recovery_from_low_reduces_breakdown_certainty": "从低点回升，破裂并未完全确认",
+    "drawdown_from_opening_high_warns_against_A": "较开盘高点回落，修复剧本需谨慎",
+    "volume_confirms_dominant_breakdown_evidence": "量能确认破裂方向",
+    "volume_confirms_dominant_attack_evidence": "量能确认修复方向",
+    "volume_not_confirmed_keeps_forecast_probabilistic": "量能未确认，只能按概率观察",
+    "opening_range_still_unresolved": "开盘区间仍未解决方向",
+    "abort_trigger_area_has_been_touched": "已触及剧本防守区域，风险需要优先看",
+    "stop_loss_area_has_been_touched": "已触及防守区域，风险需要优先看",
+    "kpl_redball_health_supports_A": "红球资金健康，修复剧本获得资金共振",
+    "kpl_redball_health_pressures_C": "红球资金转弱，破裂风险获得资金共振",
+    "kpl_redball_mixed_keeps_forecast_probabilistic": "红球资金分歧，仍按概率观察",
+}
 FORBIDDEN_OUTPUT_VALUES = ("BUY", "SELL", "AUTO_PASS", "AUTO_REJECT")
 BRIEF_NAMING_CONVENTION = "brief_date_equals_generation_day_and_targets_next_open_day"
+KPL_REDBALL_FRESHNESS_SECONDS = 180
+KPL_REDBALL_RECENT_ROWS = 3
 
 
 class MinuteBar(TypedDict):
@@ -336,6 +383,181 @@ def bars_until_phase(bars: list[MinuteBar], trade_date: str, phase: str) -> tupl
     return selected, dropped
 
 
+def numeric_or_zero(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def parse_redball_row_datetime(row: Any, trade_date: str) -> dt.datetime | None:
+    if not isinstance(row, list) or not row:
+        return None
+    text = str(row[0] or "").strip()
+    if re.fullmatch(r"\d{2}:\d{2}", text):
+        return dt.datetime.strptime(f"{trade_date} {text}:00", "%Y%m%d %H:%M:%S")
+    if re.fullmatch(r"\d{2}:\d{2}:\d{2}", text):
+        return dt.datetime.strptime(f"{trade_date} {text}", "%Y%m%d %H:%M:%S")
+    return None
+
+
+def redball_row_value(row: list[Any], index: int) -> float:
+    if len(row) <= index:
+        return 0.0
+    return numeric_or_zero(row[index])
+
+
+def redball_cache_path(ts_code: str, trade_date: str) -> Path:
+    stock_id = normalize_ts_code(ts_code).split(".")[0]
+    return TRACK_PATH / "kaipanla" / f"redball_{stock_id}_{trade_date}.json"
+
+
+def read_local_redball_payload(ts_code: str, trade_date: str) -> dict[str, Any] | None:
+    path = redball_cache_path(ts_code, trade_date)
+    if not path.exists():
+        return None
+    payload = read_json(path)
+    return payload if isinstance(payload, dict) else None
+
+
+def health_band(score: int) -> str:
+    if score >= 70:
+        return "strong"
+    if score >= 45:
+        return "mixed"
+    return "weak"
+
+
+def summarize_redball_payload(
+    payload: Mapping[str, Any],
+    trade_date: str,
+    phase: str,
+    source: str,
+) -> dict[str, Any]:
+    cutoff = cutoff_datetime(trade_date, phase)
+    raw_trend = payload.get("trend")
+    trend = raw_trend if isinstance(raw_trend, list) else []
+    selected_rows: list[list[Any]] = []
+    dropped_rows = 0
+    for row in trend:
+        parsed = parse_redball_row_datetime(row, trade_date)
+        if parsed is None:
+            dropped_rows += 1
+            continue
+        if parsed <= cutoff and isinstance(row, list):
+            selected_rows.append(row)
+    if not selected_rows:
+        return {
+            "ready": False,
+            "status": "empty_before_cutoff",
+            "source": source,
+            "cutoff_time": PHASE_CUTOFF[phase],
+            "raw_trend_rows": len(trend),
+            "selected_trend_rows": 0,
+            "dropped_trend_rows": dropped_rows,
+        }
+
+    last_seen = parse_redball_row_datetime(selected_rows[-1], trade_date)
+    age_seconds = None if last_seen is None else int((cutoff - last_seen).total_seconds())
+    total_buy = sum(max(0.0, redball_row_value(row, 3)) for row in selected_rows)
+    total_sell = sum(abs(min(0.0, redball_row_value(row, 4))) for row in selected_rows)
+    total_net = sum(redball_row_value(row, 2) for row in selected_rows)
+    denominator = total_buy + total_sell
+    buy_pressure_pct = 50.0 if denominator <= 0 else total_buy / denominator * 100.0
+
+    recent_rows = selected_rows[-KPL_REDBALL_RECENT_ROWS:]
+    previous_rows = selected_rows[-KPL_REDBALL_RECENT_ROWS * 2:-KPL_REDBALL_RECENT_ROWS]
+    recent_net = sum(redball_row_value(row, 2) for row in recent_rows)
+    previous_net = sum(redball_row_value(row, 2) for row in previous_rows)
+    if recent_net > 0 and recent_net >= previous_net:
+        trend_direction = "inflow"
+    elif recent_net < 0 and recent_net <= previous_net:
+        trend_direction = "outflow"
+    elif recent_net > previous_net:
+        trend_direction = "outflow_slowing"
+    else:
+        trend_direction = "mixed"
+
+    score = 0
+    if total_net > 50_000_000:
+        score += 40
+    elif total_net > 0:
+        score += 25
+    elif total_net > -50_000_000:
+        score += 10
+
+    if buy_pressure_pct >= 60.0:
+        score += 30
+    elif buy_pressure_pct >= 50.0:
+        score += 20
+    else:
+        score += 5
+
+    if trend_direction == "inflow":
+        score += 30
+    elif trend_direction in {"outflow_slowing", "mixed"}:
+        score += 20
+    else:
+        score += 5
+
+    is_fresh = age_seconds is not None and 0 <= age_seconds <= KPL_REDBALL_FRESHNESS_SECONDS
+    return {
+        "ready": bool(is_fresh and denominator > 0),
+        "status": "ready" if is_fresh and denominator > 0 else "stale_or_empty",
+        "source": source,
+        "cutoff_time": PHASE_CUTOFF[phase],
+        "last_time": "" if last_seen is None else last_seen.strftime("%H:%M"),
+        "age_seconds_at_cutoff": age_seconds,
+        "raw_trend_rows": len(trend),
+        "selected_trend_rows": len(selected_rows),
+        "dropped_trend_rows": dropped_rows,
+        "net_amount": round(total_net, 2),
+        "net_amount_wan": round(total_net / 10_000.0, 1),
+        "buy_pressure_pct": round(buy_pressure_pct, 1),
+        "recent_net_wan": round(recent_net / 10_000.0, 1),
+        "previous_net_wan": round(previous_net / 10_000.0, 1),
+        "trend_direction": trend_direction,
+        "health_score": min(100, score),
+        "health_band": health_band(min(100, score)),
+    }
+
+
+def fetch_kpl_redball_summary(
+    ts_code: str,
+    trade_date: str,
+    phase: str,
+    allow_live: bool,
+) -> dict[str, Any]:
+    live_error: dict[str, str] | None = None
+    if allow_live:
+        try:
+            from kaipanla_client import get_client
+
+            stock_id = normalize_ts_code(ts_code).split(".")[0]
+            payload = get_client().get_red_ball(stock_id)
+            if isinstance(payload, dict) and payload:
+                return summarize_redball_payload(payload, trade_date, phase, "kpl_http_live_redball")
+        except Exception as exc:
+            live_error = {"type": type(exc).__name__, "message": str(exc)}
+
+    local_payload = read_local_redball_payload(ts_code, trade_date)
+    if isinstance(local_payload, dict):
+        summary = summarize_redball_payload(local_payload, trade_date, phase, "kpl_local_redball_cache")
+        if live_error is not None:
+            summary["live_error"] = live_error
+        return summary
+
+    result: dict[str, Any] = {
+        "ready": False,
+        "status": "missing",
+        "source": "none",
+        "cutoff_time": PHASE_CUTOFF[phase],
+    }
+    if live_error is not None:
+        result["live_error"] = live_error
+    return result
+
+
 def vwap(bars: list[MinuteBar]) -> float | None:
     total_vol = sum(max(0.0, bar["vol"]) for bar in bars)
     if total_vol <= 0:
@@ -391,6 +613,7 @@ def forward_forecast(
     window_vwap: float | None,
     has_volume: bool,
     phase: str,
+    redball_summary: Mapping[str, Any],
 ) -> dict[str, Any]:
     latest = selected[-1]
     latest_close = latest["close"]
@@ -485,6 +708,20 @@ def forward_forecast(
         raw_b += 0.10
         reasons.append("opening_range_still_unresolved")
 
+    if bool(redball_summary.get("ready")):
+        redball_health = numeric_or_zero(redball_summary.get("health_score"))
+        if redball_health >= 70.0:
+            raw_a += 0.14
+            raw_c -= 0.06
+            reasons.append("kpl_redball_health_supports_A")
+        elif redball_health <= 35.0:
+            raw_c += 0.14
+            raw_a -= 0.05
+            reasons.append("kpl_redball_health_pressures_C")
+        else:
+            raw_b += 0.06
+            reasons.append("kpl_redball_mixed_keeps_forecast_probabilistic")
+
     heuristic_probabilities = normalize_path_likelihoods({"A": raw_a, "B": raw_b, "C": raw_c})
     most_likely = max(heuristic_probabilities, key=lambda key: heuristic_probabilities[key])
     top_probability = heuristic_probabilities[most_likely]
@@ -512,6 +749,12 @@ def forward_forecast(
             "recovery_from_low_pct": round(recovery_from_low_pct, 4),
             "latest_vs_vwap_pct": None if window_vwap is None else round(pct_change(window_vwap, latest_close), 4),
             "volume_gate_ready": has_volume,
+            "kpl_redball_ready": bool(redball_summary.get("ready")),
+            "kpl_redball_health_score": redball_summary.get("health_score"),
+            "kpl_redball_net_wan": redball_summary.get("net_amount_wan"),
+            "kpl_redball_buy_pressure_pct": redball_summary.get("buy_pressure_pct"),
+            "kpl_redball_trend_direction": redball_summary.get("trend_direction"),
+            "kpl_redball_last_time": redball_summary.get("last_time"),
         },
         "reasons": reasons[:6],
         "invalidation_conditions": invalidation,
@@ -565,7 +808,14 @@ def previous_phase_confirmation(trade_date: str, ts_code: str, target: str) -> d
     return {"ready": False, "reason": "t0935_snapshot_code_missing", "path": str(path)}
 
 
-def evaluate_one(ts_code: str, tactic: Mapping[str, Any], bars: list[MinuteBar], trade_date: str, phase: str) -> dict[str, Any]:
+def evaluate_one(
+    ts_code: str,
+    tactic: Mapping[str, Any],
+    bars: list[MinuteBar],
+    trade_date: str,
+    phase: str,
+    redball_summary: Mapping[str, Any],
+) -> dict[str, Any]:
     spec = build_trigger_spec(tactic)
     if phase == "t0925":
         return {
@@ -579,6 +829,7 @@ def evaluate_one(ts_code: str, tactic: Mapping[str, Any], bars: list[MinuteBar],
             "trigger_spec": spec,
             "evidence": [],
             "data_rows": len(bars),
+            "kpl_redball": redball_summary,
         }
     selected, dropped_bars = bars_until_phase(bars, trade_date, phase)
     if not selected:
@@ -594,6 +845,7 @@ def evaluate_one(ts_code: str, tactic: Mapping[str, Any], bars: list[MinuteBar],
             "evidence": [],
             "data_rows": 0,
             "dropped_bar_count": dropped_bars,
+            "kpl_redball": redball_summary,
         }
     latest = selected[-1]
     latest_close = latest["close"]
@@ -609,6 +861,7 @@ def evaluate_one(ts_code: str, tactic: Mapping[str, Any], bars: list[MinuteBar],
             "trigger_spec": spec,
             "evidence": [{"type": "brief_missing", "missing_fields": spec["missing_fields"]}],
             "data_rows": len(selected),
+            "kpl_redball": redball_summary,
         }
 
     window_vwap = vwap(selected)
@@ -678,7 +931,7 @@ def evaluate_one(ts_code: str, tactic: Mapping[str, Any], bars: list[MinuteBar],
             scenario = "B"
             reason = str(prior_confirmation.get("reason") or "t0935_same_direction_missing")
 
-    forecast = forward_forecast(selected, spec, score_a, score_c, window_vwap, has_volume, phase)
+    forecast = forward_forecast(selected, spec, score_a, score_c, window_vwap, has_volume, phase, redball_summary)
 
     return {
         "ts_code": ts_code,
@@ -697,6 +950,7 @@ def evaluate_one(ts_code: str, tactic: Mapping[str, Any], bars: list[MinuteBar],
         "forward_forecast": forecast,
         "latest_bar": latest,
         "vwap": None if window_vwap is None else round(window_vwap, 4),
+        "kpl_redball": redball_summary,
     }
 
 
@@ -751,6 +1005,13 @@ def render_markdown(report: dict[str, Any]) -> str:
                 f"- 数据源：`{source.get('source')}` raw=`{source.get('raw_bar_count')}` "
                 f"selected=`{source.get('selected_bar_count')}` dropped=`{source.get('dropped_bar_count')}`"
             )
+        redball = row.get("kpl_redball") if isinstance(row.get("kpl_redball"), dict) else {}
+        if redball:
+            lines.append(
+                f"- KPL红球：ready=`{redball.get('ready')}` status=`{redball.get('status')}` "
+                f"health=`{redball.get('health_score')}` net_wan=`{redball.get('net_amount_wan')}` "
+                f"buy_pressure=`{redball.get('buy_pressure_pct')}` last=`{redball.get('last_time')}`"
+            )
         if row.get("latest_bar"):
             bar = row["latest_bar"]
             lines.append(f"- 最新分钟：`{bar['time']}` close=`{bar['close']}` vwap=`{row.get('vwap')}`")
@@ -783,18 +1044,29 @@ def build_report(args: argparse.Namespace) -> dict[str, Any]:
         if not isinstance(tactic, dict):
             continue
         ts_code = normalize_ts_code(raw_code)
+        enriched_tactic = dict(tactic)
+        enriched_tactic["name"] = brief_stock_name(brief, ts_code, tactic)
         bars = load_local_port_bars(ts_code, trade_date)
         source = "local_tushare_port"
         if not bars and bool(args.fetch_live):
             bars = fetch_live_bars(ts_code)
             source = "tushare_rt_min_daily_live"
-        row = evaluate_one(ts_code, tactic, bars, trade_date, str(args.phase))
+        redball_summary = fetch_kpl_redball_summary(
+            ts_code,
+            trade_date,
+            str(args.phase),
+            bool(args.fetch_live) and trade_date == today,
+        )
+        row = evaluate_one(ts_code, enriched_tactic, bars, trade_date, str(args.phase), redball_summary)
         data_sources[ts_code] = {
             "source": source if bars else "missing",
             "raw_bar_count": len(bars),
             "selected_bar_count": row.get("data_rows", 0),
             "dropped_bar_count": row.get("dropped_bar_count", 0),
             "status": "ready" if row.get("data_rows", 0) else "missing_or_unusable",
+            "kpl_redball_source": redball_summary.get("source"),
+            "kpl_redball_status": redball_summary.get("status"),
+            "kpl_redball_ready": redball_summary.get("ready"),
         }
         rows.append(row)
 
@@ -838,29 +1110,146 @@ def write_outputs(report: dict[str, Any]) -> dict[str, str]:
     return {key: str(path) for key, path in paths.items()}
 
 
+def display_date(value: Any) -> str:
+    text = str(value or "")
+    if len(text) == 8 and text.isdigit():
+        return f"{text[:4]}-{text[4:6]}-{text[6:8]}"
+    return text
+
+
+def display_phase(value: Any) -> str:
+    text = str(value or "")
+    if re.fullmatch(r"t\d{4}", text):
+        return f"{text[1:3]}:{text[3:5]}"
+    return text
+
+
+def display_price(value: Any) -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "-"
+    return f"{number:.2f}"
+
+
+def display_probability(value: Any) -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "-"
+    return f"{number * 100:.0f}%"
+
+
+def display_reason(value: Any) -> str:
+    text = str(value or "")
+    return REASON_LABELS.get(text, FORECAST_REASON_LABELS.get(text, text.replace("_", " ")))
+
+
+def display_path(value: Any) -> str:
+    text = str(value or "")
+    return PATH_LABELS.get(text, text or "-")
+
+
+def brief_stock_name(brief: Mapping[str, Any], ts_code: str, tactic: Mapping[str, Any]) -> str:
+    tactic_name = tactic.get("name")
+    if tactic_name:
+        return str(tactic_name)
+    rich_analysis = brief.get("rich_analysis")
+    if isinstance(rich_analysis, dict):
+        rich_item = rich_analysis.get(ts_code)
+        if isinstance(rich_item, dict) and rich_item.get("stock_name"):
+            return str(rich_item["stock_name"])
+    fundamentals = brief.get("fundamentals")
+    if isinstance(fundamentals, dict):
+        fundamental_item = fundamentals.get(ts_code)
+        if isinstance(fundamental_item, dict) and fundamental_item.get("name"):
+            return str(fundamental_item["name"])
+    return ""
+
+
+def concise_file_path(path_text: str) -> str:
+    if not path_text:
+        return ""
+    return Path(path_text).name
+
+
+def display_redball_direction(value: Any) -> str:
+    text = str(value or "")
+    return {
+        "inflow": "近端流入",
+        "outflow": "近端流出",
+        "outflow_slowing": "流出放缓",
+        "mixed": "分歧",
+    }.get(text, text or "-")
+
+
+def display_redball_money(value: Any) -> str:
+    amount = numeric_or_zero(value)
+    label = "净入" if amount >= 0 else "净出"
+    return f"{label}{abs(amount):.1f}万"
+
+
+def display_redball_line(row: Mapping[str, Any]) -> str:
+    redball = row.get("kpl_redball") if isinstance(row.get("kpl_redball"), dict) else {}
+    if not redball:
+        return "红球资金：未接入"
+    if not bool(redball.get("ready")):
+        return f"红球资金：未参与前瞻（{redball.get('status') or '不可用'}）"
+    return (
+        f"红球资金：健康度 {redball.get('health_score')}，"
+        f"{display_redball_money(redball.get('net_amount_wan'))}，"
+        f"买压 {numeric_or_zero(redball.get('buy_pressure_pct')):.1f}%，"
+        f"{display_redball_direction(redball.get('trend_direction'))}，"
+        f"最新点 {redball.get('last_time') or '-'}"
+    )
+
+
 def row_push_line(row: Mapping[str, Any]) -> str:
-    score_a = row.get("score_A")
-    score_c = row.get("score_C")
     forecast = row.get("forward_forecast") if isinstance(row.get("forward_forecast"), dict) else {}
     probabilities = (
         forecast.get("heuristic_probabilities")
         if isinstance(forecast.get("heuristic_probabilities"), dict)
         else {}
     )
-    forecast_text = ""
-    if probabilities:
-        forecast_text = (
-            f" heuristic_P(A/B/C)={probabilities.get('A')}/{probabilities.get('B')}/{probabilities.get('C')}"
-            f" most={forecast.get('most_likely_path')}"
-            f" dominance={forecast.get('heuristic_top_share_band')}(uncalibrated)"
-        )
     latest = row.get("latest_bar") if isinstance(row.get("latest_bar"), dict) else {}
-    close_text = ""
-    if latest:
-        close_text = f" close={latest.get('close')}"
-    return (
-        f"{row.get('ts_code')} {row.get('scenario')}({row.get('label')}) "
-        f"A={score_a} C={score_c}{forecast_text}{close_text} reason={row.get('reason')}"
+    trigger_spec = row.get("trigger_spec") if isinstance(row.get("trigger_spec"), dict) else {}
+    most_likely = forecast.get("most_likely_path") or row.get("scenario")
+    invalidation = forecast.get("invalidation_conditions")
+    reasons = forecast.get("reasons") if isinstance(forecast.get("reasons"), list) else []
+    reason_texts = [display_reason(item) for item in reasons[:3]]
+    if not reason_texts:
+        reason_texts = [display_reason(row.get("reason"))]
+    probability_text = "-"
+    if probabilities:
+        probability_text = (
+            f"修复 {display_probability(probabilities.get('A'))} / "
+            f"未确认 {display_probability(probabilities.get('B'))} / "
+            f"破裂 {display_probability(probabilities.get('C'))}"
+        )
+    observation_text = ""
+    if isinstance(invalidation, list) and invalidation:
+        observation_text = "；".join(str(item) for item in invalidation[:2])
+    else:
+        observation_text = str(trigger_spec.get("watching_trigger") or "继续等下一检查点确认")
+
+    header = f"{row.get('ts_code')}"
+    if row.get("name"):
+        header = f"{header} {row.get('name')}"
+    return "\n".join(
+        [
+            f"【{header}】",
+            f"当前判断：{display_path(row.get('scenario'))}；下一段偏向：{display_path(most_likely)}",
+            (
+                f"最新价：{display_price(latest.get('close'))}，"
+                f"VWAP：{display_price(row.get('vwap'))}，"
+                f"支撑：{display_price(trigger_spec.get('support_low'))}，"
+                f"防守：{display_price(trigger_spec.get('abort_price') or trigger_spec.get('stop_loss'))}"
+            ),
+            display_redball_line(row),
+            f"概率参考：{probability_text}",
+            f"原因：{'；'.join(reason_texts)}",
+            f"观察条件：{observation_text}",
+        ]
     )
 
 
@@ -878,20 +1267,23 @@ def push_report(report: dict[str, Any], outputs: dict[str, str], push_policy: st
         ]
         if not rows:
             return {"attempted": False, "ok": True, "reason": "no_critical_scenario"}
-        title = "Gemini剧本前瞻 C风险"
+        title = "Gemini剧本前瞻：破裂风险"
         sender = urgent_push_wechat
     else:
         title = "Gemini剧本校验"
         sender = push_wechat
 
     lines = [
-        f"日期: {report.get('date')} phase={report.get('phase')}",
-        f"brief: {report.get('brief_date')} ({report.get('brief_naming_convention')})",
+        f"日期：{display_date(report.get('date'))}",
+        f"检查点：{display_phase(report.get('phase'))}",
+        f"剧本来源：{display_date(report.get('brief_date'))}",
+        "边界：只读观察，不自动交易。",
         "",
+        "重点：",
     ]
     lines.extend(row_push_line(row) for row in rows)
     if outputs.get("md"):
-        lines.extend(["", f"报告: {outputs['md']}"])
+        lines.extend(["", f"报告文件：{concise_file_path(outputs['md'])}"])
     content = "\n".join(lines)
     validate_no_forbidden_values({"title": title, "content": content})
     ok = bool(sender(title, content, module="GeminiScenario"))
