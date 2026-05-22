@@ -104,6 +104,8 @@ SCHEDULE = [
     ("09:24", "DaBanList探针",    "direct", "kpl_dabanlist_smoke.py"),
     ("09:26", "次日确认",        "intel",  "nextday-confirm"),   # V14.1: 昨日龙头次日确认
     ("09:26", "KPL竞价裁决",       "intel",  "kpl-auction-judge"),    # V17.0: 与brain同slot但列表靠前确保先执行
+    ("09:26", "KPL观察验收(竞价)", "direct", "kpl_observation_acceptance.py confirm --stage auction --write"),
+    ("09:26", "KPL锁王预警", "direct", "kpl_lock_king_live_guard.py run --phase LOCK_WATCH --write"),
     ("09:26", "DaBanList探针",    "direct", "kpl_dabanlist_smoke.py"),
     ("09:27", "AI决策(早)",      "select", "brain"),    # V17.3fix: 等KPL裁决完成后再跑brain
     ("09:28", "DaBanList探针",    "direct", "kpl_dabanlist_smoke.py"),
@@ -114,6 +116,7 @@ SCHEDULE = [
 
     # ── V15.0: 开盘啦盘中数据采集 ──
     ("09:15", "KPL竞价预热",       "intel",  "kpl-auction-warmup"),   # V15.0
+    ("09:16", "KPL观察清单",       "direct", "kpl_observation_acceptance.py build-watchlist --write"),
     ("09:23", "KPL竞价快照",       "intel",  "kpl-auction-snapshot"), # V15.0
     ("09:30", "KPL采集启动",       "intel",  "kpl-collector-start"),  # V15.0
     ("15:05", "KPL采集汇总",       "intel",  "kpl-collector-stop"),   # V15.0
@@ -122,30 +125,65 @@ SCHEDULE = [
     ("15:20", "共振雷达验证(V26)",  "direct", "kpl_intraday_tracker.py verify"),  # V26: 收盘验证命中率
     ("15:10", "每日状态快照",       "intel",  "state-snapshot"),        # V20.1: 快照yoga_state+positions
 
-    ("09:30", "开盘监控",        "trade",  "morning"),
+    ("09:20", "开盘人工建议竞价预判", "direct", "yoga_opening_manual_advice_guard.py run --phase auction --write --no-push"),
+    ("09:25", "开盘人工建议竞价定稿", "direct", "yoga_opening_manual_advice_guard.py run --phase auction --write --no-push"),
+    ("09:26", "Gemini剧本校验基线", "direct", "yoga_opening_scenario_validator.py run --date today --phase t0925 --write"),
+    # ("09:30", "开盘监控",        "trade",  "morning"),  # 停用: 旧 Sentinel 推送噪音，保留开盘人工建议/KPL锁王
+    ("09:30", "开盘人工建议守护", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once"),
+    ("09:31", "KPL锁王形成提醒", "direct", "kpl_lock_king_live_guard.py run --phase LOCK_FORMING --write"),
+    ("09:32", "开盘人工建议守护(2)", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once"),
+    ("09:33", "三主线证据包(早)", "direct", "yoga_three_line_evidence_builder.py build --trigger-time 09:33 --write"),
+    ("09:34", "三主线AI裁决(早shadow)", "direct", "yoga_three_line_adjudicator.py run --trigger-time 09:33 --write"),
+    ("09:34", "开盘人工建议守护(3)", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once"),
+    ("09:35", "三主线方糖闸门(早shadow)", "direct", "yoga_three_line_fangtang_guard.py run --trigger-time 09:33 --write"),
+    ("09:35", "KPL锁王执行提醒", "direct", "kpl_lock_king_live_guard.py run --phase LOCK_EXECUTION --write"),
+    ("09:36", "开盘人工建议守护(4)", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once"),
+    ("09:36", "Gemini剧本校验快照", "direct", "yoga_opening_scenario_validator.py run --date today --phase t0935 --fetch-live --write --push --push-policy critical"),
+    ("09:37", "三主线证据包(执行)", "direct", "yoga_three_line_evidence_builder.py build --trigger-time 09:37 --write"),
+    ("09:38", "三主线AI裁决(执行shadow)", "direct", "yoga_three_line_adjudicator.py run --trigger-time 09:37 --write"),
+    ("09:38", "开盘人工建议守护(5)", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once"),
+    ("09:39", "三主线方糖闸门(执行shadow)", "direct", "yoga_three_line_fangtang_guard.py run --trigger-time 09:37 --write"),
+    ("09:40", "开盘人工建议守护(6)", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once"),
+    ("09:42", "开盘人工建议守护(7)", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once"),
+    ("09:44", "开盘人工建议守护(8)", "direct", "yoga_opening_manual_advice_guard.py run --phase opening --write --once"),
+    ("09:45", "三主线证据包(收束)", "direct", "yoga_three_line_evidence_builder.py build --trigger-time 09:45 --write"),
+    ("09:46", "KPL观察验收(分时)", "direct", "kpl_observation_acceptance.py confirm --stage minute --write"),
+    ("09:46", "Gemini剧本校验汇总", "direct", "yoga_opening_scenario_validator.py run --date today --phase t0945 --fetch-live --write --push --push-policy summary"),
+    ("09:46", "三主线AI裁决(收束shadow)", "direct", "yoga_three_line_adjudicator.py run --trigger-time 09:45 --write"),
+    ("09:47", "KPL锁王确认提醒", "direct", "kpl_lock_king_live_guard.py run --phase LOCK_CONFIRMED --write"),
+    ("09:48", "三主线方糖闸门(收束shadow)", "direct", "yoga_three_line_fangtang_guard.py run --trigger-time 09:45 --write"),
+    ("09:50", "KPL观察验收(补跑)", "direct", "kpl_observation_acceptance.py confirm --stage minute-late --write"),
+    ("09:51", "KPL锁王确认补提醒", "direct", "kpl_lock_king_live_guard.py run --phase LOCK_CONFIRMED --write"),
     # [V23.1精简] 龙头扫描: 14次→7次 (30min间隔足够)
     ("10:00", "龙头扫描",        "intel",  "leader-scan"),
+    ("10:06", "Gemini剧本前瞻(10:05)", "direct", "yoga_opening_scenario_validator.py run --date today --phase t1005 --fetch-live --write --push --push-policy critical"),
     ("10:30", "龙头扫描",        "intel",  "leader-scan"),
+    ("10:36", "Gemini剧本前瞻(10:35)", "direct", "yoga_opening_scenario_validator.py run --date today --phase t1035 --fetch-live --write --push --push-policy critical"),
     ("11:00", "龙头扫描",        "intel",  "leader-scan"),
+    ("11:06", "Gemini剧本前瞻(11:05)", "direct", "yoga_opening_scenario_validator.py run --date today --phase t1105 --fetch-live --write --push --push-policy critical"),
     ("13:15", "龙头扫描",        "intel",  "leader-scan"),
+    ("13:36", "Gemini剧本前瞻(13:35)", "direct", "yoga_opening_scenario_validator.py run --date today --phase t1335 --fetch-live --write --push --push-policy critical"),
     ("13:45", "龙头扫描",        "intel",  "leader-scan"),
+    ("14:06", "Gemini剧本前瞻(14:05)", "direct", "yoga_opening_scenario_validator.py run --date today --phase t1405 --fetch-live --write --push --push-policy critical"),
     ("14:15", "龙头扫描",        "intel",  "leader-scan"),
     ("14:45", "龙头扫描",        "intel",  "leader-scan"),
+    ("14:51", "Gemini剧本前瞻(14:50)", "direct", "yoga_opening_scenario_validator.py run --date today --phase t1450 --fetch-live --write --push --push-policy critical"),
+    ("15:04", "Gemini剧本准确性追踪", "direct", "yoga_gemini_scenario_accuracy_tracker.py build --date today --fetch-live --write"),
 
     # [V23.2修复] 盘中体检: 原tick串行调用monitor+resonance+watchdog导致超时(18次/天)
     # 拆分为3个独立任务并行调度，各自超时互不影响
-    ("10:00", "盘中监控",        "trade",  "health"),
-    ("11:00", "盘中监控",        "trade",  "health"),
-    ("13:30", "盘中监控",        "trade",  "health"),
-    ("14:30", "盘中监控",        "trade",  "health"),
+    # ("10:00", "盘中监控",        "trade",  "health"),  # 停用: 监控类方糖降噪
+    # ("11:00", "盘中监控",        "trade",  "health"),  # 停用: 监控类方糖降噪
+    # ("13:30", "盘中监控",        "trade",  "health"),  # 停用: 监控类方糖降噪
+    # ("14:30", "盘中监控",        "trade",  "health"),  # 停用: 监控类方糖降噪
     ("10:02", "共振检测",        "trade",  "resonance"),
     ("11:02", "共振检测",        "trade",  "resonance"),
     ("13:32", "共振检测",        "trade",  "resonance"),
     ("14:32", "共振检测",        "trade",  "resonance"),
-    ("10:04", "看门狗",          "trade",  "watchdog"),
-    ("11:04", "看门狗",          "trade",  "watchdog"),
-    ("13:34", "看门狗",          "trade",  "watchdog"),
-    ("14:34", "看门狗",          "trade",  "watchdog"),
+    # ("10:04", "看门狗",          "trade",  "watchdog"),  # 停用: 旧 Top10 监控线，避免重复提醒
+    # ("11:04", "看门狗",          "trade",  "watchdog"),  # 停用: 旧 Top10 监控线，避免重复提醒
+    # ("13:34", "看门狗",          "trade",  "watchdog"),  # 停用: 旧 Top10 监控线，避免重复提醒
+    # ("14:34", "看门狗",          "trade",  "watchdog"),  # 停用: 旧 Top10 监控线，避免重复提醒
     ("10:35", "盘中快讯雷达",    "intel",  "intraday-radar"),  # V14.3++
     ("11:25", "盘中快讯雷达",    "intel",  "intraday-radar"),  # V14.3++
     # [V23.1删除] 午间消息雷达 — 已有intraday-radar覆盖
@@ -179,11 +217,11 @@ SCHEDULE = [
     ("13:50", "hunter-cycle",    "intel",  "hunter-cycle"),     # V16.0
     ("14:20", "hunter-cycle",    "intel",  "hunter-cycle"),     # V16.0
     # [V23.1精简] hunter-tick: 7次→5次
-    ("10:05", "hunter-tick",     "trade",  "hunter-tick"),      # V16.0
-    ("10:35", "hunter-tick",     "trade",  "hunter-tick"),      # V16.0
-    ("13:35", "hunter-tick",     "trade",  "hunter-tick"),      # V16.0
-    ("14:05", "hunter-tick",     "trade",  "hunter-tick"),      # V16.0
-    ("14:35", "hunter-tick",     "trade",  "hunter-tick"),      # V16.0
+    # ("10:05", "hunter-tick",     "trade",  "hunter-tick"),      # 停用: Hunter/LiveRisk 推送降噪
+    # ("10:35", "hunter-tick",     "trade",  "hunter-tick"),      # 停用: Hunter/LiveRisk 推送降噪
+    # ("13:35", "hunter-tick",     "trade",  "hunter-tick"),      # 停用: Hunter/LiveRisk 推送降噪
+    # ("14:05", "hunter-tick",     "trade",  "hunter-tick"),      # 停用: Hunter/LiveRisk 推送降噪
+    # ("14:35", "hunter-tick",     "trade",  "hunter-tick"),      # 停用: Hunter/LiveRisk 推送降噪
     ("15:10", "hunter-review",   "intel",  "hunter-review"),    # V16.0
     ("14:55", "S6 猎人",         "select", "strategy-s6"), # jaeger_hunter.py
     ("19:00", "盘后情报编译",    "intel",  "evening"),   # 整合当日数据/板块/regime
@@ -191,7 +229,6 @@ SCHEDULE = [
     ("19:18", "市场叙事推演",    "intel",  "narrative"), # V12.6: AI全局逻辑推演
     ("19:22", "逻辑线选股(P9)",  "select", "logic-screen"),      # V13.1 P9: 收盘后选股
     ("19:27", "资金合力检测(P12)", "intel",  "capital-convergence"),  # V13.1 P12
-    ("19:31", "SBVB影子扫描",     "intel",  "sbvb-shadow"),       # SBVB: shadow-only 板块底部倍量
     ("19:33", "催化影子扫描",     "intel",  "catalyst-shadow"),    # Catalyst: selected-rule shadow-only
     ("19:35", "消息雷达(晚)",    "intel",  "news"),
     ("19:55", "信号追踪(P5.1)", "intel",  "signal-track"),
@@ -205,7 +242,14 @@ SCHEDULE = [
     ("20:12", "持仓回测(V20.2)",  "intel",  "position-backtest"),  # V20.2: 持仓周期回测
     ("20:17", "回测聚合(V20.2)",  "intel",  "backtest-hub"),        # V20.2: 统一聚合+策略权重
     ("20:19", "数据契约校验(P0)",  "intel",  "schema-guard"),        # P0: track schema contract guard
-    ("20:20", "晚间战报(V17.2)",  "intel",  "evening-report"),  # V17.2: 晚间战报汇总推送
+    ("19:30", "数据港每日复盘",    "direct", "yoga_data_harbor_daily_review.py build --stage first --write"),  # 准时首版；允许缺少后续晚到证据
+    # ("20:20", "晚间战报(V17.2)",  "intel",  "evening-report"),  # 停用: 用户要求关闭 20:20 evening-report
+    ("20:22", "SBVB影子扫描",     "intel",  "sbvb-shadow"),       # SBVB: after sector_rotation is available
+    ("20:30", "数据港每日复盘(刷新)", "direct", "yoga_data_harbor_daily_review.py build --stage refresh --write"),  # 晚到证据补齐后覆盖同日复盘
+    ("20:32", "加速进化影子账本",  "direct", "yoga_accelerated_evolution.py build --write"),  # 数据港样本 → T+1/T+2 影子收益闭环
+    ("20:34", "加速进化验收看板",  "direct", "yoga_accelerated_evolution_dashboard.py build --write"),  # 多日汇总胜率/回撤/来源有效性
+    ("20:36", "KPL锁王执行线账本", "direct", "kpl_lock_king_execution_ledger.py build --write"),  # 锁王执行证据/成交真值待回填
+    ("20:38", "三主线AI裁决验收", "direct", "yoga_three_line_adjudication_backtest.py build --write"),
     ("16:35", "概念板块缓存(V14.1)", "intel",  "concept-cache"),
     ("16:30", "增减持监测(V14.1)", "intel",  "holder-monitor"),  # V14.1: 879板块成分股更新
     ("23:35", "隔夜新闻采集(晚)", "intel",  "overnight-news"),   # V13.1 隔夜新闻
@@ -249,11 +293,11 @@ SCHEDULE = [
 
     # ── V20.0: Copilot 主动推送 + 预测验证 ──
     # [V23.1精简] Copilot盯盘: 4次→2次 (10:30+14:00足够)
-    ("10:30", "Copilot盯盘摘要",  "intel",  "copilot-summary"),    # V20.0
-    ("14:00", "Copilot盯盘摘要",  "intel",  "copilot-summary"),    # V20.0
-    ("10:33", "Tushare分钟价量审计", "direct", "yoga_data_port_adapters_tushare_rt.py build --ts-code 600000.SH,000001.SZ --freq 1MIN"),
-    ("14:33", "Tushare分钟价量审计", "direct", "yoga_data_port_adapters_tushare_rt.py build --ts-code 600000.SH,000001.SZ --freq 1MIN"),
-    ("15:02", "Tushare分钟价量审计", "direct", "yoga_data_port_adapters_tushare_rt.py build --ts-code 600000.SH,000001.SZ --freq 1MIN"),
+    # ("10:30", "Copilot盯盘摘要",  "intel",  "copilot-summary"),    # 停用: 摘要类方糖降噪
+    # ("14:00", "Copilot盯盘摘要",  "intel",  "copilot-summary"),    # 停用: 摘要类方糖降噪
+    ("10:33", "Tushare分钟价量确认", "direct", "yoga_data_port_adapters_tushare_rt.py build --from-accelerated-watch-set --freq 1MIN"),
+    ("14:33", "Tushare分钟价量确认", "direct", "yoga_data_port_adapters_tushare_rt.py build --from-accelerated-watch-set --freq 1MIN"),
+    ("15:02", "Tushare分钟价量确认", "direct", "yoga_data_port_adapters_tushare_rt.py build --from-accelerated-watch-set --freq 1MIN"),
     ("17:15", "预测验证(V20)",   "intel",  "prediction-verify"),  # V20.0 Phase3
     # [V23.1删除] Copilot收盘复盘 — 与晚间战报重复
     ("23:00", "训练数据编译(V20)",  "intel",  "training-compile"),   # V20: 等投喂文件就位后编译
@@ -401,6 +445,42 @@ TASK_TIMEOUT = {
     "signal-enrich": 600,      # V23 信号富化 10min
     "schema-guard": 90,        # P0 数据契约校验 1.5min
     "kpl_intraday_tracker.py verify": 120,  # V26 共振雷达验证 2min
+    "yoga_data_harbor_daily_review.py build --write": 120,
+    "yoga_accelerated_evolution.py build --write": 120,
+    "yoga_accelerated_evolution_dashboard.py build --write": 120,
+    "kpl_lock_king_execution_ledger.py build --write": 90,
+    "yoga_data_port_adapters_tushare_rt.py build --from-accelerated-watch-set --freq 1MIN": 90,
+    "yoga_opening_manual_advice_guard.py run --phase auction --write --no-push": 120,
+    "yoga_opening_manual_advice_guard.py run --phase opening --write": 1080,
+    "yoga_opening_manual_advice_guard.py run --phase opening --write --once": 120,
+    "yoga_opening_scenario_validator.py run --date today --phase t0925 --write": 90,
+    "yoga_opening_scenario_validator.py run --date today --phase t0935 --fetch-live --write --push --push-policy critical": 120,
+    "yoga_opening_scenario_validator.py run --date today --phase t0945 --fetch-live --write --push --push-policy summary": 120,
+    "yoga_opening_scenario_validator.py run --date today --phase t1005 --fetch-live --write --push --push-policy critical": 120,
+    "yoga_opening_scenario_validator.py run --date today --phase t1035 --fetch-live --write --push --push-policy critical": 120,
+    "yoga_opening_scenario_validator.py run --date today --phase t1105 --fetch-live --write --push --push-policy critical": 120,
+    "yoga_opening_scenario_validator.py run --date today --phase t1335 --fetch-live --write --push --push-policy critical": 120,
+    "yoga_opening_scenario_validator.py run --date today --phase t1405 --fetch-live --write --push --push-policy critical": 120,
+    "yoga_opening_scenario_validator.py run --date today --phase t1450 --fetch-live --write --push --push-policy critical": 120,
+    "yoga_gemini_scenario_accuracy_tracker.py build --date today --fetch-live --write": 120,
+    "yoga_three_line_evidence_builder.py build --trigger-time 09:33 --write": 90,
+    "yoga_three_line_adjudicator.py run --trigger-time 09:33 --write": 90,
+    "yoga_three_line_fangtang_guard.py run --trigger-time 09:33 --write": 60,
+    "yoga_three_line_evidence_builder.py build --trigger-time 09:37 --write": 90,
+    "yoga_three_line_adjudicator.py run --trigger-time 09:37 --write": 90,
+    "yoga_three_line_fangtang_guard.py run --trigger-time 09:37 --write": 60,
+    "yoga_three_line_evidence_builder.py build --trigger-time 09:45 --write": 90,
+    "yoga_three_line_adjudicator.py run --trigger-time 09:45 --write": 90,
+    "yoga_three_line_fangtang_guard.py run --trigger-time 09:45 --write": 60,
+    "yoga_three_line_adjudication_backtest.py build --write": 90,
+    "kpl_observation_acceptance.py build-watchlist --write": 90,
+    "kpl_observation_acceptance.py confirm --stage auction --write": 120,
+    "kpl_observation_acceptance.py confirm --stage minute --write": 120,
+    "kpl_observation_acceptance.py confirm --stage minute-late --write": 120,
+    "kpl_lock_king_live_guard.py run --phase LOCK_WATCH --write": 90,
+    "kpl_lock_king_live_guard.py run --phase LOCK_FORMING --write": 90,
+    "kpl_lock_king_live_guard.py run --phase LOCK_EXECUTION --write": 90,
+    "kpl_lock_king_live_guard.py run --phase LOCK_CONFIRMED --write": 90,
 
       # 隔夜新闻采集 2min  # P12 资金合力 3min     # P9 逻辑线选股 2min # 研报生成 3min
 }
@@ -409,17 +489,36 @@ DEFAULT_TIMEOUT = 300   # 默认 5min
 # V14.3++ P2: 任务依赖关系（前置任务必须在当天已完成才触发后续任务）
 TASK_DEPS = {
     "narrative": "evening",       # 叙事推演 依赖 盘后情报编译
-    "sbvb-shadow": "evening",      # SBVB 依赖当日 sector_rotation
+    "sbvb-shadow": "sbvb-sector",  # SBVB 依赖当日 sector_rotation
     "brain-eve": "pipeline",      # Brain决策 依赖 选股管线
     "opus-brain": "pipeline",      # V22.1: 晚场终审 依赖 管线
     "confluence": "pipeline",      # V22: 汇合引擎 依赖 管线(河流3)
     "distill-correct": "brain-eve",  # V23: 纠偏依赖晚场决策完成
+    "yoga_accelerated_evolution.py build --write": "yoga_data_harbor_daily_review.py build --stage refresh --write",
+    "yoga_accelerated_evolution_dashboard.py build --write": "yoga_accelerated_evolution.py build --write",
+    "kpl_lock_king_execution_ledger.py build --write": "yoga_accelerated_evolution_dashboard.py build --write",
+    "yoga_three_line_adjudicator.py run --trigger-time 09:33 --write": "yoga_three_line_evidence_builder.py build --trigger-time 09:33 --write",
+    "yoga_three_line_fangtang_guard.py run --trigger-time 09:33 --write": "yoga_three_line_adjudicator.py run --trigger-time 09:33 --write",
+    "yoga_three_line_adjudicator.py run --trigger-time 09:37 --write": "yoga_three_line_evidence_builder.py build --trigger-time 09:37 --write",
+    "yoga_three_line_fangtang_guard.py run --trigger-time 09:37 --write": "yoga_three_line_adjudicator.py run --trigger-time 09:37 --write",
+    "yoga_three_line_adjudicator.py run --trigger-time 09:45 --write": "yoga_three_line_evidence_builder.py build --trigger-time 09:45 --write",
+    "yoga_three_line_fangtang_guard.py run --trigger-time 09:45 --write": "yoga_three_line_adjudicator.py run --trigger-time 09:45 --write",
+    "yoga_three_line_adjudication_backtest.py build --write": "kpl_lock_king_execution_ledger.py build --write",
 }
 
 TASK_DEP_ARTIFACTS = {
     "pipeline": ["track/pipeline_report_{date}.json", "track/ai_focus.json"],
     "brain-eve": ["track/brain_evening_{date}.json"],
     "evening": ["regime_today.json", "track/sector_filter.json"],
+    "sbvb-sector": ["track/sector_rotation_{date}.json"],
+    "yoga_data_harbor_daily_review.py build --stage refresh --write": ["track/data_harbor_daily_review_{date}.json"],
+}
+
+ACCELERATION_PAUSED_METHODS = {
+    "daily-report": "replaced_by_data_harbor_review",
+    "sbvb-shadow": "blocked_and_not_in_acceleration_loop",
+    "yoga_factor_monthly.py": "heavy_monthly_backtest_not_needed_for_daily_shadow_revenue",
+    "kline-render": "visual_output_not_needed_for_daily_shadow_revenue",
 }
 
 NEEDS_MARKET_DATA = {
@@ -432,6 +531,40 @@ NEEDS_MARKET_DATA = {
     'logic-screen', 'narrative',
     'pattern-scan', 'shadow-trade', 'sbvb-shadow', 'sbvb-replay', 'confluence',
     'auction-veto', 'signal-enrich',
+    'yoga_data_harbor_daily_review.py build --write',
+    'kpl_observation_acceptance.py build-watchlist --write',
+    'kpl_observation_acceptance.py confirm --stage auction --write',
+    'kpl_observation_acceptance.py confirm --stage minute --write',
+    'kpl_observation_acceptance.py confirm --stage minute-late --write',
+    'kpl_lock_king_live_guard.py run --phase LOCK_WATCH --write',
+    'kpl_lock_king_live_guard.py run --phase LOCK_FORMING --write',
+    'kpl_lock_king_live_guard.py run --phase LOCK_EXECUTION --write',
+    'kpl_lock_king_live_guard.py run --phase LOCK_CONFIRMED --write',
+    'yoga_accelerated_evolution.py build --write',
+    'kpl_lock_king_execution_ledger.py build --write',
+    'yoga_opening_manual_advice_guard.py run --phase auction --write --no-push',
+    'yoga_opening_manual_advice_guard.py run --phase opening --write',
+    'yoga_opening_manual_advice_guard.py run --phase opening --write --once',
+    'yoga_opening_scenario_validator.py run --date today --phase t0925 --write',
+    'yoga_opening_scenario_validator.py run --date today --phase t0935 --fetch-live --write --push --push-policy critical',
+    'yoga_opening_scenario_validator.py run --date today --phase t0945 --fetch-live --write --push --push-policy summary',
+    'yoga_opening_scenario_validator.py run --date today --phase t1005 --fetch-live --write --push --push-policy critical',
+    'yoga_opening_scenario_validator.py run --date today --phase t1035 --fetch-live --write --push --push-policy critical',
+    'yoga_opening_scenario_validator.py run --date today --phase t1105 --fetch-live --write --push --push-policy critical',
+    'yoga_opening_scenario_validator.py run --date today --phase t1335 --fetch-live --write --push --push-policy critical',
+    'yoga_opening_scenario_validator.py run --date today --phase t1405 --fetch-live --write --push --push-policy critical',
+    'yoga_opening_scenario_validator.py run --date today --phase t1450 --fetch-live --write --push --push-policy critical',
+    'yoga_gemini_scenario_accuracy_tracker.py build --date today --fetch-live --write',
+    'yoga_three_line_evidence_builder.py build --trigger-time 09:33 --write',
+    'yoga_three_line_adjudicator.py run --trigger-time 09:33 --write',
+    'yoga_three_line_fangtang_guard.py run --trigger-time 09:33 --write',
+    'yoga_three_line_evidence_builder.py build --trigger-time 09:37 --write',
+    'yoga_three_line_adjudicator.py run --trigger-time 09:37 --write',
+    'yoga_three_line_fangtang_guard.py run --trigger-time 09:37 --write',
+    'yoga_three_line_evidence_builder.py build --trigger-time 09:45 --write',
+    'yoga_three_line_adjudicator.py run --trigger-time 09:45 --write',
+    'yoga_three_line_fangtang_guard.py run --trigger-time 09:45 --write',
+    'yoga_three_line_adjudication_backtest.py build --write',
 }
 
 TASK_SPECS = build_task_specs(
@@ -490,7 +623,8 @@ def _dependency_satisfied(method: str, executed_today: set, today: str, store: S
     dep_method = TASK_DEPS.get(method)
     if not dep_method:
         return True
-    dep_done = any(_task_key_contains_method(k, dep_method) for k in executed_today)
+    dep_done = dep_method not in TASK_DEPS
+    dep_done = dep_done or any(_task_key_contains_method(k, dep_method) for k in executed_today)
     if store is not None:
         dep_done = dep_done or dep_method in store.successful_methods(today)
     artifacts = TASK_DEP_ARTIFACTS.get(dep_method, [])
@@ -736,6 +870,12 @@ def run_scheduler():
                         "deps": spec.deps if spec else [],
                     },
                 )
+                if method in ACCELERATION_PAUSED_METHODS:
+                    reason = f"acceleration_focus_pause:{ACCELERATION_PAUSED_METHODS[method]}"
+                    _log(f"⏭ 加速模式暂停旧链路: {task_name} ({reason})")
+                    executed_today.add(task_key)
+                    store.mark_skipped(date=today_str, task_key=task_key, reason=reason, finished_at=_now_str())
+                    continue
                 if not is_trading:
                     # 1) 盘中任务(09:15-15:15): 全部跳过, 含 KPL 竞价预热
                     if sched_time >= "09:15" and sched_time <= "15:15":
@@ -743,8 +883,8 @@ def run_scheduler():
                         executed_today.add(task_key)
                         store.mark_skipped(date=today_str, task_key=task_key, reason="non_trading_intraday", finished_at=_now_str())
                         continue
-                    # 2) 盘后任务(15:16-20:30): 需行情数据的跳过
-                    if sched_time >= "15:16" and sched_time <= "20:30" and method in NEEDS_MARKET_DATA:
+                    # 2) 盘后任务(15:16-20:45): 需行情数据的跳过
+                    if sched_time >= "15:16" and sched_time <= "20:45" and method in NEEDS_MARKET_DATA:
                         _log(f"⏭ 非交易日跳过(盘后无数据): {task_name}")
                         executed_today.add(task_key)
                         store.mark_skipped(date=today_str, task_key=task_key, reason="non_trading_no_market_data", finished_at=_now_str())

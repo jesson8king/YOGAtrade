@@ -129,6 +129,7 @@ class YogaAIRouter:
         "balanced": ["qwen", "deepseek", "kimi", "ollama"],      # 通用均衡
         "backtest": ["deepseek", "kimi", "qwen", "ollama"],      # 回测分析
         "premarket":["deepseek", "doubao", "qwen", "ollama"],    # 盘前(深度优先,豆包降级)
+        "three_line_advisor": ["doubao", "qwen", "deepseek", "ollama"],  # 三主线裁决: 低延迟 shadow
     }
     
     def __init__(self):

@@ -84,7 +84,12 @@ class AdapterReport(TypedDict):
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Build read-only Tushare RT minute price/volume port evidence.")
     parser.add_argument("command", choices=("build",))
-    parser.add_argument("--ts-code", required=True, help="Comma-separated Tushare codes, e.g. 600000.SH,000001.SZ")
+    parser.add_argument("--ts-code", required=False, help="Comma-separated Tushare codes, e.g. 600000.SH,000001.SZ")
+    parser.add_argument(
+        "--from-accelerated-watch-set",
+        action="store_true",
+        help="Use track/accelerated_evolution_shadow_latest.json minute_watch_set ts_codes.",
+    )
     parser.add_argument("--freq", required=True, choices=VALID_FREQS)
     return parser.parse_args(argv)
 
@@ -96,6 +101,35 @@ def split_ts_codes(raw_ts_code: str) -> list[str]:
     if len(codes) > 300:
         raise ValueError("rt_min supports at most 300 codes per request")
     return codes
+
+
+def load_accelerated_watch_set() -> list[str]:
+    path = TRACK_PATH / "accelerated_evolution_shadow_latest.json"
+    if not path.exists():
+        raise FileNotFoundError(f"missing accelerated watch set: {path}")
+    with path.open("r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data, dict):
+        raise ValueError(f"accelerated watch set must be an object: {path}")
+    watch_set = data.get("minute_watch_set")
+    if not isinstance(watch_set, dict):
+        raise ValueError(f"minute_watch_set missing in accelerated watch set: {path}")
+    raw_codes = watch_set.get("ts_codes")
+    if not isinstance(raw_codes, list):
+        raise ValueError(f"minute_watch_set.ts_codes must be a list: {path}")
+    codes = [str(item).strip().upper() for item in raw_codes if str(item).strip()]
+    if not codes:
+        raise ValueError(f"minute_watch_set.ts_codes is empty: {path}")
+    return codes
+
+
+def resolve_ts_codes(args: argparse.Namespace) -> list[str]:
+    if bool(args.from_accelerated_watch_set):
+        return load_accelerated_watch_set()
+    raw_ts_code = str(args.ts_code or "").strip()
+    if not raw_ts_code:
+        raise ValueError("--ts-code is required unless --from-accelerated-watch-set is used")
+    return split_ts_codes(raw_ts_code)
 
 
 def scalar_to_string(value: Any) -> str:
@@ -331,7 +365,7 @@ def save_report(report: AdapterReport) -> str:
 
 def main(argv: Sequence[str]) -> int:
     args = parse_args(argv)
-    ts_codes = split_ts_codes(str(args.ts_code))
+    ts_codes = resolve_ts_codes(args)
     report = build_report(ts_codes, str(args.freq))
     output_path = save_report(report)
     summary = report["summary"]
