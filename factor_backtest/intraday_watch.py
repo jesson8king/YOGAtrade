@@ -43,9 +43,10 @@ if str(cfg.REPO_DIR) not in sys.path:
     sys.path.insert(0, str(cfg.REPO_DIR))
 from jaeger_core import get_config, get_tushare_pro, push_wechat
 
-WATCH_PATH = cfg.DATA_DIR / "my_watch.json"
+KPL_TRACK_DIR = cfg.TRACK_DIR / "kaipanla"
 INTRADAY_DIR = cfg.REPORT_DIR / "intraday_watch"
 PUSH_STATE_PATH = INTRADAY_DIR / "_push_state.json"  # 跨进程冷却记录
+KPL_WATCH_LOOKBACK_DATES = 2
 
 DEEPSEEK_ENDPOINT = "https://api.deepseek.com/chat/completions"
 DEEPSEEK_MODEL = "deepseek-v4-pro"
@@ -61,6 +62,10 @@ FAST_RISE_PCT = 2.0            # 单分钟涨幅 ≥ 该值 = 急涨
 PRICE_BAND_PCT = 0.003         # 价位事件触发带宽 0.3%
 ALERT_COOLDOWN_MINUTES = 30    # 同票同类异动冷却
 DIAGNOSE_LOOKBACK_MINUTES = 30 # 诊断时给模型看的分时窗口长度
+KPL_REDBALL_FRESHNESS_SECONDS = 180
+KPL_REDBALL_RECENT_ROWS = 3
+KPL_REDBALL_STRONG_SCORE = 70
+KPL_REDBALL_WEAK_SCORE = 35
 
 
 def parse_args() -> argparse.Namespace:
@@ -94,13 +99,145 @@ def normalize_date(text: str) -> str:
     return compact
 
 
-def load_watch_list() -> list[dict[str, Any]]:
-    if not WATCH_PATH.exists():
-        raise FileNotFoundError(f"watch list missing: {WATCH_PATH}")
-    payload = json.loads(WATCH_PATH.read_text(encoding="utf-8"))
-    items = payload.get("items", [])
+def load_watch_list(trade_date: str) -> list[dict[str, Any]]:
+    items = load_kpl_dynamic_watch_items(trade_date)
     if not items:
-        raise ValueError(f"watch list empty: {WATCH_PATH}")
+        raise ValueError(f"KPL dynamic watch pool empty for trade_date={trade_date}")
+    return items
+
+
+def normalize_ts_code(value: Any) -> str:
+    text = str(value or "").strip().upper()
+    if not text:
+        return ""
+    if "." in text:
+        return text
+    code = "".join(ch for ch in text if ch.isdigit())
+    if len(code) != 6:
+        return text
+    suffix = "SH" if code.startswith(("5", "6", "9")) else "SZ"
+    return f"{code}.{suffix}"
+
+
+def read_json_object(path: Path) -> dict[str, Any]:
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise TypeError(f"json artifact must be object: {path}")
+    return payload
+
+
+def recent_kpl_signal_dates(trade_date: str, limit: int) -> list[str]:
+    dates: set[str] = set()
+    lock_prefix = "kpl_lock_king_live_guard_"
+    for path in cfg.TRACK_DIR.glob(f"{lock_prefix}*.jsonl"):
+        value = path.stem.replace(lock_prefix, "", 1)
+        if len(value) == 8 and value.isdigit() and value <= trade_date:
+            dates.add(value)
+    for path in KPL_TRACK_DIR.glob("nextday_minute_confirm_*_from_*.json"):
+        parts = path.name.split("_")
+        if len(parts) >= 4:
+            value = parts[3]
+            if len(value) == 8 and value.isdigit() and value <= trade_date:
+                dates.add(value)
+    return sorted(dates)[-limit:]
+
+
+def kpl_watch_item(row: dict[str, Any], source: str) -> dict[str, Any] | None:
+    ts_code = normalize_ts_code(row.get("ts_code") or row.get("code"))
+    if not ts_code:
+        return None
+    name = str(row.get("name") or "")
+    source_sector = str(row.get("source_sector") or "")
+    kpl_role = str(row.get("preferred_role") or row.get("role") or row.get("candidate_source") or "")
+    note_parts = [part for part in (source, source_sector, kpl_role) if part]
+    return {
+        "ts_code": ts_code,
+        "name": name,
+        "role": "watch",
+        "buy_price": None,
+        "shares": None,
+        "stop_loss": None,
+        "target": None,
+        "entry_zone_low": None,
+        "entry_zone_high": None,
+        "note": " / ".join(note_parts),
+    }
+
+
+def add_watch_item(
+    items: list[dict[str, Any]],
+    seen: set[str],
+    row: dict[str, Any],
+    source: str,
+) -> None:
+    item = kpl_watch_item(row, source)
+    if item is None:
+        return
+    ts_code = item["ts_code"]
+    if ts_code in seen:
+        return
+    seen.add(ts_code)
+    items.append(item)
+
+
+def load_kpl_lock_king_watch_items(trade_date: str) -> list[dict[str, Any]]:
+    path = cfg.TRACK_DIR / f"kpl_lock_king_live_guard_{trade_date}.jsonl"
+    if not path.exists():
+        return []
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"invalid KPL lock king JSONL: path={path} line={line_no}") from exc
+        if not isinstance(payload, dict):
+            continue
+        phase = str(payload.get("phase") or "KPL_LOCK_KING")
+        candidates = payload.get("candidates", [])
+        if not isinstance(candidates, list):
+            continue
+        for candidate in candidates:
+            if isinstance(candidate, dict) and (
+                candidate.get("preferred_role") or candidate.get("candidate_source") == "preferred_sample"
+            ):
+                add_watch_item(items, seen, candidate, f"kpl_lock_king:{trade_date}:{phase}")
+    return items
+
+
+def load_kpl_acceptance_watch_items(trade_date: str) -> list[dict[str, Any]]:
+    candidates = sorted(KPL_TRACK_DIR.glob(f"nextday_minute_confirm_{trade_date}_from_*.json"))
+    if not candidates:
+        return []
+    payload = read_json_object(candidates[-1])
+    preferred_samples = payload.get("preferred_samples", [])
+    if not isinstance(preferred_samples, list):
+        preferred_samples = []
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in preferred_samples:
+        if isinstance(row, dict):
+            add_watch_item(items, seen, row, f"kpl_observation_acceptance:{trade_date}")
+    return items
+
+
+def load_kpl_dynamic_watch_items(trade_date: str) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    signal_dates = recent_kpl_signal_dates(trade_date, KPL_WATCH_LOOKBACK_DATES)
+    for signal_date in reversed(signal_dates):
+        for item in load_kpl_lock_king_watch_items(signal_date):
+            ts_code = str(item.get("ts_code") or "")
+            if ts_code and ts_code not in seen:
+                seen.add(ts_code)
+                items.append(item)
+        for item in load_kpl_acceptance_watch_items(signal_date):
+            ts_code = str(item.get("ts_code") or "")
+            if ts_code and ts_code not in seen:
+                seen.add(ts_code)
+                items.append(item)
     return items
 
 
@@ -287,6 +424,232 @@ def build_minute_window_summary(bars: pd.DataFrame, alert_time: pd.Timestamp, lo
     }
 
 
+def numeric_or_zero(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def parse_redball_row_datetime(row: Any, trade_date: str) -> datetime | None:
+    if not isinstance(row, list) or not row:
+        return None
+    text = str(row[0] or "").strip()
+    if len(text) == 5 and text[2] == ":":
+        return datetime.strptime(f"{trade_date} {text}:00", "%Y%m%d %H:%M:%S")
+    if len(text) == 8 and text[2] == ":" and text[5] == ":":
+        return datetime.strptime(f"{trade_date} {text}", "%Y%m%d %H:%M:%S")
+    return None
+
+
+def redball_row_value(row: list[Any], index: int) -> float:
+    if len(row) <= index:
+        return 0.0
+    return numeric_or_zero(row[index])
+
+
+def redball_cache_path(ts_code: str, trade_date: str) -> Path:
+    stock_id = normalize_ts_code(ts_code).split(".")[0]
+    return KPL_TRACK_DIR / f"redball_{stock_id}_{trade_date}.json"
+
+
+def read_local_redball_payload(ts_code: str, trade_date: str) -> dict[str, Any] | None:
+    path = redball_cache_path(ts_code, trade_date)
+    if not path.exists():
+        return None
+    payload = read_json_object(path)
+    return payload if isinstance(payload, dict) else None
+
+
+def health_band(score: int) -> str:
+    if score >= KPL_REDBALL_STRONG_SCORE:
+        return "strong"
+    if score >= 45:
+        return "mixed"
+    return "weak"
+
+
+def summarize_redball_payload(
+    payload: dict[str, Any],
+    trade_date: str,
+    cutoff: pd.Timestamp,
+    source: str,
+) -> dict[str, Any]:
+    raw_trend = payload.get("trend")
+    trend = raw_trend if isinstance(raw_trend, list) else []
+    selected_rows: list[list[Any]] = []
+    dropped_rows = 0
+    cutoff_dt = cutoff.to_pydatetime()
+    for row in trend:
+        parsed = parse_redball_row_datetime(row, trade_date)
+        if parsed is None:
+            dropped_rows += 1
+            continue
+        if parsed <= cutoff_dt and isinstance(row, list):
+            selected_rows.append(row)
+    if not selected_rows:
+        return {
+            "ready": False,
+            "status": "empty_before_cutoff",
+            "source": source,
+            "cutoff_time": cutoff.strftime("%H:%M:%S"),
+            "raw_trend_rows": len(trend),
+            "selected_trend_rows": 0,
+            "dropped_trend_rows": dropped_rows,
+        }
+
+    last_seen = parse_redball_row_datetime(selected_rows[-1], trade_date)
+    age_seconds = None if last_seen is None else int((cutoff_dt - last_seen).total_seconds())
+    total_buy = sum(max(0.0, redball_row_value(row, 3)) for row in selected_rows)
+    total_sell = sum(abs(min(0.0, redball_row_value(row, 4))) for row in selected_rows)
+    total_net = sum(redball_row_value(row, 2) for row in selected_rows)
+    denominator = total_buy + total_sell
+    buy_pressure_pct = 50.0 if denominator <= 0 else total_buy / denominator * 100.0
+
+    recent_rows = selected_rows[-KPL_REDBALL_RECENT_ROWS:]
+    previous_rows = selected_rows[-KPL_REDBALL_RECENT_ROWS * 2:-KPL_REDBALL_RECENT_ROWS]
+    recent_net = sum(redball_row_value(row, 2) for row in recent_rows)
+    previous_net = sum(redball_row_value(row, 2) for row in previous_rows)
+    if recent_net > 0 and recent_net >= previous_net:
+        trend_direction = "inflow"
+    elif recent_net < 0 and recent_net <= previous_net:
+        trend_direction = "outflow"
+    elif recent_net > previous_net:
+        trend_direction = "outflow_slowing"
+    else:
+        trend_direction = "mixed"
+
+    score = 0
+    if total_net > 50_000_000:
+        score += 40
+    elif total_net > 0:
+        score += 25
+    elif total_net > -50_000_000:
+        score += 10
+
+    if buy_pressure_pct >= 60.0:
+        score += 30
+    elif buy_pressure_pct >= 50.0:
+        score += 20
+    else:
+        score += 5
+
+    if trend_direction == "inflow":
+        score += 30
+    elif trend_direction in {"outflow_slowing", "mixed"}:
+        score += 20
+    else:
+        score += 5
+
+    bounded_score = min(100, score)
+    is_fresh = age_seconds is not None and 0 <= age_seconds <= KPL_REDBALL_FRESHNESS_SECONDS
+    return {
+        "ready": bool(is_fresh and denominator > 0),
+        "status": "ready" if is_fresh and denominator > 0 else "stale_or_empty",
+        "source": source,
+        "cutoff_time": cutoff.strftime("%H:%M:%S"),
+        "last_time": "" if last_seen is None else last_seen.strftime("%H:%M"),
+        "age_seconds_at_cutoff": age_seconds,
+        "raw_trend_rows": len(trend),
+        "selected_trend_rows": len(selected_rows),
+        "dropped_trend_rows": dropped_rows,
+        "net_amount": round(total_net, 2),
+        "net_amount_wan": round(total_net / 10_000.0, 1),
+        "buy_pressure_pct": round(buy_pressure_pct, 1),
+        "recent_net_wan": round(recent_net / 10_000.0, 1),
+        "previous_net_wan": round(previous_net / 10_000.0, 1),
+        "trend_direction": trend_direction,
+        "health_score": bounded_score,
+        "health_band": health_band(bounded_score),
+    }
+
+
+def fetch_live_redball_payload(ts_code: str) -> dict[str, Any] | None:
+    from kaipanla_client import get_client
+
+    stock_id = normalize_ts_code(ts_code).split(".")[0]
+    payload = get_client().get_red_ball(stock_id)
+    return payload if isinstance(payload, dict) and payload else None
+
+
+def fetch_redball_summary(ts_code: str, trade_date: str, cutoff: pd.Timestamp, allow_live: bool) -> dict[str, Any]:
+    live_error: dict[str, str] | None = None
+    if allow_live:
+        try:
+            payload = fetch_live_redball_payload(ts_code)
+            if payload is not None:
+                return summarize_redball_payload(payload, trade_date, cutoff, "kpl_http_live_redball")
+        except Exception as exc:
+            live_error = {"type": type(exc).__name__, "message": str(exc)}
+
+    local_payload = read_local_redball_payload(ts_code, trade_date)
+    if local_payload is not None:
+        summary = summarize_redball_payload(local_payload, trade_date, cutoff, "kpl_local_redball_cache")
+        if live_error is not None:
+            summary["live_error"] = live_error
+        return summary
+
+    result: dict[str, Any] = {
+        "ready": False,
+        "status": "missing",
+        "source": "none",
+        "cutoff_time": cutoff.strftime("%H:%M:%S"),
+    }
+    if live_error is not None:
+        result["live_error"] = live_error
+    return result
+
+
+def alert_direction(alert: dict[str, Any]) -> str:
+    sub_event = str(alert.get("sub_event") or "")
+    pct = alert.get("pct_chg_intra")
+    if sub_event in {"hit_limit_up", "fast_rise"}:
+        return "bullish"
+    if sub_event in {"hit_limit_down", "fast_drop", "limit_up_broken"}:
+        return "risk"
+    if sub_event == "burst" and isinstance(pct, (int, float)):
+        if pct > 0:
+            return "bullish"
+        if pct < 0:
+            return "risk"
+    return "mixed"
+
+
+def redball_signal_label(alert: dict[str, Any], summary: dict[str, Any]) -> str:
+    if not summary.get("ready"):
+        status = str(summary.get("status") or "missing")
+        return f"红球未就绪:{status}"
+    direction = alert_direction(alert)
+    trend = str(summary.get("trend_direction") or "")
+    band = str(summary.get("health_band") or "")
+    if direction == "bullish" and band == "strong" and trend == "inflow":
+        return "红球确认上攻"
+    if direction == "risk" and band == "weak" and trend == "outflow":
+        return "红球确认风险"
+    if direction == "bullish" and band == "weak":
+        return "红球背离上攻"
+    if direction == "risk" and band == "strong":
+        return "红球背离风险"
+    return f"红球分歧:{band}/{trend}"
+
+
+def redball_boosted_push(record: dict[str, Any]) -> bool:
+    summary = record.get("kpl_redball") or {}
+    if not isinstance(summary, dict) or not summary.get("ready"):
+        return False
+    alert = record.get("alert") or {}
+    direction = alert_direction(alert)
+    trend = str(summary.get("trend_direction") or "")
+    score = summary.get("health_score")
+    if not isinstance(score, (int, float)):
+        return False
+    if direction == "bullish" and score >= KPL_REDBALL_STRONG_SCORE and trend == "inflow":
+        return True
+    if direction == "risk" and score <= KPL_REDBALL_WEAK_SCORE and trend == "outflow":
+        return True
+    return False
+
+
 def call_deepseek(system: str, user: str, timeout_seconds: float) -> dict[str, Any] | None:
     api_key = (get_config("deepseek_key") or "").strip()
     if not api_key:
@@ -315,6 +678,7 @@ def diagnose_alert(
     alert: dict[str, Any],
     watch_item: dict[str, Any],
     window_summary: dict[str, Any],
+    redball_summary: dict[str, Any],
     priors: dict[tuple[str, str], dict[str, Any]],
     timeout_seconds: float,
 ) -> dict[str, Any] | None:
@@ -352,6 +716,7 @@ def diagnose_alert(
         "holding_context": holding_ctx,
         "alert": alert,
         "minute_window_summary": window_summary,
+        "kpl_redball": redball_summary,
         "phase1_priors_for_reference": relevant_priors,
     }
     result = call_deepseek(system, json.dumps(user_payload, ensure_ascii=False, indent=2, default=str), timeout_seconds)
@@ -398,13 +763,15 @@ def push_alert_if_high_signal(
     diag = record.get("diagnosis") or {}
     conf = diag.get("confidence")
     action = (diag.get("action") or "").lower()
-    # 推送门槛:高 conf + 动作偏 actionable(不是单纯 hold/wait)
-    actionable = {"exit", "reduce", "add", "enter", "drop"}
-    if conf is None or conf < min_conf or action not in actionable:
+    redball_boosted = redball_boosted_push(record)
+    # Push high-confidence anomalies, including HOLD when the signal is clear.
+    actionable = {"exit", "reduce", "add", "enter", "drop", "hold"}
+    if not redball_boosted and (conf is None or conf < min_conf or action not in actionable):
         return False
 
     w = record["watch_item"]
     a = record["alert"]
+    redball = record.get("kpl_redball") or {}
     # 去重 key:同一只票同一类异动同一日只推一次
     push_key = f"{a['time'][:10]}|{w['ts_code']}|{a['category']}:{a['sub_event']}"
     if push_key in state:
@@ -412,18 +779,34 @@ def push_alert_if_high_signal(
 
     pct = a.get("pct_from_pre_close")
     pct_str = f"{pct:+.2f}%" if pct is not None else "n/a"
-    title = f"[{action.upper()}] {w.get('name','?')} {pct_str}"
+    if action in actionable and conf is not None and conf >= min_conf:
+        title_action = action.upper()
+    else:
+        title_action = "WATCH"
+    title = f"[{title_action}] {w.get('name','?')} {pct_str}"
+    redball_label = redball_signal_label(a, redball) if isinstance(redball, dict) else "红球未就绪:missing"
+    redball_line = "- 红球: 未取得有效红球数据"
+    if isinstance(redball, dict) and redball.get("ready"):
+        redball_line = (
+            f"- 红球: {redball_label}; 健康分 {redball.get('health_score')} "
+            f"({redball.get('health_band')}); 买压 {redball.get('buy_pressure_pct')}%; "
+            f"净额 {redball.get('net_amount_wan')}万; 最近 {redball.get('trend_direction')}"
+        )
+    confidence_line = f"- confidence: {conf:.2f}\n" if conf is not None else "- confidence: 未调用或未返回\n"
     # 标题超 32 字方糖会截断,push_wechat 已自带保护
     content = (
         f"## {w.get('name')} ({w['ts_code']})\n\n"
         f"- 时间: {a['time']}\n"
         f"- 异动: {a['category']} / {a['sub_event']}\n"
         f"- 当前价: {a['close']:.2f}  (今日 {pct_str})\n"
-        f"- 角色: {w.get('role','?')}  成本: {w.get('buy_price')}  止损: {w.get('stop_loss')}  目标: {w.get('target')}\n"
+        f"- 观察来源: {w.get('note','')}\n"
+        f"{redball_line}\n"
         f"\n"
         f"### 模型诊断\n"
-        f"- 动作: **{action.upper()}**\n"
-        f"- confidence: {conf:.2f}\n"
+        f"- 动作: **{title_action}**\n"
+        f"{confidence_line}"
+    )
+    content += (
         f"- 理由: {diag.get('reason','')}\n"
         f"- 风险: {diag.get('risk','')}\n"
     )
@@ -446,12 +829,15 @@ def push_alert_if_high_signal(
 
 def render_markdown(records: list[dict[str, Any]], trade_date: str) -> str:
     high_signal = [r for r in records if r.get("diagnosis") and (r["diagnosis"].get("confidence") or 0) >= 0.65]
+    redball_boosted_count = sum(1 for r in records if redball_boosted_push(r))
     llm_budget_skipped = sum(1 for r in records if (r.get("diagnosis_meta") or {}).get("status") == "skipped_budget")
+    sorted_records = sorted(records, key=lambda item: str((item.get("alert") or {}).get("time") or ""))
     lines = []
     lines.append(f"# 盘中异动监控简报 {trade_date}")
     lines.append("")
     lines.append(f"- 总异动数: {len(records)}")
     lines.append(f"- 高信号 (conf ≥ 0.65): {len(high_signal)}")
+    lines.append(f"- 红球确认异动: {redball_boosted_count}")
     lines.append(f"- LLM 预算跳过数: {llm_budget_skipped}")
     lines.append(f"- 生成时间: {datetime.now().isoformat(timespec='seconds')}")
     lines.append("")
@@ -459,18 +845,20 @@ def render_markdown(records: list[dict[str, Any]], trade_date: str) -> str:
     if high_signal:
         lines.append("## 高信号 (conf ≥ 0.65)")
         lines.append("")
-        lines.append("时间 | 票 | 角色 | 异动 | 动作 | conf | reason | risk")
-        lines.append("--- | --- | --- | --- | --- | ---: | --- | ---")
+        lines.append("时间 | 票 | 角色 | 异动 | 红球 | 动作 | conf | reason | risk")
+        lines.append("--- | --- | --- | --- | --- | --- | ---: | --- | ---")
         for r in high_signal:
             w = r["watch_item"]
             a = r["alert"]
             d = r["diagnosis"]
+            redball = r.get("kpl_redball") or {}
             lines.append(
                 " | ".join([
                     a["time"][-8:-3],
                     f"{w['ts_code']} {w.get('name','')}",
                     w.get("role", "?"),
                     f"{a['category']}:{a['sub_event']}",
+                    redball_signal_label(a, redball) if isinstance(redball, dict) else "-",
                     d.get("action", "-"),
                     f"{d.get('confidence', 0):.2f}",
                     d.get("reason", "-"),
@@ -481,12 +869,13 @@ def render_markdown(records: list[dict[str, Any]], trade_date: str) -> str:
 
     lines.append("## 全部异动 (按时间排序)")
     lines.append("")
-    lines.append("时间 | 票 | 角色 | 类别 | 子事件 | close | pct_chg | 备注")
-    lines.append("--- | --- | --- | --- | --- | ---: | ---: | ---")
-    for r in records:
+    lines.append("时间 | 票 | 角色 | 类别 | 子事件 | close | pct_chg | 红球 | 备注")
+    lines.append("--- | --- | --- | --- | --- | ---: | ---: | --- | ---")
+    for r in sorted_records:
         w = r["watch_item"]
         a = r["alert"]
         d = r.get("diagnosis") or {}
+        redball = r.get("kpl_redball") or {}
         pct = a.get("pct_from_pre_close")
         diag_note = f"{d.get('action','-')}@{d.get('confidence',0):.2f}" if d else "-"
         lines.append(
@@ -498,6 +887,7 @@ def render_markdown(records: list[dict[str, Any]], trade_date: str) -> str:
                 a["sub_event"],
                 f"{a['close']:.2f}",
                 f"{pct:+.2f}%" if pct is not None else "-",
+                redball_signal_label(a, redball) if isinstance(redball, dict) else "-",
                 diag_note,
             ])
         )
@@ -512,7 +902,7 @@ def main() -> None:
     if args.cutoff_time:
         cutoff = pd.Timestamp(f"{trade_date[:4]}-{trade_date[4:6]}-{trade_date[6:8]} {args.cutoff_time}:00")
 
-    watch_items = load_watch_list()
+    watch_items = load_watch_list(trade_date)
     lift_path = Path(args.lift_report) if args.lift_report else find_latest_lift_report()
     priors = load_lift_priors(lift_path)
     print(f"[info] watch list: {len(watch_items)} items; lift report: {lift_path.name}")
@@ -535,7 +925,14 @@ def main() -> None:
             continue
         print(f"[info]   {ts_code}: {len(alerts)} alerts")
         for alert in alerts:
-            window = build_minute_window_summary(bars, pd.Timestamp(alert["time"]), DIAGNOSE_LOOKBACK_MINUTES)
+            alert_time = pd.Timestamp(alert["time"])
+            window = build_minute_window_summary(bars, alert_time, DIAGNOSE_LOOKBACK_MINUTES)
+            redball_summary = fetch_redball_summary(
+                ts_code,
+                trade_date,
+                alert_time,
+                trade_date == datetime.now().strftime("%Y%m%d"),
+            )
             diagnosis = None
             diagnosis_meta: dict[str, Any] | None = None
             if not args.no_llm:
@@ -551,7 +948,7 @@ def main() -> None:
                     diagnosis_meta = {"status": "skipped_budget", "remaining_seconds": round(max(remaining, 0.0), 1)}
                 else:
                     timeout_seconds = min(DEEPSEEK_TIMEOUT_SECONDS, remaining)
-                    diagnosis = diagnose_alert(alert, item, window, priors, timeout_seconds)
+                    diagnosis = diagnose_alert(alert, item, window, redball_summary, priors, timeout_seconds)
                     diagnosis_meta = {
                         "status": "completed" if diagnosis else "failed_or_empty",
                         "timeout_seconds": round(timeout_seconds, 1),
@@ -560,6 +957,7 @@ def main() -> None:
                 "watch_item": item,
                 "alert": alert,
                 "window_summary": window,
+                "kpl_redball": redball_summary,
                 "diagnosis": diagnosis,
                 "diagnosis_meta": diagnosis_meta,
             })
