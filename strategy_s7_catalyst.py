@@ -12,7 +12,6 @@ Tushare minute freshness.
 from __future__ import annotations
 
 import argparse
-import glob
 import json
 import os
 import sys
@@ -23,7 +22,7 @@ import pandas as pd
 
 BASE_PATH = os.environ.get("YOGA_BASE_PATH", "/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base")
 TRACK_PATH = os.path.join(BASE_PATH, "track")
-FACTOR_DATA_PATH = os.path.join(BASE_PATH, "factor_backtest", "data")
+DAILY_CACHE_PATH = os.path.join(BASE_PATH, "daily_cache")
 BASIC_CACHE_PATH = os.path.join(BASE_PATH, "basic_cache.csv")
 sys.path.insert(0, BASE_PATH)
 
@@ -80,26 +79,61 @@ def _to_ts_code(raw: Any) -> str:
     return f"{code}{suffix}"
 
 
-def _latest_csv_file(prefix: str, blocked_prefix: str) -> str:
-    paths: List[str] = []
-    for path in glob.glob(os.path.join(FACTOR_DATA_PATH, f"{prefix}*.csv")):
-        name = os.path.basename(path)
-        if blocked_prefix and name.startswith(blocked_prefix):
+def _cache_file(date_key: str, name: str) -> str:
+    day_dir = os.path.join(DAILY_CACHE_PATH, date_key)
+    for ext in ("parquet", "csv"):
+        path = os.path.join(day_dir, f"{name}.{ext}")
+        if os.path.exists(path):
+            return path
+    raise FileNotFoundError(f"Daily cache file missing: date={date_key} name={name}")
+
+
+def _read_cache_frame(date_key: str, name: str) -> pd.DataFrame:
+    path = _cache_file(date_key, name)
+    if path.endswith(".parquet"):
+        return pd.read_parquet(path)
+    return pd.read_csv(path, dtype={"ts_code": str, "trade_date": str})
+
+
+def _available_truth_dates() -> List[str]:
+    dates: List[str] = []
+    if not os.path.isdir(DAILY_CACHE_PATH):
+        raise FileNotFoundError(f"Daily cache directory missing: {DAILY_CACHE_PATH}")
+    for name in os.listdir(DAILY_CACHE_PATH):
+        if len(name) != 8 or not name.isdigit():
             continue
-        paths.append(path)
-    if not paths:
-        raise FileNotFoundError(f"No factor CSV found for prefix={prefix}")
-    return sorted(paths)[-1]
+        try:
+            _cache_file(name, "daily")
+            _cache_file(name, "daily_basic")
+        except FileNotFoundError:
+            continue
+        dates.append(name)
+    return sorted(set(dates))
+
+
+def _resolve_truth_date(target_date: str) -> str:
+    requested_date = str(target_date or "").strip()
+    if requested_date:
+        _cache_file(requested_date, "daily")
+        _cache_file(requested_date, "daily_basic")
+        return requested_date
+    dates = _available_truth_dates()
+    if not dates:
+        raise FileNotFoundError("No daily_cache dates with daily and daily_basic")
+    return dates[-1]
 
 
 def _load_local_truth(target_date: str) -> Tuple[pd.DataFrame, pd.DataFrame, Dict[str, pd.DataFrame], str, Dict[str, str]]:
-    daily_path = _latest_csv_file("daily_", "daily_basic_")
-    daily_basic_path = _latest_csv_file("daily_basic_", "")
+    trade_date = _resolve_truth_date(target_date)
+    available_dates = [item for item in _available_truth_dates() if item <= trade_date]
+    if not available_dates:
+        raise RuntimeError(f"No daily_cache rows on or before target date {trade_date}")
 
-    daily = pd.read_csv(daily_path, dtype={"ts_code": str, "trade_date": str})
-    daily_basic = pd.read_csv(daily_basic_path, dtype={"ts_code": str, "trade_date": str})
+    daily_frames = [_read_cache_frame(date_key, "daily") for date_key in available_dates[-20:]]
+    daily = pd.concat(daily_frames, ignore_index=True)
+    daily_basic = _read_cache_frame(trade_date, "daily_basic")
     if daily.empty or daily_basic.empty:
-        raise RuntimeError("Local T-1 truth CSV is empty")
+        raise RuntimeError(f"Daily cache is empty: date={trade_date}")
 
     required_daily = {"ts_code", "trade_date", "open", "high", "low", "close", "pre_close", "pct_chg", "amount"}
     required_basic = {"ts_code", "trade_date", "total_mv", "circ_mv", "turnover_rate", "volume_ratio"}
@@ -107,21 +141,14 @@ def _load_local_truth(target_date: str) -> Tuple[pd.DataFrame, pd.DataFrame, Dic
     missing_basic = required_basic - set(daily_basic.columns)
     if missing_daily or missing_basic:
         raise RuntimeError(f"Local truth columns missing: daily={sorted(missing_daily)} basic={sorted(missing_basic)}")
+    daily["ts_code"] = daily["ts_code"].astype(str)
+    daily["trade_date"] = daily["trade_date"].astype(str)
+    daily_basic["ts_code"] = daily_basic["ts_code"].astype(str)
+    daily_basic["trade_date"] = daily_basic["trade_date"].astype(str)
 
-    available_dates = sorted(str(item) for item in daily_basic["trade_date"].dropna().unique())
-    if not available_dates:
-        raise RuntimeError("No daily_basic trade dates available")
-    requested_date = str(target_date or "").strip()
-    if requested_date:
-        eligible_dates = [item for item in available_dates if item <= requested_date]
-        if not eligible_dates:
-            raise RuntimeError(f"No daily_basic rows on or before target date {requested_date}")
-        trade_date = eligible_dates[-1]
-    else:
-        trade_date = available_dates[-1]
     latest_basic = daily_basic[daily_basic["trade_date"] == trade_date].copy()
     if latest_basic.empty:
-        raise RuntimeError(f"No daily_basic rows for latest trade date {trade_date}")
+        raise RuntimeError(f"No daily_basic rows for target trade date {trade_date}")
 
     daily = daily[daily["trade_date"] <= trade_date].copy()
     daily_groups = {
@@ -395,7 +422,7 @@ def _candidate_from_row(
         "stop_loss": float(stop_loss),
         "target": float(target),
         "feature_date": trade_date,
-        "data_source": "kpl_http_sector_stock_list+tushare_t1_truth_cache",
+        "data_source": "kpl_http_sector_stock_list+jaeger_data_hub_daily_cache",
         "reason": (
             f"{sector_name}板块KPL热度命中，T-1涨幅{pct_chg:+.1f}%，"
             f"市值{total_mv:.0f}亿，振幅{avg_amplitude:.1f}%，换手{turnover:.1f}%"
@@ -595,6 +622,37 @@ def push_catalyst_result(result: Dict[str, Any]) -> bool:
     return bool(ok)
 
 
+def push_data_quality_diagnostic(result: Dict[str, Any]) -> bool:
+    source_meta = result.get("source_meta", {})
+    if not isinstance(source_meta, dict):
+        source_meta = {}
+    date_key = str(result.get("date") or "")
+    status = str(source_meta.get("status") or "unknown")
+    feature_date = str(source_meta.get("feature_date") or "unknown")
+    stale_reason = str(source_meta.get("stale_reason") or source_meta.get("error") or "")
+    stale_count = source_meta.get("stale_candidate_count", "")
+    title = f"S7源数据未达标 | {date_key} | {status}"
+    short = f"S7源数据未达标 {date_key}: {status}, feature={feature_date}"
+    lines = [
+        f"## S7 catalyst_hunter 数据诊断 {date_key}",
+        "",
+        f"- 状态: {status}",
+        f"- 目标日期: {date_key}",
+        f"- 特征日期: {feature_date}",
+        f"- 原候选数: {stale_count if stale_count != '' else source_meta.get('selected_count', 'unknown')}",
+        f"- 原因: {stale_reason or 'unknown'}",
+        "- 边界: 观察诊断，不触发 BUY / AUTO_PASS / 交易动作",
+        "",
+        f"产物: track/catalyst_hunter_{date_key}.json",
+        "日志: logs/s7_catalyst_guard.jsonl",
+    ]
+    from jaeger_core import urgent_push_wechat
+
+    ok = urgent_push_wechat(title, f"{short}\n\n" + "\n".join(lines), module="S7CatalystHunter")
+    print(f"[S7] 数据诊断方糖推送: {'ok' if ok else 'failed'}")
+    return bool(ok)
+
+
 def push_catalyst_shadow_ready(result: Dict[str, Any]) -> bool:
     source_meta = result.get("source_meta", {})
     if not isinstance(source_meta, dict):
@@ -603,11 +661,12 @@ def push_catalyst_shadow_ready(result: Dict[str, Any]) -> bool:
         print("[S7] shadow_ready 推送跳过: data_stale")
         return False
 
-    from yoga_catalyst_hunter_shadow import push_shadow_ready, run_shadow
+    from yoga_catalyst_hunter_shadow import push_shadow_observation, run_shadow
 
+    output_date = str(result.get("date") or "")
     payload = run_shadow(output_date, True, 15)
-    ok = push_shadow_ready(payload)
-    print(f"[S7] shadow_ready 推送: {'ok' if ok else 'skipped_or_failed'}")
+    ok = push_shadow_observation(payload)
+    print(f"[S7] shadow 观察推送: {'ok' if ok else 'skipped_or_failed'}")
     return bool(ok)
 
 
@@ -700,7 +759,7 @@ def scan_catalyst_candidates_for_date(target_date: str, backfill_mode: bool) -> 
     LAST_SCAN_META = {
         "status": "ok",
         "feature_date": trade_date,
-        "data_source": "kpl_http_sector_stock_list+tushare_t1_truth_cache",
+        "data_source": "kpl_http_sector_stock_list+jaeger_data_hub_daily_cache",
         "historical_backfill": bool(backfill_mode),
         "requested_date": str(target_date or ""),
         "sector_count": len(sectors),
@@ -741,7 +800,7 @@ def run_s7_for_date(target_date: str, backfill_mode: bool, push_enabled: bool) -
         "date": output_date,
         "scanner": "S7_CatalystHunter",
         "version": "V12.8-kpl-http",
-        "data_source": "kpl_http_sector_stock_list+tushare_t1_truth_cache",
+        "data_source": "kpl_http_sector_stock_list+jaeger_data_hub_daily_cache",
         "source_meta": LAST_SCAN_META,
         "candidates": candidates,
         "count": len(candidates),
@@ -755,12 +814,14 @@ def run_s7_for_date(target_date: str, backfill_mode: bool, push_enabled: bool) -
     print(f"[S7] 已保存: {save_path}")
 
     if push_enabled:
-        if str((result.get("source_meta") or {}).get("status") or "") == "data_stale":
-            print("[S7] 跳过方糖/影子: data_stale")
+        status = str((result.get("source_meta") or {}).get("status") or "")
+        if status != "ok":
+            if not push_data_quality_diagnostic(result):
+                raise RuntimeError("S7CatalystHunter data-quality diagnostic push failed")
         elif not push_catalyst_result(result):
             raise RuntimeError("S7CatalystHunter push failed")
-        else:
-            push_catalyst_shadow_ready(result)
+        elif not push_catalyst_shadow_ready(result):
+            raise RuntimeError("S7CatalystShadow observation push failed")
 
     return result
 

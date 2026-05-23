@@ -17,7 +17,6 @@
 import os, time, sys, datetime, tempfile
 
 BASE_PATH = os.environ.get('YOGA_BASE_PATH', '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base')
-THREE_LINE_QUALIFICATION_MODE = os.environ.get("YOGA_THREE_LINE_QUALIFICATION_MODE", "1") != "0"
 ENABLE_NARRATIVE_MINING = False
 ENABLE_GLOBAL_LINKAGE = False
 sys.path.insert(0, BASE_PATH)
@@ -1031,13 +1030,10 @@ def run_sbvb_replay():
 
 def run_catalyst_shadow():
     """Catalyst hunter selected-rule shadow observations."""
-    from yoga_catalyst_hunter_shadow import push_shadow_ready, run_shadow
+    from yoga_catalyst_hunter_shadow import push_shadow_observation, run_shadow
 
     payload = run_shadow("", True, 15)
-    if THREE_LINE_QUALIFICATION_MODE:
-        _log("[catalyst-shadow] Three-line qualification mode: push disabled")
-    else:
-        push_shadow_ready(payload)
+    push_shadow_observation(payload)
     summary = payload.get("summary", {})
     print(
         "[catalyst-shadow] "

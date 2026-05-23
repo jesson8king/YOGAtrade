@@ -47,12 +47,17 @@ KPL_TRACK_DIR = cfg.TRACK_DIR / "kaipanla"
 INTRADAY_DIR = cfg.REPORT_DIR / "intraday_watch"
 PUSH_STATE_PATH = INTRADAY_DIR / "_push_state.json"  # 跨进程冷却记录
 KPL_WATCH_LOOKBACK_DATES = 2
+CATALYST_SHADOW_LOOKBACK_DATES = 5
+CATALYST_SUMMARY_TOP_N = 5
 
 DEEPSEEK_ENDPOINT = "https://api.deepseek.com/chat/completions"
-DEEPSEEK_MODEL = "deepseek-v4-pro"
+DEEPSEEK_MODEL = "deepseek-v4-flash"
+DEEPSEEK_PRO_MODEL = "deepseek-v4-pro"
 DEEPSEEK_TIMEOUT_SECONDS = 60
 LLM_BUDGET_SECONDS = 210.0
 LLM_MIN_REMAINING_SECONDS = 8.0
+PRO_REVIEW_MIN_REMAINING_SECONDS = 20.0
+MAX_PRO_REVIEWS_PER_RUN = 3
 
 # 规则层阈值
 VOL_BURST_RATIO = 2.5          # 本分钟量 > 前 N 分钟均量 × 该值 = 量能异动
@@ -74,6 +79,21 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no-llm", action="store_true", help="跳过 DeepSeek,只出规则异动")
     parser.add_argument("--no-push", action="store_true", help="跳过方糖推送(测试用)")
     parser.add_argument(
+        "--llm-model",
+        default=DEEPSEEK_MODEL,
+        help="DeepSeek 模型;默认 deepseek-v4-flash,需要复核时可传 deepseek-v4-pro",
+    )
+    parser.add_argument(
+        "--auto-pro-review",
+        action="store_true",
+        help="Flash 命中高价值/分歧门控时自动调用 deepseek-v4-pro 复核",
+    )
+    parser.add_argument(
+        "--pro-review-model",
+        default=DEEPSEEK_PRO_MODEL,
+        help="自动复核模型;默认 deepseek-v4-pro",
+    )
+    parser.add_argument(
         "--llm-budget-seconds",
         type=float,
         default=LLM_BUDGET_SECONDS,
@@ -82,6 +102,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--cutoff-time", default=None, help="只取该时间之前的分钟,如 11:00 / 14:30")
     parser.add_argument("--push-min-conf", type=float, default=0.65,
                         help="高信号推送门槛 confidence,默认 0.65")
+    parser.add_argument(
+        "--push-watch-summary",
+        action="store_true",
+        help="推送 S7 催化观察池取舍简报;只读观察,不产生交易动作",
+    )
     parser.add_argument(
         "--lift-report",
         default=None,
@@ -102,7 +127,7 @@ def normalize_date(text: str) -> str:
 def load_watch_list(trade_date: str) -> list[dict[str, Any]]:
     items = load_kpl_dynamic_watch_items(trade_date)
     if not items:
-        raise ValueError(f"KPL dynamic watch pool empty for trade_date={trade_date}")
+        raise ValueError(f"dynamic watch pool empty for trade_date={trade_date}")
     return items
 
 
@@ -160,6 +185,7 @@ def kpl_watch_item(row: dict[str, Any], source: str) -> dict[str, Any] | None:
         "target": None,
         "entry_zone_low": None,
         "entry_zone_high": None,
+        "source_family": "kpl_dynamic_watch",
         "note": " / ".join(note_parts),
     }
 
@@ -178,6 +204,83 @@ def add_watch_item(
         return
     seen.add(ts_code)
     items.append(item)
+
+
+def latest_catalyst_shadow_path(trade_date: str) -> Path | None:
+    candidates: list[tuple[str, Path]] = []
+    for path in cfg.TRACK_DIR.glob("catalyst_hunter_shadow_*.json"):
+        value = path.stem.replace("catalyst_hunter_shadow_", "", 1)
+        if len(value) == 8 and value.isdigit() and value <= trade_date:
+            candidates.append((value, path))
+    for _, path in reversed(sorted(candidates)):
+        payload = read_json_object(path)
+        rows = payload.get("candidates")
+        if isinstance(rows, list) and rows:
+            return path
+    return None
+
+
+def catalyst_shadow_watch_item(row: dict[str, Any], signal_date: str) -> dict[str, Any] | None:
+    source_payload = row.get("source_payload")
+    if not isinstance(source_payload, dict):
+        source_payload = {}
+    ts_code = normalize_ts_code(row.get("ts_code") or source_payload.get("ts_code"))
+    if not ts_code:
+        return None
+    entry_zone = source_payload.get("entry_zone")
+    entry_low = None
+    entry_high = None
+    if isinstance(entry_zone, list) and len(entry_zone) >= 2:
+        entry_low = entry_zone[0]
+        entry_high = entry_zone[1]
+    name = str(row.get("name") or source_payload.get("name") or "")
+    sector = str(row.get("sector") or source_payload.get("sector") or "")
+    reason = str(source_payload.get("reason") or "")
+    note_parts = [f"s7_catalyst_shadow:{signal_date}", sector, reason]
+    return {
+        "ts_code": ts_code,
+        "name": name,
+        "role": "watch",
+        "buy_price": None,
+        "shares": None,
+        "stop_loss": source_payload.get("stop_loss"),
+        "target": source_payload.get("target"),
+        "entry_zone_low": entry_low,
+        "entry_zone_high": entry_high,
+        "source_family": "s7_catalyst_shadow",
+        "signal_date": signal_date,
+        "note": " / ".join(part for part in note_parts if part),
+    }
+
+
+def load_catalyst_shadow_watch_items(trade_date: str) -> list[dict[str, Any]]:
+    path = latest_catalyst_shadow_path(trade_date)
+    if path is None:
+        return []
+    payload = read_json_object(path)
+    signal_date = str(payload.get("date") or payload.get("trade_date") or path.stem[-8:])
+    if len(signal_date) != 8 or not signal_date.isdigit():
+        return []
+    signal_age_days = (pd.Timestamp(trade_date) - pd.Timestamp(signal_date)).days
+    if signal_age_days < 0 or signal_age_days > CATALYST_SHADOW_LOOKBACK_DATES:
+        return []
+    candidates = payload.get("candidates", [])
+    if not isinstance(candidates, list):
+        return []
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in candidates:
+        if not isinstance(row, dict):
+            continue
+        item = catalyst_shadow_watch_item(row, signal_date)
+        if item is None:
+            continue
+        ts_code = item["ts_code"]
+        if ts_code in seen:
+            continue
+        seen.add(ts_code)
+        items.append(item)
+    return items
 
 
 def load_kpl_lock_king_watch_items(trade_date: str) -> list[dict[str, Any]]:
@@ -226,6 +329,11 @@ def load_kpl_acceptance_watch_items(trade_date: str) -> list[dict[str, Any]]:
 def load_kpl_dynamic_watch_items(trade_date: str) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     seen: set[str] = set()
+    for item in load_catalyst_shadow_watch_items(trade_date):
+        ts_code = str(item.get("ts_code") or "")
+        if ts_code and ts_code not in seen:
+            seen.add(ts_code)
+            items.append(item)
     signal_dates = recent_kpl_signal_dates(trade_date, KPL_WATCH_LOOKBACK_DATES)
     for signal_date in reversed(signal_dates):
         for item in load_kpl_lock_king_watch_items(signal_date):
@@ -422,6 +530,241 @@ def build_minute_window_summary(bars: pd.DataFrame, alert_time: pd.Timestamp, lo
         "vol_trend": "up" if win["vol"].iloc[-5:].mean() > win["vol"].iloc[:5].mean() else "down",
         "price_trend": "up" if win.iloc[-1]["close"] > win.iloc[0]["open"] else "down",
     }
+
+
+def is_catalyst_watch_item(watch_item: dict[str, Any]) -> bool:
+    return str(watch_item.get("source_family") or "") == "s7_catalyst_shadow"
+
+
+def latest_bars_until_cutoff(bars: pd.DataFrame, cutoff: pd.Timestamp | None) -> pd.DataFrame:
+    if cutoff is None:
+        return bars.copy()
+    return bars[bars["time"] <= cutoff].copy()
+
+
+def safe_float(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if math.isnan(number) or math.isinf(number):
+        return None
+    return number
+
+
+def build_catalyst_watch_summary(
+    watch_item: dict[str, Any],
+    bars: pd.DataFrame,
+    cutoff: pd.Timestamp | None,
+) -> dict[str, Any] | None:
+    selected = latest_bars_until_cutoff(bars, cutoff)
+    if selected.empty:
+        return None
+    first = selected.iloc[0]
+    latest = selected.iloc[-1]
+    first_open = safe_float(first.get("open"))
+    latest_close = safe_float(latest.get("close"))
+    if first_open is None or first_open <= 0 or latest_close is None:
+        return None
+
+    day_high = float(selected["high"].max())
+    day_low = float(selected["low"].min())
+    price_range = max(day_high - day_low, 0.0)
+    range_position = 0.5 if price_range <= 0 else (latest_close - day_low) / price_range
+    pct_from_open = (latest_close - first_open) / first_open * 100.0
+    entry_low = safe_float(watch_item.get("entry_zone_low"))
+    entry_high = safe_float(watch_item.get("entry_zone_high"))
+    stop_loss = safe_float(watch_item.get("stop_loss"))
+    target = safe_float(watch_item.get("target"))
+    in_entry_zone = entry_low is not None and entry_high is not None and entry_low <= latest_close <= entry_high
+
+    head_vol = float(selected["vol"].head(5).mean()) if len(selected) >= 5 else 0.0
+    tail_vol = float(selected["vol"].tail(5).mean()) if len(selected) >= 5 else 0.0
+    vol_ratio = None if head_vol <= 0 else tail_vol / head_vol
+
+    score = 50
+    reasons: list[str] = []
+    risks: list[str] = []
+    if pct_from_open >= 1.5:
+        score += 18
+        reasons.append("开盘后涨幅较强")
+    elif pct_from_open >= 0.2:
+        score += 10
+        reasons.append("开盘后保持红盘")
+    elif pct_from_open <= -2.0:
+        score -= 20
+        risks.append("开盘后跌幅偏大")
+    elif pct_from_open <= -0.8:
+        score -= 10
+        risks.append("开盘后走弱")
+
+    if in_entry_zone:
+        score += 18
+        reasons.append("价格仍在观察区间")
+    elif entry_low is not None and latest_close < entry_low:
+        score -= 8
+        risks.append("低于观察区间")
+    elif entry_high is not None and latest_close > entry_high and pct_from_open <= 5.0:
+        score += 8
+        reasons.append("突破观察区间上沿")
+
+    if range_position >= 0.7:
+        score += 12
+        reasons.append("位于日内区间上方")
+    elif range_position <= 0.3:
+        score -= 12
+        risks.append("位于日内区间下方")
+
+    if vol_ratio is not None and vol_ratio >= 1.5 and pct_from_open >= 0:
+        score += 10
+        reasons.append("近端量能放大")
+    elif vol_ratio is not None and vol_ratio >= 1.5 and pct_from_open < 0:
+        score -= 10
+        risks.append("放量但价格偏弱")
+
+    if stop_loss is not None and latest_close < stop_loss:
+        score -= 30
+        risks.append("跌破风控价")
+    if target is not None and latest_close >= target:
+        score += 8
+        reasons.append("触及目标价附近")
+
+    bounded_score = max(0, min(100, score))
+    if bounded_score >= 75:
+        decision = "优先观察"
+    elif bounded_score >= 55:
+        decision = "继续观察"
+    else:
+        decision = "降权等待"
+
+    return {
+        "ts_code": watch_item["ts_code"],
+        "name": watch_item.get("name", ""),
+        "signal_date": watch_item.get("signal_date"),
+        "time": latest["time"].strftime("%Y-%m-%d %H:%M:%S"),
+        "close": round(latest_close, 2),
+        "pct_from_open": round(pct_from_open, 2),
+        "range_position": round(range_position, 3),
+        "vol_ratio_tail_vs_head": None if vol_ratio is None else round(vol_ratio, 2),
+        "entry_zone": [entry_low, entry_high],
+        "stop_loss": stop_loss,
+        "target": target,
+        "score": bounded_score,
+        "decision": decision,
+        "reasons": reasons[:3],
+        "risks": risks[:3],
+        "note": watch_item.get("note", ""),
+    }
+
+
+def render_catalyst_watch_summary(rows: list[dict[str, Any]], trade_date: str) -> str:
+    sorted_rows = sorted(rows, key=lambda item: int(item.get("score") or 0), reverse=True)
+    lines = [f"# S7 催化观察池盘中取舍 {trade_date}", ""]
+    lines.append(f"- 观察票数: {len(rows)}")
+    lines.append("- 边界: 只读观察建议; 不产生 BUY/AUTO_PASS/交易动作")
+    lines.append(f"- 生成时间: {datetime.now().isoformat(timespec='seconds')}")
+    lines.append("")
+    lines.append("## 排名")
+    lines.append("")
+    lines.append("排名 | 票 | 决策 | 分数 | 当前价 | 开盘后 | 量能 | 理由 | 风险")
+    lines.append("---: | --- | --- | ---: | ---: | ---: | ---: | --- | ---")
+    for idx, row in enumerate(sorted_rows, start=1):
+        reasons = "、".join(row.get("reasons") or []) or "-"
+        risks = "、".join(row.get("risks") or []) or "-"
+        vol_ratio = row.get("vol_ratio_tail_vs_head")
+        vol_text = "-" if vol_ratio is None else f"{vol_ratio:.2f}x"
+        lines.append(
+            " | ".join([
+                str(idx),
+                f"{row.get('ts_code')} {row.get('name', '')}",
+                str(row.get("decision") or ""),
+                str(row.get("score") or 0),
+                f"{float(row.get('close') or 0):.2f}",
+                f"{float(row.get('pct_from_open') or 0):+.2f}%",
+                vol_text,
+                reasons,
+                risks,
+            ])
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def push_catalyst_watch_summary(
+    rows: list[dict[str, Any]],
+    trade_date: str,
+    state: dict[str, str],
+) -> bool:
+    if not rows:
+        return False
+    sorted_rows = sorted(rows, key=lambda item: int(item.get("score") or 0), reverse=True)
+    summary_time = str(sorted_rows[0].get("time") or "")
+    push_key = f"{trade_date}|s7_catalyst_watch_summary|{summary_time[:16]}"
+    if push_key in state:
+        return False
+    top_rows = sorted_rows[:CATALYST_SUMMARY_TOP_N]
+    top_count = sum(1 for row in sorted_rows if row.get("decision") == "优先观察")
+    wait_count = sum(1 for row in sorted_rows if row.get("decision") == "继续观察")
+    down_count = sum(1 for row in sorted_rows if row.get("decision") == "降权等待")
+    title = f"[观察] S7催化取舍 {trade_date} top={top_count}"
+    content_lines = [
+        f"## S7 催化观察池盘中取舍 {trade_date}",
+        "",
+        f"- 只读观察: 优先={top_count} / 等待={wait_count} / 降权={down_count}",
+        "- 边界: 不产生 BUY/AUTO_PASS/交易动作",
+        "",
+        "### 前排",
+    ]
+    for idx, row in enumerate(top_rows, start=1):
+        reasons = "、".join(row.get("reasons") or []) or "-"
+        risks = "、".join(row.get("risks") or []) or "-"
+        content_lines.append(
+            f"{idx}. {row.get('name')}({row.get('ts_code')}) "
+            f"{row.get('decision')} score={row.get('score')} "
+            f"价={row.get('close')} 开盘后={row.get('pct_from_open')}% "
+            f"理由={reasons} 风险={risks}"
+        )
+    ok = push_wechat(
+        title=title,
+        content="\n".join(content_lines),
+        module="intraday_watch",
+        retry=True,
+    )
+    if ok:
+        state[push_key] = datetime.now().isoformat(timespec="seconds")
+        print(f"[push] {title}")
+    return bool(ok)
+
+
+def push_run_degradation_summary(
+    records: list[dict[str, Any]],
+    pro_review_stats: dict[str, int] | None,
+    trade_date: str,
+    state: dict[str, str],
+) -> bool:
+    flash_failed = sum(1 for record in records if (record.get("diagnosis_meta") or {}).get("status") in {"failed_or_empty", "skipped_budget"})
+    pro_failed = 0 if pro_review_stats is None else int(pro_review_stats.get("failed", 0))
+    pro_skipped_budget = 0 if pro_review_stats is None else int(pro_review_stats.get("skipped_budget", 0))
+    disagreements = 0 if pro_review_stats is None else int(pro_review_stats.get("disagreement", 0))
+    if flash_failed <= 0 and pro_failed <= 0 and pro_skipped_budget <= 0 and disagreements <= 0:
+        return False
+    push_key = f"{trade_date}|intraday_watch_degradation|{datetime.now().strftime('%H%M')}"
+    if push_key in state:
+        return False
+    title = f"[WATCH·降级] 盘中哨兵复核异常 {trade_date}"
+    content = (
+        f"## 盘中哨兵复核异常 {trade_date}\n\n"
+        f"- Flash 失败/预算跳过: {flash_failed}\n"
+        f"- Pro 失败: {pro_failed}\n"
+        f"- Pro 预算跳过: {pro_skipped_budget}\n"
+        f"- Flash/Pro 分歧: {disagreements}\n"
+        f"- 边界: 只读观察; 不产生 BUY/AUTO_PASS/交易动作\n"
+    )
+    ok = push_wechat(title=title, content=content, module="intraday_watch", retry=True)
+    if ok:
+        state[push_key] = datetime.now().isoformat(timespec="seconds")
+        print(f"[push] {title}")
+    return bool(ok)
 
 
 def numeric_or_zero(value: Any) -> float:
@@ -650,14 +993,212 @@ def redball_boosted_push(record: dict[str, Any]) -> bool:
     return False
 
 
-def call_deepseek(system: str, user: str, timeout_seconds: float) -> dict[str, Any] | None:
+def alert_push_key(record: dict[str, Any]) -> str:
+    watch_item = record["watch_item"]
+    alert = record["alert"]
+    return f"{alert['time'][:10]}|{watch_item['ts_code']}|{alert['category']}:{alert['sub_event']}"
+
+
+def action_direction(action: str) -> str:
+    if action in {"enter", "add", "hold"}:
+        return "bullish"
+    if action in {"exit", "reduce", "drop"}:
+        return "risk"
+    return "mixed"
+
+
+def model_directions_conflict(flash_diagnosis: dict[str, Any], pro_review: dict[str, Any]) -> bool:
+    flash_direction = action_direction(str(flash_diagnosis.get("action") or "").lower())
+    pro_direction = action_direction(str(pro_review.get("action") or "").lower())
+    return flash_direction != "mixed" and pro_direction != "mixed" and flash_direction != pro_direction
+
+
+def finalized_diagnosis(
+    flash_diagnosis: dict[str, Any] | None,
+    pro_review: dict[str, Any] | None,
+    diagnosis_meta: dict[str, Any],
+) -> dict[str, Any] | None:
+    if isinstance(flash_diagnosis, dict) and isinstance(pro_review, dict):
+        if model_directions_conflict(flash_diagnosis, pro_review):
+            diagnosis_meta["final_status"] = "model_disagreement"
+            return {
+                "action": "watch",
+                "confidence": min(
+                    float(flash_diagnosis.get("confidence") or 0.0),
+                    float(pro_review.get("confidence") or 0.0),
+                ),
+                "reason": "Flash与Pro方向相反，降级人工观察",
+                "risk": "模型分歧",
+            }
+        diagnosis_meta["final_status"] = "pro_confirmed"
+        return pro_review
+    if isinstance(flash_diagnosis, dict):
+        if diagnosis_meta.get("pro_review_status") in {"skipped_budget", "failed_or_empty", "skipped_quota"}:
+            diagnosis_meta["final_status"] = "flash_only_degraded"
+        else:
+            diagnosis_meta["final_status"] = "flash_only"
+        return flash_diagnosis
+    diagnosis_meta["final_status"] = "no_model_diagnosis"
+    return None
+
+
+def should_push_signal(record: dict[str, Any], min_conf: float, state: dict[str, str]) -> bool:
+    if alert_push_key(record) in state:
+        return False
+    diag = record.get("diagnosis") or {}
+    diagnosis_meta = record.get("diagnosis_meta") or {}
+    action = str(diag.get("action") or "").lower()
+    confidence = diag.get("confidence")
+    actionable = {"exit", "reduce", "add", "enter", "drop", "hold", "watch"}
+    if diagnosis_meta.get("final_status") == "model_disagreement":
+        return True
+    if isinstance(confidence, (int, float)) and confidence >= min_conf and action in actionable:
+        return True
+    return redball_boosted_push(record)
+
+
+def pro_review_gate(
+    alert: dict[str, Any],
+    watch_item: dict[str, Any],
+    redball_summary: dict[str, Any],
+    diagnosis: dict[str, Any] | None,
+) -> tuple[bool, str]:
+    if not isinstance(diagnosis, dict):
+        return False, "no_flash_diagnosis"
+    action = str(diagnosis.get("action") or "").lower()
+    confidence = diagnosis.get("confidence")
+    if not isinstance(confidence, (int, float)):
+        return False, "missing_flash_confidence"
+    if action not in {"enter", "add", "exit", "reduce", "drop"}:
+        return False, "non_actionable_flash_action"
+    alert_record = {"alert": alert, "kpl_redball": redball_summary}
+    source_family = str(watch_item.get("source_family") or "")
+    if not source_family:
+        return False, "missing_source_family"
+    if alert.get("pct_from_pre_close") is None:
+        return False, "missing_pct_from_pre_close"
+    redball_ready = bool(redball_summary.get("ready"))
+    redball_score = redball_summary.get("health_score")
+    redball_band = str(redball_summary.get("health_band") or "")
+    direction = alert_direction(alert)
+    action_side = action_direction(action)
+
+    if action in {"enter", "add"} and confidence >= 0.72 and redball_band != "weak":
+        return True, "flash_high_conf_positive"
+    if action in {"exit", "reduce"} and confidence >= 0.72:
+        return True, "flash_high_conf_risk"
+    if source_family == "s7_catalyst_shadow" and action == "enter" and confidence >= 0.72:
+        return True, "s7_catalyst_enter"
+    if redball_boosted_push(alert_record) and confidence >= 0.65 and action_side == direction:
+        return True, "redball_confirmed_signal"
+    if redball_ready and direction == "bullish" and redball_band == "weak":
+        return True, "bullish_price_redball_divergence"
+    if redball_ready and direction == "risk" and isinstance(redball_score, (int, float)) and redball_score >= KPL_REDBALL_STRONG_SCORE:
+        return True, "risk_price_redball_divergence"
+    return False, "gate_not_met"
+
+
+def pro_review_rank(record: dict[str, Any]) -> tuple[int, int, float, float]:
+    meta = record.get("diagnosis_meta") or {}
+    gate = str(meta.get("pro_review_gate") or "")
+    alert = record.get("alert") or {}
+    diagnosis = record.get("flash_diagnosis") or {}
+    direction_score = 2 if action_direction(str(diagnosis.get("action") or "").lower()) == "risk" else 1
+    gate_score = {
+        "redball_confirmed_signal": 4,
+        "bullish_price_redball_divergence": 3,
+        "risk_price_redball_divergence": 3,
+        "flash_high_conf_risk": 2,
+        "flash_high_conf_positive": 2,
+        "s7_catalyst_enter": 1,
+    }.get(gate, 0)
+    pct = alert.get("pct_from_pre_close")
+    confidence = diagnosis.get("confidence")
+    return (
+        direction_score,
+        gate_score,
+        abs(float(pct)) if isinstance(pct, (int, float)) else 0.0,
+        float(confidence) if isinstance(confidence, (int, float)) else 0.0,
+    )
+
+
+def apply_auto_pro_reviews(
+    records: list[dict[str, Any]],
+    min_conf: float,
+    push_state: dict[str, str],
+    priors: dict[tuple[str, str], dict[str, Any]],
+    llm_budget_started_at: float,
+    llm_budget_seconds: float,
+    pro_review_model: str,
+    base_model: str,
+) -> dict[str, int]:
+    stats = {"eligible": 0, "selected": 0, "completed": 0, "skipped_quota": 0, "skipped_budget": 0, "failed": 0, "disagreement": 0}
+    candidates: list[dict[str, Any]] = []
+    for record in records:
+        meta = record.get("diagnosis_meta")
+        if not isinstance(meta, dict):
+            continue
+        if not should_push_signal(record, min_conf, push_state):
+            meta["pro_review_status"] = "skipped_not_push_candidate"
+            continue
+        ok, reason = pro_review_gate(record["alert"], record["watch_item"], record.get("kpl_redball") or {}, record.get("flash_diagnosis"))
+        meta["pro_review_gate"] = reason
+        if ok:
+            candidates.append(record)
+    selected = sorted(candidates, key=pro_review_rank, reverse=True)[:MAX_PRO_REVIEWS_PER_RUN]
+    selected_ids = {id(record) for record in selected}
+    stats["eligible"] = len(candidates)
+    stats["selected"] = len(selected)
+    stats["skipped_quota"] = max(0, len(candidates) - len(selected))
+    for record in candidates:
+        if id(record) not in selected_ids:
+            meta = record.get("diagnosis_meta") or {}
+            meta["pro_review_status"] = "skipped_quota"
+            record["diagnosis"] = finalized_diagnosis(record.get("flash_diagnosis"), None, meta)
+    if pro_review_model == base_model:
+        return stats
+    for record in selected:
+        meta = record.get("diagnosis_meta") or {}
+        elapsed = time.monotonic() - llm_budget_started_at
+        remaining = llm_budget_seconds - elapsed
+        if remaining < PRO_REVIEW_MIN_REMAINING_SECONDS:
+            meta["pro_review_status"] = "skipped_budget"
+            meta["pro_review_remaining_seconds"] = round(max(remaining, 0.0), 1)
+            stats["skipped_budget"] += 1
+            record["diagnosis"] = finalized_diagnosis(record.get("flash_diagnosis"), None, meta)
+            continue
+        pro_timeout = min(DEEPSEEK_TIMEOUT_SECONDS, remaining)
+        pro_review = diagnose_alert(
+            record["alert"],
+            record["watch_item"],
+            record.get("window_summary") or {},
+            record.get("kpl_redball") or {},
+            priors,
+            pro_timeout,
+            pro_review_model,
+        )
+        record["pro_review"] = pro_review
+        meta["pro_review_status"] = "completed" if pro_review else "failed_or_empty"
+        meta["pro_review_model"] = pro_review_model
+        meta["pro_review_timeout_seconds"] = round(pro_timeout, 1)
+        if pro_review:
+            stats["completed"] += 1
+        else:
+            stats["failed"] += 1
+        record["diagnosis"] = finalized_diagnosis(record.get("flash_diagnosis"), pro_review, meta)
+        if meta.get("final_status") == "model_disagreement":
+            stats["disagreement"] += 1
+    return stats
+
+
+def call_deepseek(system: str, user: str, timeout_seconds: float, model: str) -> dict[str, Any] | None:
     api_key = (get_config("deepseek_key") or "").strip()
     if not api_key:
         print("[warn] deepseek_key empty, skipping LLM", file=sys.stderr)
         return None
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     payload = {
-        "model": DEEPSEEK_MODEL,
+        "model": model,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         "response_format": {"type": "json_object"},
         "temperature": 0.2,
@@ -681,6 +1222,7 @@ def diagnose_alert(
     redball_summary: dict[str, Any],
     priors: dict[tuple[str, str], dict[str, Any]],
     timeout_seconds: float,
+    model: str,
 ) -> dict[str, Any] | None:
     """单条异动调一次 DeepSeek 出诊断。"""
     role = watch_item.get("role", "watch")
@@ -719,7 +1261,12 @@ def diagnose_alert(
         "kpl_redball": redball_summary,
         "phase1_priors_for_reference": relevant_priors,
     }
-    result = call_deepseek(system, json.dumps(user_payload, ensure_ascii=False, indent=2, default=str), timeout_seconds)
+    result = call_deepseek(
+        system,
+        json.dumps(user_payload, ensure_ascii=False, indent=2, default=str),
+        timeout_seconds,
+        model,
+    )
     if not isinstance(result, dict):
         return None
     return result
@@ -753,6 +1300,79 @@ def save_push_state(state: dict[str, str]) -> None:
     PUSH_STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def display_scenario(value: Any) -> str:
+    labels = {
+        "A": "A 兑现/修复",
+        "B": "B 未确认",
+        "C": "C 破裂风险",
+        "CONFLICT": "多空冲突",
+        "BASELINE": "竞价基线",
+        "INSUFFICIENT_BRIEF": "剧本字段不足",
+        "DATA_FETCH_FAIL": "分钟数据不足",
+    }
+    return labels.get(str(value or ""), str(value or "-"))
+
+
+def latest_opening_scenario_report(trade_date: str) -> dict[str, Any]:
+    day_dir = cfg.TRACK_DIR / "opening_scenario" / trade_date
+    snapshots = sorted(day_dir.glob("snapshot_*.json"))
+    for path in reversed(snapshots):
+        payload = read_json_object(path)
+        if str(payload.get("date") or "") == trade_date:
+            return payload
+    latest_path = cfg.TRACK_DIR / "opening_scenario" / "opening_scenario_latest.json"
+    if latest_path.exists():
+        payload = read_json_object(latest_path)
+        if str(payload.get("date") or "") == trade_date:
+            return payload
+    return {}
+
+
+def load_opening_scenario_context(trade_date: str) -> dict[str, dict[str, Any]]:
+    report = latest_opening_scenario_report(trade_date)
+    rows = report.get("rows")
+    if not isinstance(rows, list):
+        return {}
+    result: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        ts_code = normalize_ts_code(row.get("ts_code"))
+        if not ts_code:
+            continue
+        forecast = row.get("forward_forecast")
+        if not isinstance(forecast, dict):
+            forecast = {}
+        result[ts_code] = {
+            "date": report.get("date"),
+            "phase": report.get("phase"),
+            "brief_date": report.get("brief_date"),
+            "scenario": row.get("scenario"),
+            "scenario_label": row.get("label") or display_scenario(row.get("scenario")),
+            "most_likely_path": forecast.get("most_likely_path") or row.get("scenario"),
+            "reason": row.get("reason"),
+            "probabilities": forecast.get("heuristic_probabilities") if isinstance(forecast.get("heuristic_probabilities"), dict) else {},
+        }
+    return result
+
+
+def opening_scenario_line(context: dict[str, Any]) -> str:
+    if not context:
+        return "- Gemini剧本: 未覆盖该票\n"
+    probabilities = context.get("probabilities") if isinstance(context.get("probabilities"), dict) else {}
+    probability_text = ""
+    if probabilities:
+        probability_text = (
+            f"; 概率 A={probabilities.get('A', '-')} "
+            f"B={probabilities.get('B', '-')} C={probabilities.get('C', '-')}"
+        )
+    return (
+        f"- Gemini剧本: {display_scenario(context.get('scenario'))}; "
+        f"下一段偏向 {display_scenario(context.get('most_likely_path'))}; "
+        f"阶段 {context.get('phase', '-')}{probability_text}\n"
+    )
+
+
 def push_alert_if_high_signal(
     record: dict[str, Any],
     min_conf: float,
@@ -764,23 +1384,34 @@ def push_alert_if_high_signal(
     conf = diag.get("confidence")
     action = (diag.get("action") or "").lower()
     redball_boosted = redball_boosted_push(record)
-    # Push high-confidence anomalies, including HOLD when the signal is clear.
-    actionable = {"exit", "reduce", "add", "enter", "drop", "hold"}
-    if not redball_boosted and (conf is None or conf < min_conf or action not in actionable):
+    diagnosis_meta = record.get("diagnosis_meta") or {}
+    actionable = {"exit", "reduce", "add", "enter", "drop", "hold", "watch"}
+    if not redball_boosted and diagnosis_meta.get("final_status") != "model_disagreement" and (conf is None or conf < min_conf or action not in actionable):
         return False
 
     w = record["watch_item"]
     a = record["alert"]
     redball = record.get("kpl_redball") or {}
+    flash_diag = record.get("flash_diagnosis") or {}
+    pro_diag = record.get("pro_review") or {}
+    opening_scenario = record.get("opening_scenario") if isinstance(record.get("opening_scenario"), dict) else {}
     # 去重 key:同一只票同一类异动同一日只推一次
-    push_key = f"{a['time'][:10]}|{w['ts_code']}|{a['category']}:{a['sub_event']}"
+    push_key = alert_push_key(record)
     if push_key in state:
         return False
 
     pct = a.get("pct_from_pre_close")
     pct_str = f"{pct:+.2f}%" if pct is not None else "n/a"
-    if action in actionable and conf is not None and conf >= min_conf:
-        title_action = action.upper()
+    if diagnosis_meta.get("final_status") == "model_disagreement":
+        title_action = "WATCH·分歧"
+    elif diagnosis_meta.get("pro_review_status") in {"skipped_budget", "failed_or_empty"}:
+        title_action = "WATCH·降级"
+    elif diagnosis_meta.get("final_status") == "pro_confirmed" and action in actionable:
+        title_action = f"{action.upper()}·Pro"
+    elif action in actionable and conf is not None and conf >= min_conf:
+        title_action = f"{action.upper()}·Flash"
+    elif redball_boosted:
+        title_action = "WATCH·红球"
     else:
         title_action = "WATCH"
     title = f"[{title_action}] {w.get('name','?')} {pct_str}"
@@ -792,7 +1423,22 @@ def push_alert_if_high_signal(
             f"({redball.get('health_band')}); 买压 {redball.get('buy_pressure_pct')}%; "
             f"净额 {redball.get('net_amount_wan')}万; 最近 {redball.get('trend_direction')}"
         )
-    confidence_line = f"- confidence: {conf:.2f}\n" if conf is not None else "- confidence: 未调用或未返回\n"
+    confidence_line = f"- 最终 confidence: {conf:.2f}\n" if conf is not None else "- 最终 confidence: 未调用或未返回\n"
+    flash_line = ""
+    if isinstance(flash_diag, dict) and flash_diag:
+        flash_conf = flash_diag.get("confidence")
+        flash_conf_text = f"{flash_conf:.2f}" if isinstance(flash_conf, (int, float)) else "n/a"
+        flash_line = f"- Flash: {flash_diag.get('action', '-')} {flash_conf_text}；{flash_diag.get('reason', '')}\n"
+    pro_line = ""
+    if isinstance(pro_diag, dict) and pro_diag:
+        pro_conf = pro_diag.get("confidence")
+        pro_conf_text = f"{pro_conf:.2f}" if isinstance(pro_conf, (int, float)) else "n/a"
+        pro_line = f"- Pro复核: {pro_diag.get('action', '-')} {pro_conf_text}；{pro_diag.get('reason', '')}\n"
+    elif diagnosis_meta.get("pro_review_gate") or diagnosis_meta.get("pro_review_status"):
+        pro_line = (
+            f"- Pro复核: 未完成；status={diagnosis_meta.get('pro_review_status', 'not_triggered')}；"
+            f"gate={diagnosis_meta.get('pro_review_gate', '-')}\n"
+        )
     # 标题超 32 字方糖会截断,push_wechat 已自带保护
     content = (
         f"## {w.get('name')} ({w['ts_code']})\n\n"
@@ -801,10 +1447,13 @@ def push_alert_if_high_signal(
         f"- 当前价: {a['close']:.2f}  (今日 {pct_str})\n"
         f"- 观察来源: {w.get('note','')}\n"
         f"{redball_line}\n"
+        f"{opening_scenario_line(opening_scenario)}"
         f"\n"
         f"### 模型诊断\n"
         f"- 动作: **{title_action}**\n"
         f"{confidence_line}"
+        f"{flash_line}"
+        f"{pro_line}"
     )
     content += (
         f"- 理由: {diag.get('reason','')}\n"
@@ -906,19 +1555,33 @@ def main() -> None:
     lift_path = Path(args.lift_report) if args.lift_report else find_latest_lift_report()
     priors = load_lift_priors(lift_path)
     print(f"[info] watch list: {len(watch_items)} items; lift report: {lift_path.name}")
-    print(f"[info] llm budget seconds: {args.llm_budget_seconds:.1f}")
+    print(f"[info] llm model: {args.llm_model}; budget seconds: {args.llm_budget_seconds:.1f}")
 
     INTRADAY_DIR.mkdir(parents=True, exist_ok=True)
     all_records: list[dict[str, Any]] = []
+    catalyst_watch_summaries: list[dict[str, Any]] = []
+    opening_scenario_context = load_opening_scenario_context(trade_date)
     llm_budget_exhausted = False
     llm_budget_started_at = time.monotonic()
     for item in watch_items:
         ts_code = item["ts_code"]
         print(f"[info] fetching minutes for {ts_code} ({item.get('name','')})", flush=True)
-        bars = fetch_minute_bars(ts_code, trade_date)
+        try:
+            bars = fetch_minute_bars(ts_code, trade_date)
+        except Exception as exc:
+            print(
+                f"[warn] fetch minute bars failed: ts_code={ts_code} trade_date={trade_date} "
+                f"error={type(exc).__name__}: {exc}",
+                file=sys.stderr,
+            )
+            continue
         if bars.empty:
             print(f"[warn] no minute bars for {ts_code} on {trade_date}", file=sys.stderr)
             continue
+        if is_catalyst_watch_item(item):
+            watch_summary = build_catalyst_watch_summary(item, bars, cutoff)
+            if watch_summary is not None:
+                catalyst_watch_summaries.append(watch_summary)
         alerts = detect_alerts_one(bars, item, cutoff)
         if not alerts:
             print(f"[info]   {ts_code}: 0 alerts")
@@ -934,6 +1597,8 @@ def main() -> None:
                 trade_date == datetime.now().strftime("%Y%m%d"),
             )
             diagnosis = None
+            flash_diagnosis = None
+            pro_review = None
             diagnosis_meta: dict[str, Any] | None = None
             if not args.no_llm:
                 elapsed = time.monotonic() - llm_budget_started_at
@@ -948,23 +1613,56 @@ def main() -> None:
                     diagnosis_meta = {"status": "skipped_budget", "remaining_seconds": round(max(remaining, 0.0), 1)}
                 else:
                     timeout_seconds = min(DEEPSEEK_TIMEOUT_SECONDS, remaining)
-                    diagnosis = diagnose_alert(alert, item, window, redball_summary, priors, timeout_seconds)
+                    diagnosis = diagnose_alert(
+                        alert,
+                        item,
+                        window,
+                        redball_summary,
+                        priors,
+                        timeout_seconds,
+                        args.llm_model,
+                    )
+                    flash_diagnosis = diagnosis
                     diagnosis_meta = {
                         "status": "completed" if diagnosis else "failed_or_empty",
                         "timeout_seconds": round(timeout_seconds, 1),
+                        "model": args.llm_model,
                     }
             all_records.append({
                 "watch_item": item,
                 "alert": alert,
                 "window_summary": window,
                 "kpl_redball": redball_summary,
+                "opening_scenario": opening_scenario_context.get(item["ts_code"], {}),
                 "diagnosis": diagnosis,
+                "flash_diagnosis": flash_diagnosis,
+                "pro_review": pro_review,
                 "diagnosis_meta": diagnosis_meta,
             })
+
+    push_state = load_push_state()
+    pro_review_stats: dict[str, int] | None = None
+    if args.auto_pro_review and not args.no_llm:
+        pro_review_stats = apply_auto_pro_reviews(
+            all_records,
+            args.push_min_conf,
+            push_state,
+            priors,
+            llm_budget_started_at,
+            args.llm_budget_seconds,
+            args.pro_review_model,
+            args.llm_model,
+        )
+    for record in all_records:
+        meta = record.get("diagnosis_meta")
+        if isinstance(meta, dict) and not meta.get("final_status"):
+            record["diagnosis"] = finalized_diagnosis(record.get("flash_diagnosis"), record.get("pro_review"), meta)
 
     run_stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     jsonl_path = INTRADAY_DIR / f"intraday_watch_{trade_date}_{run_stamp}.jsonl"
     md_path = INTRADAY_DIR / f"intraday_watch_{trade_date}_{run_stamp}.md"
+    catalyst_summary_json_path = INTRADAY_DIR / f"intraday_watch_catalyst_summary_{trade_date}_{run_stamp}.json"
+    catalyst_summary_md_path = INTRADAY_DIR / f"intraday_watch_catalyst_summary_{trade_date}_{run_stamp}.md"
 
     with jsonl_path.open("w", encoding="utf-8") as fh:
         for rec in all_records:
@@ -972,20 +1670,39 @@ def main() -> None:
             fh.write(json.dumps(normalized, ensure_ascii=False) + "\n")
 
     md_path.write_text(render_markdown(all_records, trade_date), encoding="utf-8")
+    if catalyst_watch_summaries:
+        catalyst_summary_json_path.write_text(
+            json.dumps(catalyst_watch_summaries, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        catalyst_summary_md_path.write_text(
+            render_catalyst_watch_summary(catalyst_watch_summaries, trade_date),
+            encoding="utf-8",
+        )
     print(f"[done] alerts={len(all_records)}  jsonl={jsonl_path}")
     print(f"[done] md={md_path}")
+    if catalyst_watch_summaries:
+        print(f"[done] catalyst_watch_summaries={len(catalyst_watch_summaries)} json={catalyst_summary_json_path}")
+    if pro_review_stats is not None:
+        print(f"[done] pro_review_stats={pro_review_stats}")
 
     # 高信号 → 方糖推送
     if not args.no_push:
-        push_state = load_push_state()
         before = dict(push_state)
+        summary_pushed = False
+        if args.push_watch_summary:
+            summary_pushed = push_catalyst_watch_summary(catalyst_watch_summaries, trade_date, push_state)
+        degradation_pushed = push_run_degradation_summary(all_records, pro_review_stats, trade_date, push_state)
         pushed = 0
         for rec in all_records:
             if push_alert_if_high_signal(rec, args.push_min_conf, push_state, dry_run=False):
                 pushed += 1
         if push_state != before:
             save_push_state(push_state)
-        print(f"[done] pushed={pushed} (min_conf={args.push_min_conf})")
+        print(
+            f"[done] pushed={pushed} summary_pushed={summary_pushed} "
+            f"degradation_pushed={degradation_pushed} (min_conf={args.push_min_conf})"
+        )
     else:
         print(f"[done] push skipped (--no-push)")
 

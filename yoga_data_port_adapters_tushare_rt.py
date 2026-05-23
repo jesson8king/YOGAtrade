@@ -33,6 +33,7 @@ SOURCE_FAMILY = "tushare_rt_min"
 ATOMIC_FAMILY = "minute_price_volume"
 CLOCK_SKEW_TOLERANCE_SECONDS = 60
 LIVE_LAG_TOLERANCE_SECONDS = 180
+CATALYST_SHADOW_LOOKBACK_DAYS = 5
 
 
 class MinuteBar(TypedDict):
@@ -88,7 +89,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument(
         "--from-accelerated-watch-set",
         action="store_true",
-        help="Use track/accelerated_evolution_shadow_latest.json minute_watch_set ts_codes.",
+        help="Use accelerated minute watch set plus latest S7 catalyst shadow_ready ts_codes.",
     )
     parser.add_argument("--freq", required=True, choices=VALID_FREQS)
     return parser.parse_args(argv)
@@ -120,7 +121,41 @@ def load_accelerated_watch_set() -> list[str]:
     codes = [str(item).strip().upper() for item in raw_codes if str(item).strip()]
     if not codes:
         raise ValueError(f"minute_watch_set.ts_codes is empty: {path}")
+    for code in load_latest_catalyst_shadow_codes():
+        if code not in codes:
+            codes.append(code)
     return codes
+
+
+def load_latest_catalyst_shadow_codes() -> list[str]:
+    candidates: list[tuple[str, Path]] = []
+    today = dt.datetime.now().strftime("%Y%m%d")
+    for path in TRACK_PATH.glob("catalyst_hunter_shadow_*.json"):
+        value = path.stem.replace("catalyst_hunter_shadow_", "", 1)
+        if len(value) == 8 and value.isdigit() and value <= today:
+            signal_age_days = (
+                dt.datetime.strptime(today, "%Y%m%d") - dt.datetime.strptime(value, "%Y%m%d")
+            ).days
+            if signal_age_days > CATALYST_SHADOW_LOOKBACK_DAYS:
+                continue
+            candidates.append((value, path))
+    for _, path in reversed(sorted(candidates)):
+        with path.open("r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        if not isinstance(data, dict):
+            raise ValueError(f"catalyst shadow must be an object: {path}")
+        rows = data.get("candidates")
+        if not isinstance(rows, list) or not rows:
+            continue
+        codes: list[str] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            code = str(row.get("ts_code") or "").strip().upper()
+            if code and code not in codes:
+                codes.append(code)
+        return codes
+    return []
 
 
 def resolve_ts_codes(args: argparse.Namespace) -> list[str]:

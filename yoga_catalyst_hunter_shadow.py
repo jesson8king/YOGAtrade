@@ -181,9 +181,10 @@ def score_actual_candidate(
     pct_chg = finite_float(item.get("pct_chg"), finite_float(feature.get("pct_chg"), 0.0))
     turnover_rate = finite_float(item.get("turnover_rate"), finite_float(feature.get("turnover_rate"), 0.0))
     avg_amplitude = finite_float(item.get("avg_amplitude"), finite_float(feature.get("avg_amplitude_5"), 0.0))
-    volume_ratio = finite_float(feature.get("volume_ratio"), 0.0)
+    volume_ratio = finite_float(item.get("volume_ratio"), finite_float(feature.get("volume_ratio"), 0.0))
     total_mv = finite_float(item.get("total_mv"), finite_float(feature.get("circ_mv_yi"), 0.0))
     sector_chg = finite_float(item.get("sector_chg"), 0.0)
+    feature_date = str(item.get("feature_date") or feature.get("trade_date", ""))
     rule = selected_rule.get("rule", default_shadow_rule())
 
     reasons: List[str] = []
@@ -223,7 +224,7 @@ def score_actual_candidate(
             "volume_ratio": round(volume_ratio, 4),
             "total_mv_yi": round(total_mv, 4),
             "sector_chg": round(sector_chg, 4),
-            "feature_date": str(feature.get("trade_date", "")),
+            "feature_date": feature_date,
         },
         "rule_source": str(selected_rule.get("source", "")),
         "source_payload": item,
@@ -286,6 +287,14 @@ def ready_push_key(payload: Dict[str, Any]) -> str:
     return "|".join([str(payload.get("date") or ""), source_name, ",".join(codes)])
 
 
+def observation_push_key(payload: Dict[str, Any]) -> str:
+    source_contract = payload.get("source_contract", {})
+    if not isinstance(source_contract, dict):
+        source_contract = {}
+    source_name = os.path.basename(str(source_contract.get("source_file") or ""))
+    return "|".join(["observation", str(payload.get("date") or ""), source_name])
+
+
 def ready_push_line(rank: int, row: Dict[str, Any]) -> str:
     metrics = row.get("metrics", {})
     if not isinstance(metrics, dict):
@@ -340,6 +349,79 @@ def format_ready_push_payload(payload: Dict[str, Any]) -> tuple[str, str, str]:
             if isinstance(reasons, list) and reasons:
                 lines.append(f"   reason: {', '.join(str(item) for item in reasons)}")
     return title, "\n".join(lines), short
+
+
+def format_observation_push_payload(payload: Dict[str, Any]) -> tuple[str, str, str]:
+    summary = payload.get("summary", {})
+    if not isinstance(summary, dict):
+        summary = {}
+    source_contract = payload.get("source_contract", {})
+    if not isinstance(source_contract, dict):
+        source_contract = {}
+    candidates = payload.get("candidates", [])
+    if not isinstance(candidates, list):
+        candidates = []
+    filtered = payload.get("filtered_candidates", [])
+    if not isinstance(filtered, list):
+        filtered = []
+    date_key = str(payload.get("date") or "")
+    ready_count = int(summary.get("shadow_ready_count", 0) or 0)
+    filtered_count = int(summary.get("filtered_count", 0) or 0)
+    proxy_count = int(summary.get("proxy_observe_count", 0) or 0)
+    actual_count = int(source_contract.get("actual_candidate_count", 0) or 0)
+    title = f"S7 shadow观察 | {date_key} | ready={ready_count}"
+    short = f"S7 shadow观察 ready={ready_count} filtered={filtered_count} actual={actual_count}"
+    lines = [
+        f"## S7 catalyst_hunter shadow 观察 {date_key}",
+        "",
+        f"- shadow_ready: {ready_count}",
+        f"- filtered: {filtered_count}",
+        f"- actual_candidate_count: {actual_count}",
+        f"- proxy_observe: {proxy_count}",
+        f"- 来源: {source_contract.get('source_file', '')}",
+        "- 边界: 观察数据，不触发 BUY / AUTO_PASS / 告警 / 交易动作",
+    ]
+    if candidates:
+        lines.extend(["", "### Ready 明细"])
+        for rank, row in enumerate(candidates[:10], start=1):
+            if isinstance(row, dict):
+                lines.append(ready_push_line(rank, row))
+    elif filtered:
+        lines.extend(["", "### Filtered 样例"])
+        for rank, row in enumerate(filtered[:5], start=1):
+            if not isinstance(row, dict):
+                continue
+            blocks = row.get("blocks", [])
+            block_text = ", ".join(str(item) for item in blocks) if isinstance(blocks, list) else str(blocks)
+            lines.append(f"{rank}. {row.get('name')} {row.get('ts_code')} | {row.get('sector')} | {block_text}")
+    else:
+        lines.extend(["", "本次没有可评估的 catalyst_hunter 源候选。"])
+    return title, "\n".join(lines), short
+
+
+def push_shadow_observation(payload: Dict[str, Any]) -> bool:
+    key = observation_push_key(payload)
+    state = read_push_state()
+    pushed_keys = state.get("observation_pushed_keys", [])
+    if not isinstance(pushed_keys, list):
+        raise TypeError(f"observation_pushed_keys must be list: {PUSH_STATE_PATH}")
+    if key in pushed_keys:
+        print("[catalyst-shadow] 方糖推送跳过: duplicate observation")
+        return True
+
+    from jaeger_core import push_wechat
+
+    title, body, short = format_observation_push_payload(payload)
+    ok = push_wechat(title, body, module="S7CatalystShadow", short=short)
+    if ok:
+        pushed_keys.append(key)
+        state["observation_pushed_keys"] = pushed_keys[-200:]
+        state["last_pushed_at"] = datetime.now().isoformat(timespec="seconds")
+        state["last_observation_pushed_at"] = state["last_pushed_at"]
+        state["last_observation_key"] = key
+        write_push_state(state)
+    print(f"[catalyst-shadow] 观察方糖推送: {'ok' if ok else 'failed'}")
+    return bool(ok)
 
 
 def push_shadow_ready(payload: Dict[str, Any]) -> bool:
@@ -451,7 +533,7 @@ def main(argv: Sequence[str]) -> int:
     proxy_limit = int(args.proxy_limit or 15)
     payload = run_shadow(target_date, not bool(args.dry_run), proxy_limit)
     if bool(args.push) and not bool(args.dry_run):
-        push_shadow_ready(payload)
+        push_shadow_observation(payload)
     print(
         json.dumps(
             {
