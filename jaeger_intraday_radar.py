@@ -337,7 +337,10 @@ def run_post_market_news(date_str=None):
 # CLI 入口
 # ═══════════════════════════════════════════════════════════════
 if __name__ == '__main__':
-    if '--test' in sys.argv:
+    if '--no-push' in sys.argv:
+        run_intraday_radar(test_mode=True)
+
+    elif '--test' in sys.argv:
         print("=" * 60)
         print("盘中快讯雷达测试")
         print("=" * 60)
