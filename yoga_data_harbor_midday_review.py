@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Sequence, TypedDict
 
 from jaeger_core import push_wechat, safe_json_save
+from production_data_harbor_bridge import write_data_harbor_gateway_outputs
 from yoga_runtime import write_task_status
 from yoga_data_harbor_daily_review import (
     MorningBiddingRow,
@@ -1231,6 +1232,18 @@ def main(argv: Sequence[str]) -> int:
     markdown_text, summary, warnings = render_markdown(context, extra)
     if args.write:
         outputs = write_outputs(date_key, markdown_text, summary)
+        gateway_outputs = write_data_harbor_gateway_outputs(
+            date_key=date_key,
+            session="midday_review",
+            generated_at=str(summary.get("generated_at", context.generated_at)),
+            markdown_path=outputs["markdown_path"],
+            summary_path=outputs["summary_path"],
+            diagnostic_context={
+                "session": "midday",
+                "degradation_level": summary.get("degradation_level", "unknown"),
+                "warnings": warnings[:5],
+            },
+        )
         push_ok = None
         if args.push:
             push_ok = push_wechat(
@@ -1243,6 +1256,9 @@ def main(argv: Sequence[str]) -> int:
             f"built data harbor midday review for {date_key}",
             markdown_path=outputs["markdown_path"],
             summary_path=outputs["summary_path"],
+            production_gateway_path=gateway_outputs["decision_path"],
+            production_gateway_level=gateway_outputs["decision"]["computed_level"],
+            production_gateway_fail_closed=gateway_outputs["decision"]["fail_closed"],
             session="midday",
             degradation_level=summary.get("degradation_level", "unknown"),
             warnings=warnings,

@@ -28,6 +28,7 @@ OUTPUT_PATH = BASE_PATH / "output"
 sys.path.insert(0, str(BASE_PATH))
 
 from jaeger_core import push_wechat, safe_json_save
+from production_data_harbor_bridge import write_data_harbor_gateway_outputs
 from yoga_runtime import write_task_status
 
 
@@ -3344,6 +3345,18 @@ def main(argv: Sequence[str]) -> int:
     markdown_text, summary, warnings = render_markdown(context)
     if args.write:
         outputs = write_outputs(date_key, markdown_text, summary)
+        gateway_outputs = write_data_harbor_gateway_outputs(
+            date_key=date_key,
+            session=f"daily_{args.stage}",
+            generated_at=str(summary.get("generated_at", context.generated_at)),
+            markdown_path=outputs["markdown_path"],
+            summary_path=outputs["summary_path"],
+            diagnostic_context={
+                "stage": args.stage,
+                "degradation_level": summary.get("degradation_level", "unknown"),
+                "warnings": warnings[:5],
+            },
+        )
         push_ok = None
         if args.push:
             stage_label = "刷新" if str(args.stage) == "refresh" else "首版"
@@ -3360,6 +3373,9 @@ def main(argv: Sequence[str]) -> int:
             f"built data harbor daily review for {date_key}",
             markdown_path=outputs["markdown_path"],
             summary_path=outputs["summary_path"],
+            production_gateway_path=gateway_outputs["decision_path"],
+            production_gateway_level=gateway_outputs["decision"]["computed_level"],
+            production_gateway_fail_closed=gateway_outputs["decision"]["fail_closed"],
             stage=args.stage,
             degradation_level=summary.get("degradation_level", "unknown"),
             warnings=warnings,

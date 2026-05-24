@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Sequence, TypedDict
 
 from jaeger_core import KIMI_URL, QWEN_URL, call_kimi, get_config, push_wechat, safe_json_save, _call_json_model
+from production_data_harbor_bridge import write_data_harbor_gateway_outputs
 from yoga_runtime import write_task_status
 from final_review_brain import (
     DEEPSEEK_REVIEW_URL,
@@ -1092,6 +1093,18 @@ def main(argv: Sequence[str]) -> int:
     push_ok = None
     if args.write:
         paths = write_outputs(output, markdown_text)
+        gateway_outputs = write_data_harbor_gateway_outputs(
+            date_key=date_key,
+            session="evening_55",
+            generated_at=str(output.get("generated_at", "")),
+            markdown_path=paths["markdown_path"],
+            summary_path=paths["summary_path"],
+            diagnostic_context={
+                "session": "evening_55",
+                "analysis_status": output.get("analysis_status", "unknown"),
+                "confidence_grade": output.get("confidence_grade", "unknown"),
+            },
+        )
         if args.push:
             push_ok = push_wechat(
                 push_title(date_key),
@@ -1105,6 +1118,9 @@ def main(argv: Sequence[str]) -> int:
             f"built data harbor 5.5 analysis for {date_key}",
             markdown_path=paths["markdown_path"],
             summary_path=paths["summary_path"],
+            production_gateway_path=gateway_outputs["decision_path"],
+            production_gateway_level=gateway_outputs["decision"]["computed_level"],
+            production_gateway_fail_closed=gateway_outputs["decision"]["fail_closed"],
             session="evening_55",
             analysis_status=output["analysis_status"],
             push_requested=bool(args.push),

@@ -12,6 +12,7 @@ ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT))
 
 from production_gateway import evaluate_envelope
+from production_data_harbor_bridge import build_data_harbor_envelope
 from production_signal_envelope import FROZEN_ACTIONS, SCHEMA_VERSION, validate_envelope
 
 
@@ -94,6 +95,22 @@ class ProductionGatewayTest(unittest.TestCase):
         self.assertFalse(decision["fail_closed"])
         self.assertEqual(decision["computed_level"], "L1")
         self.assertNotIn("strong_push", decision["allowed_outputs"])
+
+    def test_data_harbor_bridge_builds_valid_l1_envelope(self):
+        envelope = build_data_harbor_envelope(
+            date_key="20260522",
+            session="daily_refresh",
+            generated_at="2026-05-22T20:30:00",
+            markdown_path="/tmp/data_harbor_daily_review_20260522.md",
+            summary_path="/tmp/data_harbor_daily_review_20260522.json",
+            diagnostic_context={"stage": "refresh"},
+        )
+        decision = evaluate_envelope(envelope)
+
+        self.assertEqual(envelope["source_module"], "data_harbor")
+        self.assertFalse(decision["fail_closed"])
+        self.assertEqual(decision["computed_level"], "L1")
+        self.assertEqual(decision["route"], "summary_push_candidate")
 
     def test_catalyst_shadow_stays_l0(self):
         envelope = base_envelope()
