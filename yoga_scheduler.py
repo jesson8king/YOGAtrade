@@ -161,6 +161,7 @@ SCHEDULE = [
     ("09:50", "KPL观察验收(补跑)", "direct", "kpl_observation_acceptance.py confirm --stage minute-late --write"),
     ("09:51", "KPL锁王确认补提醒", "direct", "kpl_lock_king_live_guard.py run --phase LOCK_CONFIRMED --write"),
     ("09:52", "KPL全量接口探针(上午开盘)", "direct", "yoga_kpl_interface_deep_review.py probe --window morning_open --write"),
+    ("09:58", "关注股消息证据层", "direct", "yoga_focus_news_context.py build --date today --session morning --write --gateway"),
     # [V23.1精简] 龙头扫描: 14次→7次 (30min间隔足够)
     ("10:00", "龙头扫描",        "intel",  "leader-scan"),
     ("10:06", "Gemini剧本前瞻(10:05)", "direct", "yoga_opening_scenario_validator.py run --date today --phase t1005 --fetch-live --write --push --push-policy critical"),
@@ -253,6 +254,7 @@ SCHEDULE = [
     ("14:55", "S6 猎人",         "select", "strategy-s6"), # jaeger_hunter.py
     ("19:00", "盘后情报编译",    "intel",  "evening"),   # 整合当日数据/板块/regime
     ("19:12", "新闻情绪评分(P6)", "intel",  "finbert"),    # P6.1: FinBERT预筛选
+    ("19:14", "关注股消息证据层(盘后)", "direct", "yoga_focus_news_context.py build --date today --session postclose --write --gateway"),
     ("19:18", "市场叙事推演",    "intel",  "narrative"), # V12.6: AI全局逻辑推演
     # ("19:22", "逻辑线选股(P9)",  "select", "logic-screen"),      # Disabled by user: reduce Fangtang push noise.
     ("19:27", "资金合力检测(P12)", "intel",  "capital-convergence"),  # V13.1 P12
@@ -334,6 +336,7 @@ SCHEDULE = [
     ("11:34", "KPL板块竞价午间留痕", "direct", "kaipanla_collector.py sector_auction"),
     ("11:35", "数据港午间观察版", "direct", "yoga_data_harbor_midday_review.py build --write --push"),
     ("11:40", "数据港午间AI观察", "direct", "yoga_data_harbor_midday_55_analysis.py build --write --push"),
+    ("11:46", "关注股消息证据层(午间)", "direct", "yoga_focus_news_context.py build --date today --session midday --write --gateway"),
     ("13:05", "KPL全量接口探针(下午开盘)", "direct", "yoga_kpl_interface_deep_review.py probe --window afternoon_open --write"),
     ("14:33", "Tushare分钟价量确认", "direct", "yoga_data_port_adapters_tushare_rt.py build --from-accelerated-watch-set --freq 1MIN"),
     ("15:02", "Tushare分钟价量确认", "direct", "yoga_data_port_adapters_tushare_rt.py build --from-accelerated-watch-set --freq 1MIN"),
@@ -529,6 +532,9 @@ TASK_TIMEOUT = {
     "factor_backtest/intraday_watch.py --date today --push-watch-summary --auto-pro-review": 360,
     "factor_backtest/intraday_watch.py --date today --auto-pro-review": 360,
     "yoga_intraday_urgent_sentinel.py run --date today --write --push": 120,
+    "yoga_focus_news_context.py build --date today --session morning --write --gateway": 120,
+    "yoga_focus_news_context.py build --date today --session midday --write --gateway": 120,
+    "yoga_focus_news_context.py build --date today --session postclose --write --gateway": 120,
     "yoga_three_line_adjudication_backtest.py build --write": 90,
     "kpl_observation_acceptance.py build-watchlist --write": 90,
     "kpl_observation_acceptance.py confirm --stage auction --write": 120,
@@ -579,6 +585,9 @@ TASK_DEP_ARTIFACTS = {
     "yoga_data_harbor_midday_55_analysis.py build --write --push": ["track/data_harbor_midday_55_analysis_{date}.json"],
     "yoga_data_harbor_daily_review.py build --stage refresh --write --push": ["track/data_harbor_daily_review_{date}.json"],
     "yoga_data_harbor_55_analysis.py build --write --push": ["track/data_harbor_55_analysis_{date}.json"],
+    "yoga_focus_news_context.py build --date today --session morning --write --gateway": ["track/focus_news_context_{date}_morning.json"],
+    "yoga_focus_news_context.py build --date today --session midday --write --gateway": ["track/focus_news_context_{date}_midday.json"],
+    "yoga_focus_news_context.py build --date today --session postclose --write --gateway": ["track/focus_news_context_{date}_postclose.json"],
     "yoga_kpl_interface_deep_review.py probe --window morning_open --write": ["track/kpl_interface_full_probe_{date}_morning_open.json"],
     "yoga_kpl_interface_deep_review.py probe --window afternoon_open --write": ["track/kpl_interface_full_probe_{date}_afternoon_open.json"],
     "yoga_kpl_interface_deep_review.py probe --window post_close --write": ["track/kpl_interface_full_probe_{date}_post_close.json"],

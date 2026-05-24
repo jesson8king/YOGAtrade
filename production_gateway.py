@@ -112,6 +112,9 @@ def _compute_level(envelope: dict[str, Any]) -> tuple[ProductionLevel, list[str]
     sample_status = str(envelope["sample_status"])
     evidence_strength = float(envelope["evidence_strength"])
     freshness_age_seconds = int(envelope["freshness_age_seconds"])
+    diagnostic_context = envelope.get("diagnostic_context", {})
+    if not isinstance(diagnostic_context, dict):
+        diagnostic_context = {}
 
     if source_module == "data_harbor":
         if signal_type != "info_report":
@@ -138,6 +141,16 @@ def _compute_level(envelope: dict[str, Any]) -> tuple[ProductionLevel, list[str]
             return "L1", ["kpl_observation_summary_only_l1"]
         return "L0", ["kpl_not_live_or_weak_l0"]
 
+    if source_module == "focus_news_context":
+        route_hint = str(diagnostic_context.get("route_hint", ""))
+        if signal_type != "news_context":
+            return "L0", ["focus_news_non_context_forced_l0"]
+        if evidence_strength >= 82.0 and sample_status == "news_event_detected" and route_hint == "manual_review_now":
+            return "L2", ["focus_news_material_event_manual_review_l2"]
+        if evidence_strength >= 55.0:
+            return "L1", ["focus_news_summary_context_l1"]
+        return "L0", ["focus_news_ledger_only_l0"]
+
     if source_module == "brain_review":
         return "L4", ["brain_review_output_review_only_l4"]
 
@@ -158,6 +171,10 @@ def _decision(
     ts_code = str(envelope.get("ts_code", "") or "market")
     trade_date = str(envelope.get("trade_date", "unknown_date"))
     signal_type = str(envelope.get("signal_type", "unknown_signal"))
+    dedupe_key = f"{trade_date}:{source_module}:{ts_code}:{signal_type}"
+    if source_module == "focus_news_context":
+        session = str(diagnostic_context.get("session", "") or "unknown_session")
+        dedupe_key = f"{dedupe_key}:{session}"
     level = _cap_level(level)
     return {
         "schema_version": SCHEMA_VERSION,
@@ -171,7 +188,7 @@ def _decision(
         "fail_closed": fail_closed,
         "validation_errors": validation_errors,
         "reasons": reasons,
-        "dedupe_key": f"{trade_date}:{source_module}:{ts_code}:{signal_type}",
+        "dedupe_key": dedupe_key,
         "diagnostic_context": diagnostic_context,
     }
 

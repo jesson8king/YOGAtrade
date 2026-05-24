@@ -23,6 +23,7 @@ SourceModule = Literal[
     "three_line_adjudicator",
     "kpl_lock_king",
     "kpl_observation_acceptance",
+    "focus_news_context",
     "brain_review",
     "manual_import",
 ]
@@ -32,6 +33,7 @@ SignalType = Literal[
     "catalyst_observation",
     "shadow_diagnostic",
     "kpl_watch",
+    "news_context",
     "review_only",
     "manual_fact",
 ]
@@ -43,6 +45,7 @@ SampleStatus = Literal[
     "historical_replay",
     "insufficient_live",
     "live_walk_forward_accepted",
+    "news_event_detected",
 ]
 HumanAction = Literal["read_only", "observe", "manual_review", "paper_record", "brain_review"]
 

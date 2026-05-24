@@ -139,6 +139,25 @@ class ProductionGatewayTest(unittest.TestCase):
         self.assertEqual(decision["computed_level"], "L0")
         self.assertIn("three_line_shadow_diagnostic_only_gateway_must_not_route", decision["reasons"])
 
+    def test_focus_news_material_event_is_manual_review_l2(self):
+        envelope = base_envelope()
+        envelope["envelope_id"] = "pse_20260522_101000_focus_news_intraday"
+        envelope["source_module"] = "focus_news_context"
+        envelope["signal_type"] = "news_context"
+        envelope["sample_status"] = "news_event_detected"
+        envelope["recommended_human_action"] = "manual_review"
+        envelope["evidence_strength"] = 88.0
+        envelope["diagnostic_context"] = {"route_hint": "manual_review_now"}
+        envelope["evidence_paths"] = [
+            "/tmp/focus_news_context_20260522_intraday.json",
+            "/tmp/focus_news_context_20260522_intraday.md",
+        ]
+        decision = evaluate_envelope(envelope)
+
+        self.assertFalse(decision["fail_closed"])
+        self.assertEqual(decision["computed_level"], "L2")
+        self.assertIn("focus_news_material_event_manual_review_l2", decision["reasons"])
+
     def test_module_cannot_self_declare_level_or_action(self):
         envelope = base_envelope()
         envelope["allowed_production_level"] = "L5"
