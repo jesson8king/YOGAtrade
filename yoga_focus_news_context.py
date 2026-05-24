@@ -18,10 +18,13 @@ BASE_PATH = Path(os.environ.get("YOGA_BASE_PATH", Path(__file__).resolve().paren
 TRACK_PATH = BASE_PATH / "track"
 OUTPUT_PATH = BASE_PATH / "output"
 KAIPANLA_TRACK_PATH = TRACK_PATH / "kaipanla"
+OPENING_SCENARIO_PATH = TRACK_PATH / "opening_scenario"
+INTRADAY_WATCH_PATH = BASE_PATH / "factor_backtest" / "reports" / "intraday_watch"
+INTRADAY_URGENT_PATH = TRACK_PATH / "intraday_urgent"
 
 sys.path.insert(0, str(BASE_PATH))
 
-from jaeger_core import push_wechat, relay_post, safe_json_save
+from jaeger_core import push_wechat, relay_post, safe_json_save, safe_tushare_call
 from production_gateway import evaluate_envelope, write_decision
 from production_signal_envelope import FROZEN_ACTIONS, SCHEMA_VERSION
 from yoga_runtime import write_task_status
@@ -210,10 +213,113 @@ def load_position_targets(date_key: str) -> dict[str, FocusTarget]:
                 if isinstance(sector_evidence, dict):
                     sector = str(sector_evidence.get("sector", ""))
                 add_target(targets, str(row.get("ts_code", row.get("code", ""))), str(row.get("name", "")), "three_line_evidence", sector)
+    load_module_targets(date_key, targets)
     return targets
 
 
-def fetch_news(targets: list[FocusTarget], limit_per_symbol: int) -> NewsFetchResult:
+def load_module_targets(date_key: str, targets: dict[str, FocusTarget]) -> None:
+    load_opening_scenario_targets(date_key, targets)
+    load_intraday_watch_targets(date_key, targets)
+    load_intraday_urgent_targets(date_key, targets)
+
+
+def candidate_dates(date_key: str, path: Path, pattern: str) -> list[str]:
+    dates = sorted({
+        match.group(1)
+        for item in path.glob(pattern)
+        for match in [re.search(r"(20[0-9]{6})", item.name)]
+        if match and match.group(1) <= date_key
+    }, reverse=True)
+    return dates[:1]
+
+
+def selected_date_or_self(date_key: str, path: Path, pattern: str) -> str:
+    dates = candidate_dates(date_key, path, pattern)
+    return dates[0] if dates else date_key
+
+
+def load_opening_scenario_targets(date_key: str, targets: dict[str, FocusTarget]) -> None:
+    selected_date = selected_date_or_self(date_key, OPENING_SCENARIO_PATH, "opening_scenario_*.json")
+    paths = sorted(OPENING_SCENARIO_PATH.glob(f"opening_scenario_{selected_date}_*.json"))
+    for path in paths[-3:]:
+        payload = load_json(path)
+        rows = payload.get("rows", []) if isinstance(payload, dict) else []
+        for row in rows if isinstance(rows, list) else []:
+            if isinstance(row, dict):
+                add_target(
+                    targets,
+                    str(row.get("ts_code", "")),
+                    str(row.get("name", "")),
+                    "gemini_scenario_forecast",
+                    str(row.get("scenario", row.get("label", ""))),
+                )
+
+
+def load_intraday_watch_targets(date_key: str, targets: dict[str, FocusTarget]) -> None:
+    selected_date = selected_date_or_self(date_key, INTRADAY_WATCH_PATH, "intraday_watch_*.jsonl")
+    for path in sorted(INTRADAY_WATCH_PATH.glob(f"intraday_watch_{selected_date}_*.jsonl")):
+        for row in load_jsonl(path):
+            watch_item = row.get("watch_item") if isinstance(row.get("watch_item"), dict) else {}
+            alert = row.get("alert") if isinstance(row.get("alert"), dict) else {}
+            add_target(
+                targets,
+                str(watch_item.get("ts_code") or alert.get("ts_code") or ""),
+                str(watch_item.get("name", "")),
+                "intraday_watch_diagnostic",
+                str(alert.get("sub_event", alert.get("category", ""))),
+            )
+
+
+def load_intraday_urgent_targets(date_key: str, targets: dict[str, FocusTarget]) -> None:
+    selected_date = selected_date_or_self(date_key, INTRADAY_URGENT_PATH, "urgent_*.jsonl")
+    for path in sorted(INTRADAY_URGENT_PATH.glob(f"urgent_{selected_date}_*.jsonl")):
+        for row in load_jsonl(path):
+            add_target(
+                targets,
+                str(row.get("ts_code", "")),
+                str(row.get("name", "")),
+                "intraday_urgent_sentinel",
+                str(row.get("event_type", row.get("severity", ""))),
+            )
+
+
+def load_jsonl(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    with path.open("r", encoding="utf-8") as file_obj:
+        for line in file_obj:
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict):
+                rows.append(row)
+    return rows
+
+
+def fetch_news(date_key: str, targets: list[FocusTarget], limit_per_symbol: int) -> NewsFetchResult:
+    akshare_result = fetch_akshare_news(targets, limit_per_symbol)
+    tushare_ann_result = fetch_tushare_announcements(targets, date_key, limit_per_symbol)
+    tushare_news_result = fetch_tushare_news_pool(targets, date_key, limit_per_symbol)
+    news_map = merge_news_maps(
+        [akshare_result["news_map"], tushare_ann_result["news_map"], tushare_news_result["news_map"]]
+    )
+    return {
+        "news_map": news_map,
+        "datasource_status": combine_datasource_status(
+            [
+                ("akshare_stock_news", akshare_result["datasource_status"]),
+                ("tushare_anns_d", tushare_ann_result["datasource_status"]),
+                ("tushare_news_pool", tushare_news_result["datasource_status"]),
+            ]
+        ),
+    }
+
+
+def fetch_akshare_news(targets: list[FocusTarget], limit_per_symbol: int) -> NewsFetchResult:
     symbols = [target["code6"] for target in targets]
     if not symbols:
         return {"news_map": {}, "datasource_status": {"status": "empty", "reason": "no_targets", "requested_symbols": 0, "returned_rows": 0}}
@@ -240,6 +346,170 @@ def fetch_news(targets: list[FocusTarget], limit_per_symbol: int) -> NewsFetchRe
             "requested_symbols": len(symbols),
             "returned_rows": returned_rows,
         },
+    }
+
+
+def date_key_days_before(date_key: str, days: int) -> str:
+    parsed = dt.datetime.strptime(date_key, "%Y%m%d")
+    return (parsed - dt.timedelta(days=days)).strftime("%Y%m%d")
+
+
+def records_from_dataframe(value: Any) -> list[dict[str, Any]]:
+    if value is None or not hasattr(value, "empty") or bool(value.empty):
+        return []
+    records = value.to_dict(orient="records")
+    return [row for row in records if isinstance(row, dict)]
+
+
+def append_news_item(news_map: dict[str, list[dict[str, Any]]], code: str, item: dict[str, Any]) -> None:
+    normalized = normalize_ts_code(code)
+    if not normalized:
+        return
+    key = code6(normalized)
+    rows = news_map.setdefault(key, [])
+    rows.append(item)
+
+
+def fetch_tushare_announcements(targets: list[FocusTarget], date_key: str, limit_per_symbol: int) -> NewsFetchResult:
+    if not targets:
+        return {"news_map": {}, "datasource_status": {"status": "empty", "reason": "no_targets", "requested_symbols": 0, "returned_rows": 0}}
+    start_date = date_key_days_before(date_key, 3)
+    news_map: dict[str, list[dict[str, Any]]] = {}
+    for target in targets:
+        df = safe_tushare_call(
+            "anns_d",
+            desc=f"关注股公告:{target['ts_code']}",
+            max_retries=1,
+            module=MODULE,
+            ts_code=target["ts_code"],
+            start_date=start_date,
+            end_date=date_key,
+        )
+        for row in records_from_dataframe(df)[:limit_per_symbol]:
+            append_news_item(
+                news_map,
+                target["ts_code"],
+                normalize_tushare_announcement(row),
+            )
+    returned_rows = sum(len(items) for items in news_map.values())
+    return {
+        "news_map": news_map,
+        "datasource_status": {
+            "status": "ok" if returned_rows > 0 else "empty",
+            "reason": "" if returned_rows > 0 else "tushare_anns_d_no_rows",
+            "requested_symbols": len(targets),
+            "returned_rows": returned_rows,
+        },
+    }
+
+
+def normalize_tushare_announcement(row: dict[str, Any]) -> dict[str, str]:
+    ann_date = str(row.get("ann_date") or row.get("notice_date") or "").strip()
+    title = str(row.get("title") or row.get("ann_title") or "").strip()
+    url = str(row.get("url") or row.get("adjunct_url") or "").strip()
+    return {
+        "title": title,
+        "content": title,
+        "source": "Tushare公告",
+        "pub_time": ann_date,
+        "url": url,
+    }
+
+
+def fetch_tushare_news_pool(targets: list[FocusTarget], date_key: str, limit_per_symbol: int) -> NewsFetchResult:
+    if not targets:
+        return {"news_map": {}, "datasource_status": {"status": "empty", "reason": "no_targets", "requested_symbols": 0, "returned_rows": 0}}
+    start_dt = dt.datetime.strptime(date_key_days_before(date_key, 1), "%Y%m%d").strftime("%Y-%m-%d 00:00:00")
+    end_dt = (dt.datetime.strptime(date_key, "%Y%m%d") + dt.timedelta(days=1)).strftime("%Y-%m-%d 00:00:00")
+    source_rows: list[dict[str, Any]] = []
+    for api_name in ("news", "major_news"):
+        df = safe_tushare_call(
+            api_name,
+            desc=f"关注股新闻池:{api_name}",
+            max_retries=1,
+            module=MODULE,
+            start_date=start_dt,
+            end_date=end_dt,
+        )
+        source_rows.extend(records_from_dataframe(df))
+    news_map: dict[str, list[dict[str, Any]]] = {}
+    per_symbol_counts: dict[str, int] = {}
+    for row in source_rows:
+        normalized = normalize_tushare_news(row)
+        title = normalized["title"]
+        content = normalized["content"]
+        if not title:
+            continue
+        for target in targets:
+            if not news_matches_target(title, content, target):
+                continue
+            current_count = per_symbol_counts.get(target["code6"], 0)
+            if current_count >= limit_per_symbol:
+                continue
+            append_news_item(news_map, target["ts_code"], normalized)
+            per_symbol_counts[target["code6"]] = current_count + 1
+    returned_rows = sum(len(items) for items in news_map.values())
+    return {
+        "news_map": news_map,
+        "datasource_status": {
+            "status": "ok" if returned_rows > 0 else "empty",
+            "reason": "" if returned_rows > 0 else "tushare_news_pool_no_target_matches",
+            "requested_symbols": len(targets),
+            "returned_rows": returned_rows,
+        },
+    }
+
+
+def normalize_tushare_news(row: dict[str, Any]) -> dict[str, str]:
+    title = str(row.get("title") or row.get("headline") or "").strip()
+    content = str(row.get("content") or row.get("summary") or row.get("desc") or "").strip()
+    source = str(row.get("src") or row.get("source") or "Tushare新闻").strip()
+    pub_time = str(row.get("datetime") or row.get("pub_time") or row.get("time") or "").strip()
+    url = str(row.get("url") or "").strip()
+    return {"title": title, "content": content, "source": source, "pub_time": pub_time, "url": url}
+
+
+def news_matches_target(title: str, content: str, target: FocusTarget) -> bool:
+    text = f"{title} {content}"
+    name = target["name"].strip()
+    if name and name != target["ts_code"] and name in text:
+        return True
+    if target["code6"] in text or target["ts_code"] in text:
+        return True
+    return False
+
+
+def merge_news_maps(news_maps: list[dict[str, list[dict[str, Any]]]]) -> dict[str, list[dict[str, Any]]]:
+    merged: dict[str, list[dict[str, Any]]] = {}
+    for news_map in news_maps:
+        for raw_code, rows in news_map.items():
+            if not isinstance(rows, list):
+                continue
+            code = str(raw_code).split(".")[0]
+            merged.setdefault(code, []).extend(row for row in rows if isinstance(row, dict))
+    return merged
+
+
+def combine_datasource_status(sources: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
+    returned_rows = sum(int(status.get("returned_rows", 0) or 0) for _, status in sources)
+    requested_symbols = max((int(status.get("requested_symbols", 0) or 0) for _, status in sources), default=0)
+    source_status = {name: status for name, status in sources}
+    failed_count = sum(1 for _, status in sources if status.get("status") == "failed")
+    if returned_rows > 0:
+        status = "ok"
+        reason = ""
+    elif failed_count == len(sources):
+        status = "failed"
+        reason = "all_news_sources_failed"
+    else:
+        status = "empty"
+        reason = "all_news_sources_returned_no_rows"
+    return {
+        "status": status,
+        "reason": reason,
+        "requested_symbols": requested_symbols,
+        "returned_rows": returned_rows,
+        "sources": source_status,
     }
 
 
@@ -410,7 +680,7 @@ def build_payload(date_key: str, session: str, max_targets: int, limit_per_symbo
     generated_at = dt.datetime.now().isoformat(timespec="seconds")
     target_map = load_position_targets(date_key)
     targets = sorted(target_map.values(), key=lambda row: (0 if "position" in row["sources"] else 1, row["ts_code"]))[:max_targets]
-    fetch_result = fetch_news(targets, limit_per_symbol)
+    fetch_result = fetch_news(date_key, targets, limit_per_symbol)
     evidences = build_evidence(date_key, targets, fetch_result["news_map"])
     manual_review_now = [row for row in evidences if row["route_hint"] == "manual_review_now"]
     risk_review = [row for row in evidences if row["route_hint"] == "risk_review"]
