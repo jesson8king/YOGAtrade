@@ -1,0 +1,47 @@
+{
+  "schema_version": "assist_boundary_manifest_v1",
+  "modules": {
+    "intraday_watch": {
+      "may_emit_assist": true,
+      "may_route_to_broker": false,
+      "allowed_action_classes": ["INFO", "WATCH", "MANUAL_CONFIRM", "REJECT", "RISK_BLOCK"],
+      "evidence_sources": ["positions", "intraday_bar", "kpl_watch_context", "gemini_context"]
+    },
+    "urgent_sentinel": {
+      "may_emit_assist": true,
+      "may_route_to_broker": false,
+      "allowed_action_classes": ["INFO", "WATCH", "MANUAL_CONFIRM", "RISK_BLOCK"],
+      "evidence_sources": ["positions", "intraday_bar", "redball_context", "opening_scenario"]
+    },
+    "kpl_lock_king": {
+      "may_emit_assist": true,
+      "may_route_to_broker": false,
+      "allowed_action_classes": ["INFO", "WATCH", "MANUAL_CONFIRM", "RISK_BLOCK"],
+      "evidence_sources": ["kpl_live_guard", "kpl_observation_acceptance"]
+    },
+    "gemini_script": {
+      "may_emit_assist": true,
+      "may_route_to_broker": false,
+      "allowed_action_classes": ["INFO", "WATCH", "MANUAL_CONFIRM"],
+      "evidence_sources": ["intel_brief", "opening_scenario_validator"]
+    },
+    "s7_catalyst": {
+      "may_emit_assist": false,
+      "may_route_to_broker": false,
+      "allowed_action_classes": ["INFO", "WATCH"],
+      "evidence_sources": ["catalyst_hunter", "catalyst_shadow", "walk_forward"]
+    },
+    "catalyst_shadow": {
+      "may_emit_assist": false,
+      "may_route_to_broker": false,
+      "allowed_action_classes": ["INFO", "WATCH"],
+      "evidence_sources": ["catalyst_hunter_shadow", "walk_forward"]
+    },
+    "three_line": {
+      "may_emit_assist": false,
+      "may_route_to_broker": false,
+      "allowed_action_classes": ["INFO"],
+      "evidence_sources": ["three_line_evidence", "three_line_promotion_gate"]
+    }
+  }
+}

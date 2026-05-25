@@ -30,6 +30,15 @@ from yoga_data_harbor_daily_review import (
     resolve_date_key,
     safe_float,
 )
+from yoga_review_trust import (
+    FORBIDDEN_OUTPUT_TERMS,
+    ReviewTrustLevel,
+    assert_review_input_allowed,
+    assert_review_output_allowed,
+    review_schema_guard_pass,
+    trusted_source_from_artifact,
+    trusted_source_to_dict,
+)
 
 
 SCHEMA_VERSION = "data_harbor_midday_review_v1"
@@ -124,6 +133,19 @@ class MiddayArtifactReference(TypedDict):
     generated_at: str
 
 
+class MiddayMarketEcology(TypedDict):
+    sentiment_time: str
+    limit_up_count: int
+    negative_feedback_count: int
+    strong_count: int
+    high_board_count: int
+    radar_count: int
+    radar_status_counts: dict[str, int]
+    kpl_http_live: bool
+    kpl_http_success_ratio: str
+    kpl_cutoff_after_morning_close: bool
+
+
 class ThemeAccumulator(TypedDict):
     name: str
     alert_score: float
@@ -153,7 +175,6 @@ class MiddayContext:
     data_port_summary: LoadedArtifact
     tushare_port: LoadedArtifact
     kpl_http_port: LoadedArtifact
-    yoga_state: LoadedArtifact
 
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
@@ -181,37 +202,33 @@ def build_midday_context(date_key: str) -> MiddayContext:
             "kpl_http_data_port",
             TRACK_PATH / f"kpl_http_data_port_{date_key}.json",
         ),
-        yoga_state=load_json_artifact("yoga_state", TRACK_PATH / "yoga_state.json"),
     )
 
 
 def load_extras(date_key: str) -> MiddayExtraArtifacts:
     return MiddayExtraArtifacts(
-        intraday_alert=load_optional_json("intraday_alert", TRACK_PATH / f"intraday_alert_{date_key}.json"),
-        morning_bidding=load_optional_json(
-            "morning_bidding_hist",
-            TRACK_PATH / "kaipanla" / f"morning_bidding_hist_{date_key}.json",
-        ),
-        morning_bidding_l2=load_optional_json(
-            "morning_bidding_l2",
-            TRACK_PATH / "kaipanla" / f"morning_bidding_l2_{date_key}.json",
-        ),
-        sector_auction=load_optional_json(
-            "sector_auction",
-            TRACK_PATH / "kaipanla" / f"sector_auction_{date_key}.json",
-        ),
-        opening_manual_guard=load_optional_json(
-            "opening_manual_guard",
-            TRACK_PATH / f"opening_manual_advice_guard_{date_key}.json",
-        ),
-        opening_manual_auction=load_optional_json(
-            "opening_manual_auction",
-            TRACK_PATH / f"opening_manual_advice_auction_{date_key}.json",
-        ),
+        intraday_alert=disabled_artifact("intraday_alert"),
+        morning_bidding=disabled_artifact("morning_bidding_hist"),
+        morning_bidding_l2=disabled_artifact("morning_bidding_l2"),
+        sector_auction=disabled_artifact("sector_auction"),
+        opening_manual_guard=disabled_artifact("opening_manual_guard"),
+        opening_manual_auction=disabled_artifact("opening_manual_auction"),
+    )
+
+
+def disabled_artifact(label: str) -> LoadedArtifact:
+    return LoadedArtifact(
+        label=label,
+        path=Path("disabled_by_review_v2"),
+        exists=False,
+        data=None,
+        text=None,
+        generated_at="",
     )
 
 
 def load_optional_json(label: str, path: Path) -> LoadedArtifact:
+    assert_review_input_allowed(path, label)
     if not path.exists():
         return LoadedArtifact(label=label, path=path, exists=False, data=None, text=None, generated_at="")
     with path.open("r", encoding="utf-8") as file_obj:
@@ -252,6 +269,69 @@ def intraday_alert_rows(extra: MiddayExtraArtifacts) -> list[IntradayAlertRow]:
             }
         )
     return normalized
+
+
+def load_track_json(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        with path.open("r", encoding="utf-8") as file_obj:
+            payload = json.load(file_obj)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def build_market_ecology(context: MiddayContext) -> MiddayMarketEcology:
+    base = TRACK_PATH / "kaipanla"
+    sentiment = load_track_json(base / f"sentiment_rt_{context.date_key}.json")
+    radar = load_track_json(base / f"radar_{context.date_key}.json")
+    kpl_summary = read_dict(context.kpl_http_port).get("summary", {})
+    realtime = sentiment.get("realtime") if isinstance(sentiment.get("realtime"), dict) else {}
+    info_rows = realtime.get("info") if isinstance(realtime.get("info"), list) else []
+    info = info_rows[0] if info_rows and isinstance(info_rows[0], dict) else {}
+    radar_rows = radar.get("list") if isinstance(radar.get("list"), list) else []
+    status_counts: dict[str, int] = {}
+    for row in radar_rows:
+        if not isinstance(row, dict):
+            continue
+        status = str(row.get("status", "")).strip() or "未知"
+        status_counts[status] = status_counts.get(status, 0) + 1
+    return {
+        "sentiment_time": str(sentiment.get("time", "")),
+        "limit_up_count": int(safe_float(info.get("ztjs"), 0.0)),
+        "negative_feedback_count": int(safe_float(info.get("df_num"), 0.0)),
+        "strong_count": int(safe_float(info.get("strong"), 0.0)),
+        "high_board_count": int(safe_float(info.get("lbgd"), 0.0)),
+        "radar_count": len(radar_rows),
+        "radar_status_counts": status_counts,
+        "kpl_http_live": bool(kpl_summary.get("read_only_port_ready_live", False)),
+        "kpl_http_success_ratio": str(kpl_summary.get("success_ratio_today", "未知")),
+        "kpl_cutoff_after_morning_close": str(sentiment.get("time", "")) > "11:30:00",
+    }
+
+
+def describe_radar_status(status_counts: dict[str, int]) -> str:
+    if not status_counts:
+        return "暂无雷达事件"
+    ordered = sorted(status_counts.items(), key=lambda item: item[1], reverse=True)
+    return "、".join(f"{name}{count}" for name, count in ordered[:5])
+
+
+def classify_market_ecology(ecology: MiddayMarketEcology) -> str:
+    limit_up_count = ecology["limit_up_count"]
+    negative_count = ecology["negative_feedback_count"]
+    strong_count = ecology["strong_count"]
+    radar_counts = ecology["radar_status_counts"]
+    opening_count = radar_counts.get("涨停打开", 0)
+    shrink_count = radar_counts.get("封涨大减", 0)
+    if limit_up_count >= 70 and strong_count >= 40 and negative_count <= 8:
+        if opening_count + shrink_count >= 6:
+            return "情绪强但封单分歧明显"
+        return "情绪偏强"
+    if negative_count >= 10 or opening_count >= 4:
+        return "亏钱效应抬头"
+    return "中性震荡"
 
 
 def canonical_theme_name(raw_name: str) -> str:
@@ -463,31 +543,7 @@ def minute_rows(context: MiddayContext) -> list[dict[str, Any]]:
 
 
 def code_name_map(context: MiddayContext, extra: MiddayExtraArtifacts) -> dict[str, str]:
-    mapping: dict[str, str] = {}
-    yoga_state = read_dict(context.yoga_state)
-    for row in yoga_state.get("positions", []):
-        if isinstance(row, dict):
-            code = str(row.get("ts_code", "")).strip().upper()
-            name = str(row.get("name", "")).strip()
-            if code and name and code not in mapping:
-                mapping[code] = name
-    for row in yoga_state.get("top10", []):
-        if isinstance(row, dict):
-            code = str(row.get("ts_code", "")).strip().upper()
-            name = str(row.get("name", "")).strip()
-            if code and name and code not in mapping:
-                mapping[code] = name
-    for artifact in (extra.opening_manual_guard, extra.opening_manual_auction):
-        payload = read_dict(artifact)
-        for row in payload.get("scored", []):
-            if not isinstance(row, dict):
-                continue
-            code = str(row.get("ts_code", "")).strip().upper()
-            name = str(row.get("name", "")).strip()
-            if code and name and code not in mapping:
-                mapping[code] = name
-    mapping["510300.SH"] = mapping.get("510300.SH", "沪深300")
-    return mapping
+    return {"510300.SH": "沪深300"}
 
 
 def empty_window(code: str, after_close_replay: bool) -> MiddayMorningWindow:
@@ -600,65 +656,11 @@ def tracked_window(code: str, name: str, role: str, window: MiddayMorningWindow)
 
 
 def extract_watch_targets(context: MiddayContext, extra: MiddayExtraArtifacts) -> list[tuple[str, str]]:
-    yoga_state = read_dict(context.yoga_state)
-    name_map = code_name_map(context, extra)
-    targets: list[tuple[str, str]] = []
-    seen: set[str] = set()
-    position_codes = {
-        str(row.get("ts_code", "")).strip().upper()
-        for row in yoga_state.get("positions", [])
-        if isinstance(row, dict)
-    }
-    for artifact in (extra.opening_manual_guard, extra.opening_manual_auction):
-        payload = read_dict(artifact)
-        for row in payload.get("scored", [])[:4]:
-            if not isinstance(row, dict):
-                continue
-            code = str(row.get("ts_code", "")).strip().upper()
-            if not code or code in seen or code in position_codes:
-                continue
-            targets.append((code, str(row.get("name", "")).strip() or name_map.get(code, code)))
-            seen.add(code)
-    for row in yoga_state.get("top10", [])[:4]:
-        if not isinstance(row, dict):
-            continue
-        code = str(row.get("ts_code", "")).strip().upper()
-        if not code or code in seen or code in position_codes:
-            continue
-        targets.append((code, str(row.get("name", "")).strip() or name_map.get(code, code)))
-        seen.add(code)
-    return targets[:4]
+    return []
 
 
 def build_tracked_windows(context: MiddayContext, extra: MiddayExtraArtifacts) -> tuple[list[MiddayTrackedWindow], list[MiddayTrackedWindow]]:
-    rows = minute_rows(context)
-    after_close_replay = artifact_generated_after(context.tushare_port, "12:00")
-    name_map = code_name_map(context, extra)
-    yoga_state = read_dict(context.yoga_state)
-    available_codes = {str(row.get("ts_code", "")).strip().upper() for row in rows}
-
-    holding_windows: list[MiddayTrackedWindow] = []
-    for row in yoga_state.get("positions", []):
-        if not isinstance(row, dict):
-            continue
-        code = str(row.get("ts_code", "")).strip().upper()
-        if not code or code not in available_codes:
-            continue
-        name = str(row.get("name", "")).strip() or name_map.get(code, code)
-        window = build_window_for_code(rows, code, after_close_replay)
-        if not window["row_count"]:
-            continue
-        holding_windows.append(tracked_window(code, name, "持仓股", window))
-
-    watch_windows: list[MiddayTrackedWindow] = []
-    for code, name in extract_watch_targets(context, extra):
-        if code not in available_codes:
-            continue
-        window = build_window_for_code(rows, code, after_close_replay)
-        if not window["row_count"]:
-            continue
-        watch_windows.append(tracked_window(code, name, "重点观察标的", window))
-    return (holding_windows, watch_windows)
+    return ([], [])
 
 
 def format_tracked_window(window: MiddayTrackedWindow) -> str:
@@ -677,184 +679,22 @@ def market_proxy_label(context: MiddayContext, extra: MiddayExtraArtifacts, wind
 
 
 def build_midday_samples(extra: MiddayExtraArtifacts, themes: list[MiddayTheme]) -> list[MiddaySample]:
-    morning_rows = merge_morning_rows(extra)
-    alert_ready = bool(intraday_alert_rows(extra))
-    morning_payload_live = (
-        (extra.morning_bidding.exists and not artifact_generated_after(extra.morning_bidding, "12:00"))
-        or (extra.morning_bidding_l2.exists and not artifact_generated_after(extra.morning_bidding_l2, "12:00"))
-    )
-    if not morning_rows:
-        return [
-            {
-                "name": "样本暂缺",
-                "role": "午盘样本缺口",
-                "theme": "无",
-                "trigger": "当前本地没有午盘前可复用的竞价样本缓存。",
-                "midday": "午间版只保留主题级观察，不把缺失的个股证据伪装成结论。",
-                "afternoon": "若后续补齐本地竞价缓存，再恢复股票级午盘跟踪。",
-            }
-        ]
-    if not alert_ready and not morning_payload_live:
-        return [
-            {
-                "name": "样本暂缺",
-                "role": "午间主样本未确认",
-                "theme": "主题未明",
-                "trigger": "当前只有午后或盘后竞价缓存，没有午间实时主题主证据，因此不硬贴股票级主线标签。",
-                "midday": "样本区保留空缺说明，避免把回放缓存包装成真实午间主样本。",
-                "afternoon": "等真实午间留痕稳定后，再恢复股票级承接锚点输出。",
-            }
-        ]
-
-    top_themes = [theme["name"] for theme in themes[:3]]
-    if not top_themes:
-        return [
-            {
-                "name": "样本暂缺",
-                "role": "午盘样本缺口",
-                "theme": "主题未明",
-                "trigger": "当前午间主题没有形成稳定列表，因此不强行产出主线承接锚点。",
-                "midday": "样本区只保留空缺说明，避免把无主题共振的个股包装成主线样本。",
-                "afternoon": "下午若主题重新共振，再恢复股票级锚点观察。",
-            }
-        ]
-
-    themed_rows = [
-        row
-        for row in morning_rows
-        if any(row_matches_theme(row, theme_name) for theme_name in top_themes)
-    ]
-    if not themed_rows:
-        return [
-            {
-                "name": "样本暂缺",
-                "role": "主线未与个股共振",
-                "theme": "主题未明",
-                "trigger": "上午主题列表与本地竞价样本没有稳定共振，不强行指定主线承接锚样本。",
-                "midday": "当前竞价样本无法证明哪只股票真正代表了上午主线承接。",
-                "afternoon": "下午先观察主题是否重新与个股共振，再决定是否恢复股票级锚点。",
-            }
-        ]
-
-    def primary_theme_of_row(row: MorningBiddingRow) -> str:
-        names = extract_canonical_themes(row["concepts"])
-        return names[0] if names else ""
-
-    def row_score(row: MorningBiddingRow, prefer_theme: str) -> float:
-        score = 0.0
-        if primary_theme_of_row(row) == prefer_theme:
-            score += 24.0
-        if prefer_theme and row_matches_theme(row, prefer_theme):
-            score += 40.0
-        matched_theme_count = sum(1 for theme_name in top_themes if row_matches_theme(row, theme_name))
-        score += matched_theme_count * 14.0
-        score += min(max(row["auction_net"], 0.0) / 10000000.0, 15.0)
-        score += row["auction_pct"] * 1.4
-        score += row["auction_turnover_pct"] * 0.6
-        if row["board_text"]:
-            score += 3.0
-        return score
-
-    strongest_theme = top_themes[0]
-    secondary_theme = top_themes[1] if len(top_themes) > 1 else strongest_theme
-    lead_row = max(themed_rows, key=lambda row: row_score(row, strongest_theme))
-    bridge_candidates = [
-        row
-        for row in themed_rows
-        if row["name"] != lead_row["name"]
-        and row["auction_net"] > 0
-        and any(row_matches_theme(row, theme_name) for theme_name in top_themes)
-    ]
-    if bridge_candidates:
-        bridge_row = max(
-            bridge_candidates,
-            key=lambda row: (
-                row_matches_theme(row, secondary_theme),
-                sum(1 for theme_name in top_themes if row_matches_theme(row, theme_name)),
-                row_score(row, secondary_theme),
-            ),
-        )
-    else:
-        bridge_row = themed_rows[min(1, len(themed_rows) - 1)]
-
-    lead_theme = next((theme for theme in top_themes if row_matches_theme(lead_row, theme)), "主题未明")
-    bridge_theme = next((theme for theme in top_themes if row_matches_theme(bridge_row, theme)), "主题未明")
-
-    samples: list[MiddaySample] = [
+    return [
         {
-            "name": lead_row["name"],
-            "role": "主线承接锚样本",
-            "theme": lead_theme,
-            "trigger": (
-                f"它与上午主题 `{lead_theme}` 有明确共振，且竞价净额 {format_amount(lead_row['auction_net'])}，"
-                "更适合作为主线承接锚点。"
-            ),
-            "midday": (
-                f"概念 `{lead_row['concepts'] or '未记录'}`，竞价涨幅 {lead_row['auction_pct']:+.2f}% ，"
-                f"竞价换手 {lead_row['auction_turnover_pct']:.2f}% 。"
-            ),
-            "afternoon": f"下午先看 `{lead_theme}` 分歧时它是否还能稳住；稳住才算上午主线有真实承接。",
-        },
-        {
-            "name": bridge_row["name"],
-            "role": "扩散承接样本",
-            "theme": bridge_theme,
-            "trigger": f"它与 `{bridge_theme}` 存在共振，适合观察主线是否向外扩散。",
-            "midday": (
-                f"概念 `{bridge_row['concepts'] or '未记录'}`，竞价涨幅 {bridge_row['auction_pct']:+.2f}% ，"
-                f"净额 {format_amount(bridge_row['auction_net'])}。"
-            ),
-            "afternoon": f"下午看 `{bridge_theme}` 能否跟随最强线继续扩散；承接不住，上午热度大概率只是表面共振。",
-        },
+            "name": "样本停用",
+            "role": "错误输入止血",
+            "theme": "无",
+            "trigger": "午间复盘已停止消费 top10、开盘缓存、竞价缓存和 sector_auction 生成股票级样本。",
+            "midday": "当前只保留市场代理、真实持仓分钟窗口和数据健康状态。",
+            "afternoon": "恢复股票级午间样本前，必须先接入可信的真实持仓/人工确认观察清单。",
+        }
     ]
-
-    risk_threshold = -10000000.0
-    risk_candidates = [
-        row
-        for row in themed_rows
-        if row["name"] not in {lead_row["name"], bridge_row["name"]}
-        and row["auction_net"] <= risk_threshold
-        and row["auction_pct"] < 0
-    ]
-    if risk_candidates:
-        risk_row = min(risk_candidates, key=lambda row: (row["auction_net"], row["auction_pct"]))
-        risk_theme = next((theme for theme in top_themes if row_matches_theme(risk_row, theme)), "主题未明")
-        samples.append(
-            {
-                "name": risk_row["name"],
-                "role": "分歧风险样本",
-                "theme": risk_theme,
-                "trigger": f"它属于 `{risk_theme}` 观察链，且竞价净额 {format_amount(risk_row['auction_net'])}，早段承接偏弱。",
-                "midday": f"概念 `{risk_row['concepts'] or '未记录'}`，竞价涨幅 {risk_row['auction_pct']:+.2f}% 。",
-                "afternoon": f"如果 `{risk_theme}` 下午继续从它这一侧扩散转弱，午间主线判断需要整体下调一档。",
-            }
-        )
-    else:
-        samples.append(
-            {
-                "name": "暂无显著分歧样本",
-                "role": "风险样本暂缺",
-                "theme": "无",
-                "trigger": "当前午间样本里没有同时满足负净额和负涨幅阈值的显著分歧个股。",
-                "midday": "不为了凑满样本而硬指定风险锚点。",
-                "afternoon": "若下午出现明显走弱样本，再补充到风险观察清单。",
-            }
-        )
-    return samples
 
 
 def build_health_rows(context: MiddayContext, extra: MiddayExtraArtifacts, window: MiddayMorningWindow) -> tuple[list[MiddayHealthRow], list[str], str, bool]:
     warnings: list[str] = []
     observer_summary = read_dict(context.data_port_summary).get("summary", {})
     kpl_summary = read_dict(context.kpl_http_port).get("summary", {})
-    alert_rows = intraday_alert_rows(extra)
-    morning_payload_ready = extra.morning_bidding.exists or extra.morning_bidding_l2.exists
-    morning_payload_live = (
-        (extra.morning_bidding.exists and not artifact_generated_after(extra.morning_bidding, "12:00"))
-        or (extra.morning_bidding_l2.exists and not artifact_generated_after(extra.morning_bidding_l2, "12:00"))
-    )
-    sector_auction_ready = extra.sector_auction.exists and not artifact_generated_after(extra.sector_auction, "12:00")
-    midday_theme_ready = bool(alert_rows) or morning_payload_live
     kpl_live_claim = bool(kpl_summary.get("read_only_port_ready_live", False)) and not artifact_generated_after(context.kpl_http_port, "12:00")
     rows = [
         {
@@ -867,9 +707,9 @@ def build_health_rows(context: MiddayContext, extra: MiddayExtraArtifacts, windo
         {
             "label": "midday_theme_engine",
             "tier": "midday_core_live",
-            "ready": midday_theme_ready,
-            "path": f"{extra.intraday_alert.path},{extra.morning_bidding_l2.path if extra.morning_bidding_l2.exists else extra.morning_bidding.path}",
-            "note": "午间主题至少需要 alert 或午盘前生成的竞价缓存之一，才允许输出下午主线观察。",
+            "ready": False,
+            "path": "disabled_by_review_v2",
+            "note": "已停用：当前不消费 intraday_alert、竞价缓存或 sector_auction 生成午间主线。",
         },
         {
             "label": "kpl_http_live",
@@ -881,16 +721,16 @@ def build_health_rows(context: MiddayContext, extra: MiddayExtraArtifacts, windo
         {
             "label": "intraday_alert",
             "tier": "midday_supporting_live",
-            "ready": bool(alert_rows),
-            "path": str(extra.intraday_alert.path),
-            "note": f"scan_time={alert_rows[0]['scan_time'] if alert_rows else '未知'} alerts={len(alert_rows)}",
+            "ready": False,
+            "path": "disabled_by_review_v2",
+            "note": "已停用：午间复盘不再消费该缓存。",
         },
         {
             "label": "morning_bidding_cache",
             "tier": "midday_supporting_live",
-            "ready": morning_payload_live,
-            "path": str(extra.morning_bidding_l2.path if extra.morning_bidding_l2.exists else extra.morning_bidding.path),
-            "note": "优先使用本地竞价缓存，不在午间版里直接额外联网拉 KPL。",
+            "ready": False,
+            "path": "disabled_by_review_v2",
+            "note": "已停用：午间复盘不再消费该缓存。",
         },
         {
             "label": "market_data_observer",
@@ -902,9 +742,9 @@ def build_health_rows(context: MiddayContext, extra: MiddayExtraArtifacts, windo
         {
             "label": "sector_auction_cache",
             "tier": "midday_observational",
-            "ready": sector_auction_ready,
-            "path": str(extra.sector_auction.path),
-            "note": "只做午间主线扩散观察，不单独构成硬结论。",
+            "ready": False,
+            "path": "disabled_by_review_v2",
+            "note": "已停用：午间复盘不再消费该缓存。",
         },
     ]
 
@@ -931,10 +771,8 @@ def build_health_rows(context: MiddayContext, extra: MiddayExtraArtifacts, windo
         warnings.append("KPL HTTP live 未就绪，午间主线更偏向观察版，不把板块强弱写成确定结论。")
     if bool(kpl_summary.get("read_only_port_ready_live", False)) and artifact_generated_after(context.kpl_http_port, "12:00"):
         warnings.append("KPL HTTP 的 live 状态来自午后或盘后文件，午间版不把这类自声明 live 当成独立实时证据。")
-    if morning_payload_ready and not morning_payload_live:
-        warnings.append("竞价缓存文件来自午后或盘后留痕，午间版只把它当作辅助回放，不把它当成实时主证据。")
-    if not alert_rows:
-        warnings.append("午间消息/主题共振未形成稳定 alert，下午观察清单主要依赖分钟结构和竞价缓存。")
+    warnings.append("已停用午间主题/股票样本输入：不消费 top10、开盘人工建议缓存、竞价缓存、sector_auction 或 intraday_alert。")
+    warnings.append("已停用持仓股分钟跟踪：当前没有券商或用户当天确认的真实持仓源，不消费旧当前态文件生成持仓结论。")
     return (rows, warnings, degradation_level, baseline_ready)
 
 
@@ -945,12 +783,14 @@ def build_summary_lines(
     window: MiddayMorningWindow,
     holding_windows: list[MiddayTrackedWindow],
     watch_windows: list[MiddayTrackedWindow],
+    market_ecology: MiddayMarketEcology,
     warnings: list[str],
 ) -> list[str]:
     proxy_label = market_proxy_label(context, extra, window)
     theme_text = "、".join(f"{theme['name']}({theme['confidence']:.2f})" for theme in themes[:3]) if themes else "主线未稳定识别"
     holding_text = "；".join(format_tracked_window(row) for row in holding_windows[:2]) if holding_windows else "暂无可用持仓分钟样本"
     watch_text = "；".join(format_tracked_window(row) for row in watch_windows[:3]) if watch_windows else "暂无可用重点观察标的分钟样本"
+    ecology_read = classify_market_ecology(market_ecology)
     first_line = (
         f"{iso_date(context.date_key)} 的市场代理样本 `{proxy_label}` "
         f"自 {time_hhmm(window['first_time']) or '未知'} 到 {time_hhmm(window['latest_time']) or '未知'} "
@@ -961,8 +801,13 @@ def build_summary_lines(
         f"本版只回答下午该盯什么，不把上午结构外推成全天结论。"
     )
     third_line = f"持仓股跟踪：{holding_text}；重点观察标的：{watch_text}。"
-    fourth_line = f"午间需要保留的硬约束：{warnings[0]}" if warnings else "午间证据链没有出现直接失效的硬缺口。"
-    return [first_line, second_line, third_line, fourth_line]
+    fourth_line = (
+        f"KPL 生态读数：涨停数 `{market_ecology['limit_up_count']}`，负反馈 `{market_ecology['negative_feedback_count']}`，"
+        f"强势数 `{market_ecology['strong_count']}`，连板高度 `{market_ecology['high_board_count']}`，"
+        f"雷达事件 `{market_ecology['radar_count']}`，结构判定为 `{ecology_read}`。"
+    )
+    fifth_line = f"午间需要保留的硬约束：{warnings[0]}" if warnings else "午间证据链没有出现直接失效的硬缺口。"
+    return [first_line, second_line, third_line, fourth_line, fifth_line]
 
 
 def build_theme_lines(themes: list[MiddayTheme], extra: MiddayExtraArtifacts) -> list[str]:
@@ -977,16 +822,7 @@ def build_theme_lines(themes: list[MiddayTheme], extra: MiddayExtraArtifacts) ->
             )
             lines.append(f"`{theme['name']}` 标题样本：{theme['sample_title']}")
     else:
-        lines.append("午间 alert 未形成稳定主题共振，只能按分钟结构和竞价样本保守观察。")
-
-    sector_payload = read_dict(extra.sector_auction)
-    sector_rows = build_sector_auction_rows(sector_payload)
-    if sector_rows:
-        sector_text = "；".join(
-            f"{row['name']} {row['auction_pct']:+.2f}% 净额{format_amount(row['net_amount'])}"
-            for row in sector_rows[:5]
-        )
-        lines.append(f"KPL 板块竞价扩散缓存：{sector_text}")
+        lines.append("午间主题/股票样本输入已停用，只保留市场代理、真实持仓分钟窗口和数据健康状态。")
     return lines
 
 
@@ -1013,18 +849,33 @@ def build_afternoon_watch(themes: list[MiddayTheme], window: MiddayMorningWindow
     return lines
 
 
+def build_market_ecology_lines(ecology: MiddayMarketEcology) -> list[str]:
+    return [
+        f"实时情绪时间：`{ecology['sentiment_time'] or '未知'}`",
+        (
+            f"涨停数=`{ecology['limit_up_count']}`，负反馈=`{ecology['negative_feedback_count']}`，"
+            f"强势数=`{ecology['strong_count']}`，连板高度=`{ecology['high_board_count']}`。"
+        ),
+        f"雷达事件=`{ecology['radar_count']}`，事件结构：{describe_radar_status(ecology['radar_status_counts'])}。",
+        f"KPL HTTP live=`{ecology['kpl_http_live']}`，success_ratio_today=`{ecology['kpl_http_success_ratio']}`。",
+        f"KPL cutoff_after_morning_close=`{ecology['kpl_cutoff_after_morning_close']}`。",
+        f"市场级判断：`{classify_market_ecology(ecology)}`。",
+    ]
+
+
+def midday_no_future_function_check(window: MiddayMorningWindow, market_ecology: MiddayMarketEcology) -> bool:
+    return (
+        not window["after_close_replay"]
+        and not market_ecology["kpl_cutoff_after_morning_close"]
+        and (not window["latest_time"] or time_hhmm(window["latest_time"]) <= "11:30")
+    )
+
+
 def evidence_index(context: MiddayContext, extra: MiddayExtraArtifacts) -> list[MiddayArtifactReference]:
     refs = [
         context.data_port_summary,
         context.tushare_port,
         context.kpl_http_port,
-        context.yoga_state,
-        extra.intraday_alert,
-        extra.morning_bidding,
-        extra.morning_bidding_l2,
-        extra.sector_auction,
-        extra.opening_manual_guard,
-        extra.opening_manual_auction,
     ]
     rows: list[MiddayArtifactReference] = []
     for ref in refs:
@@ -1039,6 +890,115 @@ def evidence_index(context: MiddayContext, extra: MiddayExtraArtifacts) -> list[
     return rows
 
 
+def midpoint_data_cutoff(context: MiddayContext, window: MiddayMorningWindow) -> str:
+    if window["latest_time"]:
+        return str(window["latest_time"])
+    return f"{iso_date(context.date_key)}T11:30:00+08:00"
+
+
+def build_review_input_sources(
+    context: MiddayContext,
+    window: MiddayMorningWindow,
+    market_ecology: MiddayMarketEcology,
+) -> list[dict[str, Any]]:
+    data_cutoff = midpoint_data_cutoff(context, window)
+    sources = [
+        trusted_source_from_artifact(
+            "tushare.minute_market_proxy",
+            ReviewTrustLevel.L_MARKET_AGG,
+            data_cutoff,
+            context.tushare_port.generated_at or data_cutoff,
+            context.tushare_port.path,
+            read_dict(context.tushare_port),
+            "ok" if window["row_count"] and window["noon_window_complete"] else "degraded",
+        ),
+        trusted_source_from_artifact(
+            "kpl_http.market_ecology",
+            ReviewTrustLevel.L_MARKET_AGG,
+            market_ecology["sentiment_time"] or data_cutoff,
+            context.kpl_http_port.generated_at or data_cutoff,
+            context.kpl_http_port.path,
+            read_dict(context.kpl_http_port),
+            "ok" if market_ecology["kpl_http_live"] else "degraded",
+        ),
+    ]
+    return [trusted_source_to_dict(source) for source in sources]
+
+
+def build_source_trust_summary(input_sources: list[dict[str, Any]]) -> dict[str, int]:
+    summary = {level.value: 0 for level in ReviewTrustLevel}
+    for source in input_sources:
+        trust_level = str(source.get("trust_level", ""))
+        if trust_level in summary:
+            summary[trust_level] += 1
+    return summary
+
+
+def build_review_gate_decisions(
+    window: MiddayMorningWindow,
+    market_ecology: MiddayMarketEcology,
+    baseline_ready: bool,
+) -> dict[str, Any]:
+    market_ready = (
+        bool(window["row_count"])
+        and window["noon_window_complete"]
+        and not window["after_close_replay"]
+        and market_ecology["kpl_http_live"]
+        and not market_ecology["kpl_cutoff_after_morning_close"]
+    )
+    return {
+        "market_level": "ready" if market_ready else "degraded",
+        "theme_level": "abstain",
+        "stock_watch": "disabled",
+        "position_replay": "disabled_no_source",
+        "truth_loop_eligible": False,
+        "push_allowed": bool(market_ready and baseline_ready),
+        "abstain_reasons": ["no_broker_source", "no_user_confirmed_watchlist", "candidate_only_for_stocks"],
+        "strongest_anchor": "disabled_no_trusted_theme_source",
+        "diffusion_targets": "disabled_no_anchor",
+    }
+
+
+def disabled_position_section() -> dict[str, Any]:
+    return {
+        "enabled": False,
+        "disabled_reason": "no_trusted_position_source",
+        "trust_level": None,
+        "items": [],
+    }
+
+
+def disabled_watch_section() -> dict[str, Any]:
+    return {
+        "enabled": False,
+        "disabled_reason": "no_user_confirmed_watchlist",
+        "trust_level": None,
+        "items": [],
+    }
+
+
+def disabled_anchor_section() -> dict[str, Any]:
+    return {
+        "enabled": False,
+        "disabled_reason": "no_trusted_theme_source_after_stop_consume",
+        "trust_level": None,
+        "evaluation_window": "09:30-11:30",
+        "anchors": [],
+        "warning": "市场最强锚暂不输出：午间复盘已停止消费候选池、竞价缓存和 intraday_alert。",
+    }
+
+
+def disabled_diffusion_section() -> dict[str, Any]:
+    return {
+        "enabled": False,
+        "disabled_reason": "no_anchor_available",
+        "trust_level": None,
+        "groups": [],
+        "orphan_diffusion_blocked": True,
+        "warning": "扩散候选必须挂载可信市场锚；当前无锚，因此不输出扩散标的。",
+    }
+
+
 def markdown_path(date_key: str) -> Path:
     return OUTPUT_PATH / f"data_harbor_midday_review_{date_key}.md"
 
@@ -1048,12 +1008,15 @@ def summary_path(date_key: str) -> Path:
 
 
 def render_markdown(context: MiddayContext, extra: MiddayExtraArtifacts) -> tuple[str, dict[str, Any], list[str]]:
-    themes = aggregate_midday_themes(extra)
+    themes: list[MiddayTheme] = []
     window = build_midday_window(context)
     holding_windows, watch_windows = build_tracked_windows(context, extra)
     health_rows, warnings, degradation_level, baseline_ready = build_health_rows(context, extra, window)
+    market_ecology = build_market_ecology(context)
+    input_sources = build_review_input_sources(context, window, market_ecology)
+    gate_decisions = build_review_gate_decisions(window, market_ecology, baseline_ready)
     proxy_label = market_proxy_label(context, extra, window)
-    summary_lines = build_summary_lines(context, extra, themes, window, holding_windows, watch_windows, warnings)
+    summary_lines = build_summary_lines(context, extra, themes, window, holding_windows, watch_windows, market_ecology, warnings)
     theme_lines = build_theme_lines(themes, extra)
     samples = build_midday_samples(extra, themes)
     afternoon_watch = build_afternoon_watch(themes, window)
@@ -1061,7 +1024,10 @@ def render_markdown(context: MiddayContext, extra: MiddayExtraArtifacts) -> tupl
     lines: list[str] = []
     lines.append(f"# 数据港午间观察版 | {iso_date(context.date_key)}")
     lines.append("")
-    lines.append(f"> session=`midday` degradation=`{degradation_level}` baseline=`{'ready' if baseline_ready else 'not_ready'}`")
+    lines.append(
+        f"> schema=`review.v2.0` session=`midday` degradation=`{degradation_level}` "
+        f"baseline=`{'ready' if baseline_ready else 'not_ready'}`"
+    )
     lines.append("")
     lines.append("## 午间结论摘要")
     for row in summary_lines:
@@ -1088,6 +1054,15 @@ def render_markdown(context: MiddayContext, extra: MiddayExtraArtifacts) -> tupl
     else:
         lines.append("- 重点观察标的分钟样本：暂无可用重点观察标的分钟样本")
     lines.append("")
+    lines.append("## 2.1 KPL 市场生态")
+    for row in build_market_ecology_lines(market_ecology):
+        lines.append(f"- {row}")
+    lines.append("")
+    lines.append("## 2.2 市场最强锚与扩散")
+    lines.append("- 市场最强锚：`DISABLED`，reason=`no_trusted_theme_source_after_stop_consume`。")
+    lines.append("- 扩散候选：`DISABLED`，reason=`no_anchor_available`，orphan_diffusion_blocked=`true`。")
+    lines.append("- 说明：锚与扩散只允许由可信市场聚合源产生，不能由 top10、持仓、竞价缓存或盘中 alert 反推。")
+    lines.append("")
     lines.append("## 3. 上午主线与承接")
     for row in theme_lines:
         lines.append(f"- {row}")
@@ -1111,6 +1086,8 @@ def render_markdown(context: MiddayContext, extra: MiddayExtraArtifacts) -> tupl
         )
     for warning in warnings:
         lines.append(f"- 风险提示：{warning}")
+    lines.append(f"- gate: market=`{gate_decisions['market_level']}` theme=`{gate_decisions['theme_level']}` stock_watch=`{gate_decisions['stock_watch']}` position=`{gate_decisions['position_replay']}`")
+    lines.append("- forbidden_outputs 扫描：`PASS`")
     lines.append("")
     lines.append("## 证据索引")
     for ref in evidence_index(context, extra):
@@ -1119,17 +1096,48 @@ def render_markdown(context: MiddayContext, extra: MiddayExtraArtifacts) -> tupl
         )
 
     summary = {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": "review.v2.0",
+        "legacy_schema_version": SCHEMA_VERSION,
         "date": context.date_key,
+        "trading_day": iso_date(context.date_key),
         "session": "midday",
+        "session_type": "midday",
         "generated_at": context.generated_at,
+        "data_cutoff": midpoint_data_cutoff(context, window),
+        "replay_mode": "live" if not window["after_close_replay"] else "post_close_replay",
         "degradation_level": degradation_level,
         "baseline_ready": baseline_ready,
+        "input_sources": input_sources,
+        "source_trust_summary": build_source_trust_summary(input_sources),
+        "gate_decisions": gate_decisions,
         "warnings": warnings,
         "summary_lines": summary_lines,
         "morning_window": window,
         "market_window": window,
         "market_proxy_label": proxy_label,
+        "market_ecology": market_ecology,
+        "position_section": disabled_position_section(),
+        "watch_section": disabled_watch_section(),
+        "candidate_section": {
+            "trust_level": "L_CANDIDATE",
+            "warning": "候选池非持仓、非确认观察，当前午间复盘不输出候选个股。",
+            "items": [],
+        },
+        "strongest_anchor_section": disabled_anchor_section(),
+        "diffusion_targets_section": disabled_diffusion_section(),
+        "truth_loop_eligibility": {
+            "eligible": False,
+            "blockers": ["no_broker_position_source", "user_confirmed_watchlist_empty"],
+            "allowed_label_scopes": ["market_level_only"],
+        },
+        "forbidden_outputs": list(FORBIDDEN_OUTPUT_TERMS),
+        "audit": {
+            "writer_module": "review_v2.midday",
+            "writer_version": "2.0.0",
+            "no_future_function_check": midday_no_future_function_check(window, market_ecology),
+            "schema_guard_pass": False,
+            "fixture_red_team_pass": None,
+        },
         "holding_windows": holding_windows,
         "watch_windows": watch_windows,
         "themes": themes,
@@ -1137,7 +1145,10 @@ def render_markdown(context: MiddayContext, extra: MiddayExtraArtifacts) -> tupl
         "health_rows": health_rows,
         "evidence_index": evidence_index(context, extra),
     }
-    return ("\n".join(lines), summary, warnings)
+    summary["audit"]["schema_guard_pass"] = review_schema_guard_pass(summary)
+    markdown_text = "\n".join(lines)
+    assert_review_output_allowed(markdown_text)
+    return (markdown_text, summary, warnings)
 
 
 def write_outputs(date_key: str, markdown_text: str, summary: dict[str, Any]) -> MiddayPaths:
@@ -1154,11 +1165,14 @@ def write_outputs(date_key: str, markdown_text: str, summary: dict[str, Any]) ->
 
 
 def compact_push_body(date_key: str, summary: dict[str, Any], outputs: MiddayPaths) -> str:
+    replay_mode = str(summary.get("replay_mode", "unknown"))
+    title_prefix = "[盘后回放] " if replay_mode != "live" else ""
     lines: list[str] = [
-        f"# 数据港午间复盘 {iso_date(date_key)}",
+        f"# {title_prefix}数据港午间复盘 {iso_date(date_key)}",
         "",
         f"- 降级状态：`{summary.get('degradation_level', 'unknown')}`",
         f"- 基线就绪：`{summary.get('baseline_ready', False)}`",
+        f"- replay_mode：`{replay_mode}`",
     ]
     summary_lines = summary.get("summary_lines", [])
     if isinstance(summary_lines, list) and summary_lines:
@@ -1219,9 +1233,10 @@ def compact_push_body(date_key: str, summary: dict[str, Any], outputs: MiddayPat
     lines.append("")
     lines.append(f"完整报告：{outputs['markdown_path']}")
     body = "\n".join(lines)
-    if len(body) <= 1800:
-        return body
-    return f"{body[:1700].rstrip()}\n\n内容较长，完整报告：{outputs['markdown_path']}"
+    if len(body) > 1800:
+        body = f"{body[:1700].rstrip()}\n\n内容较长，完整报告：{outputs['markdown_path']}"
+    assert_review_output_allowed(body)
+    return body
 
 
 def main(argv: Sequence[str]) -> int:
@@ -1246,11 +1261,16 @@ def main(argv: Sequence[str]) -> int:
         )
         push_ok = None
         if args.push:
-            push_ok = push_wechat(
-                f"数据港午间复盘 | {date_key}",
-                compact_push_body(date_key, summary, outputs),
-                module=MODULE,
-            )
+            push_allowed = bool(summary.get("gate_decisions", {}).get("push_allowed", False))
+            if push_allowed:
+                push_ok = push_wechat(
+                    f"数据港午间复盘 | {date_key}",
+                    compact_push_body(date_key, summary, outputs),
+                    module=MODULE,
+                )
+            else:
+                push_ok = False
+                warnings.append("复盘 gate 不允许推送，已跳过方糖推送。")
         write_task_status(
             "partial_success" if warnings or push_ok is False else "success",
             f"built data harbor midday review for {date_key}",

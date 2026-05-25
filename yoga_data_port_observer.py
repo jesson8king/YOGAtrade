@@ -122,19 +122,8 @@ def extract_ts_codes(rows: Any, limit: int) -> list[str]:
 
 
 def load_midday_pre_review_ts_codes(date_key: str) -> list[str]:
-    yoga_state = load_json_dict(TRACK_PATH / "yoga_state.json")
-    opening_guard = load_json_dict(TRACK_PATH / f"opening_manual_advice_guard_{date_key}.json")
-    opening_auction = load_json_dict(TRACK_PATH / f"opening_manual_advice_auction_{date_key}.json")
-    position_codes = extract_ts_codes(yoga_state.get("positions", []), 6)
-    opening_guard_codes = extract_ts_codes(opening_guard.get("scored", []), 4)
-    opening_auction_codes = extract_ts_codes(opening_auction.get("scored", []), 4)
-    top10_codes = extract_ts_codes(yoga_state.get("top10", []), 4)
     all_codes = [
         *MIDDAY_MARKET_PROXY_CODES,
-        *position_codes,
-        *opening_guard_codes,
-        *opening_auction_codes,
-        *top10_codes,
     ]
     deduped = dedupe_codes(all_codes)
     if not deduped:

@@ -32,6 +32,7 @@ from kpl_nextday_minute_confirm import minute_metrics
 from kpl_nextday_minute_confirm import read_json as read_kpl_json
 from kpl_nextday_minute_confirm import trend_cache_payload
 from yoga_runtime import write_task_status
+from yoga_execution_state import assert_ui_text_allowed, build_execution_shadow_record
 
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
@@ -70,6 +71,16 @@ def append_jsonl(path: Path, payload: dict[str, Any]) -> None:
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(payload, ensure_ascii=False, sort_keys=True))
         handle.write("\n")
+
+
+def append_jsonl_records(path: Path, records: list[dict[str, Any]]) -> None:
+    if not records:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        for record in records:
+            handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True))
+            handle.write("\n")
 
 
 def float_value(value: Any) -> float:
@@ -205,8 +216,8 @@ def phase_explanation(phase: str) -> str:
     if phase == "LOCK_FORMING":
         return "开盘强度正在形成，适合立刻盯排板/回封，但尚未完成 09:45 minute_lock。"
     if phase == "LOCK_EXECUTION":
-        return "执行窗口阶段，重点判断排板、回封或松动可买；成交概率仍由你人工判断。"
-    return "09:45 后 minute_lock 已确认，这是强度复核，不应作为首次买点提醒。"
+        return "执行窗口阶段，重点观察排板、回封或松动情况；是否点击仍由你人工判断。"
+    return "09:45 后 minute_lock 已确认，这是强度复核，不属于首次执行窗口提醒。"
 
 
 def phase_title(phase: str, row: dict[str, Any]) -> str:
@@ -221,11 +232,20 @@ def phase_title(phase: str, row: dict[str, Any]) -> str:
 
 def push_body(phase: str, row: dict[str, Any], source_path: str, output_path: Path) -> str:
     metrics = row.get("minute_metrics") if isinstance(row.get("minute_metrics"), dict) else {}
-    lines = [
+    template_lines = [
         "人工拍板提醒，不自动下单。",
         f"策略：{STRATEGY_NAME}",
         f"阶段：{phase}",
         f"模型：{MODEL_ID}",
+        f"解释：{phase_explanation(phase)}",
+        "失效条件：",
+        "- 高开秒炸或封单撤弱后不能快速回封",
+        "- 跌破 VWAP 后两根 1MIN 不能收回",
+        "- 板块主买转负或龙头分歧时补涨票先掉队",
+        "- 排队位置/成交概率不清楚时，不按确定成交处理",
+    ]
+    assert_ui_text_allowed("\n".join(template_lines))
+    data_lines = [
         f"标的：{row.get('name')} {row.get('code')}",
         f"角色：{row.get('preferred_role') or row.get('candidate_source')}",
         f"板块：{row.get('source_sector')}",
@@ -235,16 +255,10 @@ def push_body(phase: str, row: dict[str, Any], source_path: str, output_path: Pa
         f"09:45涨幅：{metrics.get('close_0945_pct')}",
         f"均价支撑比例：{metrics.get('avg_support_ratio')}",
         f"竞价分：{row.get('auction_score')}",
-        f"解释：{phase_explanation(phase)}",
-        "失效条件：",
-        "- 高开秒炸或封单撤弱后不能快速回封",
-        "- 跌破 VWAP 后两根 1MIN 不能收回",
-        "- 板块主买转负或龙头分歧时补涨票先掉队",
-        "- 排队位置/成交概率不清楚时，不按确定成交处理",
         f"证据文件：{output_path}",
         f"源文件：{source_path}",
     ]
-    return "\n".join(lines)
+    return "\n".join(template_lines + data_lines)
 
 
 def push_if_needed(phase: str, target_date: str, candidates: list[dict[str, Any]], source_path: str, output_path: Path, no_push: bool) -> list[dict[str, Any]]:
@@ -268,14 +282,62 @@ def push_if_needed(phase: str, target_date: str, candidates: list[dict[str, Any]
     return pushed
 
 
+def build_execution_shadow_records(phase: str, target_date: str, candidates: list[dict[str, Any]], generated_at: str) -> list[dict[str, Any]]:
+    state_path = TRACK_PATH / f"execution_style_shadow_state_{target_date}.json"
+    state = read_json(state_path)
+    previous_states = state.get("states", {}) if isinstance(state.get("states"), dict) else {}
+    previous_styles = state.get("styles", {}) if isinstance(state.get("styles"), dict) else {}
+    records: list[dict[str, Any]] = []
+    next_states = dict(previous_states)
+    next_styles = dict(previous_styles)
+    for row in candidates:
+        code = str(row.get("code") or "")
+        previous_state = str(previous_states.get(code, ""))
+        previous_style = str(previous_styles.get(code, ""))
+        record = build_execution_shadow_record(row, phase, target_date, generated_at, previous_state, previous_style)
+        records.append(record)
+        next_states[code] = record["state"]
+        next_styles[code] = record["execution_style"]
+    state["target_date"] = target_date
+    state["updated_at"] = generated_at
+    state["states"] = next_states
+    state["styles"] = next_styles
+    state["_pending_write_path"] = str(state_path)
+    return records
+
+
+def write_execution_shadow_state(target_date: str, generated_at: str, records: list[dict[str, Any]]) -> None:
+    state_path = TRACK_PATH / f"execution_style_shadow_state_{target_date}.json"
+    state = read_json(state_path)
+    previous_states = state.get("states", {}) if isinstance(state.get("states"), dict) else {}
+    previous_styles = state.get("styles", {}) if isinstance(state.get("styles"), dict) else {}
+    next_states = dict(previous_states)
+    next_styles = dict(previous_styles)
+    for record in records:
+        next_states[str(record.get("code") or "")] = str(record.get("state") or "")
+        next_styles[str(record.get("code") or "")] = str(record.get("execution_style") or "")
+    write_json(
+        state_path,
+        {
+            "schema_version": "execution_style_shadow_state_v2",
+            "target_date": target_date,
+            "updated_at": generated_at,
+            "states": next_states,
+            "styles": next_styles,
+        },
+    )
+
+
 def build_payload(phase: str, target_date: str, watchlist_path: Path | None, confirm_path: Path | None, no_push: bool) -> dict[str, Any]:
+    generated_at = dt.datetime.now().isoformat(timespec="seconds")
     source_path, rows = rows_for_phase(phase, target_date, watchlist_path, confirm_path)
     candidates = phase_candidates(rows, phase)
     output_path = TRACK_PATH / f"kpl_lock_king_live_guard_{target_date}_{phase.lower()}.json"
     pushed = push_if_needed(phase, target_date, candidates, source_path, output_path, no_push)
+    execution_shadow_records = build_execution_shadow_records(phase, target_date, candidates, generated_at)
     return {
         "schema_version": SCHEMA_VERSION,
-        "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+        "generated_at": generated_at,
         "strategy_id": STRATEGY_ID,
         "strategy_name": STRATEGY_NAME,
         "model_id": MODEL_ID,
@@ -294,9 +356,18 @@ def build_payload(phase: str, target_date: str, watchlist_path: Path | None, con
             "top_name": str(candidates[0].get("name", "")) if candidates else "",
             "top_code": str(candidates[0].get("code", "")) if candidates else "",
             "top_phase_score": row_score(candidates[0], phase) if candidates else 0.0,
+            "execution_shadow_count": len(execution_shadow_records),
         },
         "candidates": candidates,
         "pushed": pushed,
+        "execution_shadow": {
+            "shadow_only": True,
+            "main_push_allowed": False,
+            "artifact": str(TRACK_PATH / f"execution_style_shadow_{target_date}.jsonl"),
+            "state_artifact": str(TRACK_PATH / f"execution_style_shadow_state_{target_date}.json"),
+            "record_count": len(execution_shadow_records),
+        },
+        "_execution_shadow_records": execution_shadow_records,
         "notes": [
             "Fangtang alerts are manual prompts only.",
             "Early phases are intentionally not fully confirmed; they exist to serve real execution timing.",
@@ -313,9 +384,13 @@ def main(argv: Sequence[str]) -> int:
     confirm_path = Path(str(args.confirm_artifact)) if str(args.confirm_artifact) else None
     payload = build_payload(str(args.phase), target_date, watchlist_path, confirm_path, bool(args.no_push))
     output_path = Path(str(payload["output_path"]))
+    execution_shadow_records = payload.pop("_execution_shadow_records", [])
     if bool(args.write):
         write_json(output_path, payload)
         append_jsonl(TRACK_PATH / f"kpl_lock_king_live_guard_{target_date}.jsonl", payload)
+        if isinstance(execution_shadow_records, list):
+            append_jsonl_records(TRACK_PATH / f"execution_style_shadow_{target_date}.jsonl", execution_shadow_records)
+            write_execution_shadow_state(target_date, str(payload["generated_at"]), execution_shadow_records)
     push_failed = bool(payload["push_enabled"]) and any(not bool(item.get("push_ok")) for item in payload["pushed"])
     if push_failed:
         status = "failed"

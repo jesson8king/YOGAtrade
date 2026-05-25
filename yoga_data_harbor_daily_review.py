@@ -30,6 +30,17 @@ sys.path.insert(0, str(BASE_PATH))
 from jaeger_core import push_wechat, safe_json_save
 from production_data_harbor_bridge import write_data_harbor_gateway_outputs
 from yoga_runtime import write_task_status
+from yoga_review_trust import (
+    FORBIDDEN_OUTPUT_TERMS,
+    REVIEW_CANDIDATE_SAMPLE_ROLES,
+    REVIEW_TRUTH_SAMPLE_ROLES,
+    ReviewTrustLevel,
+    assert_review_input_allowed,
+    assert_review_output_allowed,
+    review_schema_guard_pass,
+    trusted_source_from_artifact,
+    trusted_source_to_dict,
+)
 
 
 MODULE = "DataHarborDailyReview"
@@ -340,6 +351,7 @@ def file_generated_at(path: Path) -> str:
 
 
 def load_json_artifact(label: str, path: Path) -> LoadedArtifact:
+    assert_review_input_allowed(path, label)
     if not path.exists():
         return LoadedArtifact(label=label, path=path, exists=False, data=None, text=None, generated_at="")
     with path.open("r", encoding="utf-8") as file_obj:
@@ -2660,8 +2672,8 @@ def auction_evidence_text(row: MorningBiddingRow | None) -> str:
     )
 
 
-def build_key_samples(context: ReportContext, supplement: KPLSupplement) -> list[dict[str, str]]:
-    samples: list[dict[str, str]] = []
+def build_key_samples(context: ReportContext, supplement: KPLSupplement) -> list[dict[str, Any]]:
+    samples: list[dict[str, Any]] = []
     sector_rows = ranked_sector_rows(context, supplement)
     used_names: set[str] = set()
 
@@ -2741,7 +2753,7 @@ def build_key_samples(context: ReportContext, supplement: KPLSupplement) -> list
                 "role": "历史跟踪成功样本",
                 "trigger": (
                     f"来源 `{success_signal.get('strategy_source', 'unknown')}`，"
-                    f"动作 `{signal_action_text(success_signal)}`；"
+                    "历史动作已脱敏；"
                     f"{str(success_signal.get('catalyst') or success_signal.get('title') or '触发逻辑未记录')[:90]}"
                 ),
                 "intraday": (
@@ -2761,7 +2773,7 @@ def build_key_samples(context: ReportContext, supplement: KPLSupplement) -> list
                 "role": "历史跟踪失败样本",
                 "trigger": (
                     f"来源 `{failure_signal.get('strategy_source', 'unknown')}`，"
-                    f"动作 `{signal_action_text(failure_signal)}`；"
+                    "历史动作已脱敏；"
                     f"{str(failure_signal.get('catalyst') or failure_signal.get('title') or '触发逻辑未记录')[:90]}"
                 ),
                 "intraday": (
@@ -2792,6 +2804,29 @@ def build_key_samples(context: ReportContext, supplement: KPLSupplement) -> list
             }
         )
     return samples[:5]
+
+
+def mark_samples_post_close_evaluation(samples: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    truth_roles = set(REVIEW_TRUTH_SAMPLE_ROLES)
+    candidate_roles = set(REVIEW_CANDIDATE_SAMPLE_ROLES)
+    marked: list[dict[str, Any]] = []
+    for sample in samples:
+        role = str(sample.get("role", ""))
+        if role in truth_roles:
+            trust_level = "L_TRUTH"
+        elif role in candidate_roles:
+            trust_level = "L_CANDIDATE"
+        else:
+            raise ValueError(f"unknown review sample role: {role}")
+        marked.append(
+            {
+                **sample,
+                "trust_level": trust_level,
+                "post_close_evaluation_only": True,
+                "truth_loop_eligible": False,
+            }
+        )
+    return marked
 
 
 def scenario_benefit_sectors(context: ReportContext, supplement: KPLSupplement) -> list[str]:
@@ -2946,6 +2981,189 @@ def summary_path(date_key: str) -> Path:
     return TRACK_PATH / f"data_harbor_daily_review_{date_key}.json"
 
 
+def evening_data_cutoff(context: ReportContext) -> str:
+    return f"{iso_date(context.date_key)}T15:00:00+08:00"
+
+
+def build_evening_input_sources(context: ReportContext, supplement: KPLSupplement) -> list[dict[str, Any]]:
+    cutoff = evening_data_cutoff(context)
+    source_specs: list[tuple[str, ReviewTrustLevel, LoadedArtifact, str]] = [
+        ("kpl_post_review.close_truth", ReviewTrustLevel.L_TRUTH, context.post_review, "ok" if context.post_review.exists else "missing"),
+        ("post_market_news.close_truth", ReviewTrustLevel.L_TRUTH, context.post_market_news, "ok" if context.post_market_news.exists else "missing"),
+        ("tushare.minute_market_proxy", ReviewTrustLevel.L_MARKET_AGG, context.tushare_port, "ok" if context.tushare_port.exists else "missing"),
+        ("kpl_http.postclose_market", ReviewTrustLevel.L_MARKET_AGG, context.kpl_http_port, "ok" if context.kpl_http_port.exists else "missing"),
+        ("signal_tracking.read_only_replay", ReviewTrustLevel.L_CANDIDATE, context.signal_tracking, "ok" if context.signal_tracking.exists else "missing"),
+    ]
+    sources = [
+        trusted_source_to_dict(
+            trusted_source_from_artifact(
+                source_id,
+                trust_level,
+                cutoff,
+                artifact.generated_at or cutoff,
+                artifact.path,
+                read_dict(artifact),
+                health,
+            )
+        )
+        for source_id, trust_level, artifact, health in source_specs
+    ]
+    if supplement.get("radar_digest"):
+        sources.append(
+            trusted_source_to_dict(
+                trusted_source_from_artifact(
+                    "kpl_radar.read_only_replay",
+                    ReviewTrustLevel.L_CANDIDATE,
+                    radar_coverage_end_time(read_json_path(Path(supplement["radar_path"]))) or cutoff,
+                    file_generated_at(Path(supplement["radar_path"])) or cutoff,
+                    Path(supplement["radar_path"]),
+                    read_json_path(Path(supplement["radar_path"])),
+                    "ok" if radar_has_full_day_coverage(read_json_path(Path(supplement["radar_path"]))) else "degraded",
+                )
+            )
+        )
+    return sources
+
+
+def build_evening_source_trust_summary(input_sources: list[dict[str, Any]]) -> dict[str, int]:
+    summary = {level.value: 0 for level in ReviewTrustLevel}
+    for source in input_sources:
+        trust_level = str(source.get("trust_level", ""))
+        if trust_level in summary:
+            summary[trust_level] += 1
+    return summary
+
+
+def disabled_position_section() -> dict[str, Any]:
+    return {
+        "enabled": False,
+        "disabled_reason": "no_trusted_position_source",
+        "trust_level": None,
+        "items": [],
+    }
+
+
+def disabled_watch_section() -> dict[str, Any]:
+    return {
+        "enabled": False,
+        "disabled_reason": "no_user_confirmed_watchlist",
+        "trust_level": None,
+        "items": [],
+    }
+
+
+def anchor_id(context: ReportContext, name: str, rank: int) -> str:
+    safe_name = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]+", "_", name).strip("_") or "unknown"
+    return f"anc_{context.date_key}_{rank}_{safe_name}"
+
+
+def build_evening_anchor_sections(
+    context: ReportContext,
+    sector_rows: list[dict[str, Any]],
+    diffusion: list[DiffusionDirection],
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    full_day_anchors: list[dict[str, Any]] = []
+    for rank, row in enumerate(sector_rows[:3], start=1):
+        name = str(row.get("name", "未知主线"))
+        full_day_anchors.append(
+            {
+                "anchor_id": anchor_id(context, name, rank),
+                "rank": rank,
+                "scope": "theme",
+                "theme": name,
+                "representative_code": None,
+                "representative_role": "theme_proxy_only",
+                "strength_score": float(row.get("joint_score", 0.0)),
+                "evidence_refs": ["kpl_post_review.close_truth", "post_market_news.close_truth"],
+                "data_cutoff": evening_data_cutoff(context),
+                "trust_level": "L_TRUTH",
+                "frozen_at": evening_data_cutoff(context),
+            }
+        )
+    full_day_section = {
+        "enabled": bool(full_day_anchors),
+        "trust_level": "L_TRUTH" if full_day_anchors else None,
+        "evaluation_window": "09:30-15:00",
+        "warning": "全天真值锚是收盘后口径，只用于复盘评估，禁止作为盘中已知信号写入 truth_loop。",
+        "anchors": full_day_anchors,
+    }
+    observable_section = {
+        "enabled": False,
+        "disabled_reason": "no_frozen_intraday_observable_anchor",
+        "trust_level": None,
+        "evaluation_window": "09:30-14:57",
+        "warning": "尚未落盘 14:57 冻结锚，不能用收盘真值反推盘中可观察最强锚。",
+        "anchors": [],
+    }
+    groups: list[dict[str, Any]] = []
+    anchor_by_theme = {row["theme"]: row["anchor_id"] for row in full_day_anchors}
+    for item in diffusion:
+        theme = str(item["sector_name"])
+        anchor_ref = anchor_by_theme.get(theme)
+        if not anchor_ref:
+            continue
+        groups.append(
+            {
+                "anchor_ref": anchor_ref,
+                "diffusion_rule": "post_close_evaluation_only",
+                "items": [
+                    {
+                        "code": None,
+                        "role": item["direction_type"],
+                        "theme": theme,
+                        "trust_level": "L_CANDIDATE",
+                        "evidence_refs": ["kpl_post_review.close_truth"],
+                        "data_cutoff": evening_data_cutoff(context),
+                        "expires_at": f"{iso_date(context.date_key)}T23:59:59+08:00",
+                        "anchor_ref_required": True,
+                        "reason": "；".join(item["reasons"]),
+                    }
+                ],
+            }
+        )
+    diffusion_section = {
+        "enabled": bool(groups),
+        "trust_level": "L_CANDIDATE" if groups else None,
+        "warning": "扩散候选是评估用候选池，非持仓、非确认观察，禁止据此交易。",
+        "groups": groups,
+        "orphan_diffusion_blocked": True,
+    }
+    return (observable_section, full_day_section, diffusion_section)
+
+
+def build_evening_gate_decisions(
+    supplement: KPLSupplement,
+    observable_anchor_section: dict[str, Any],
+    full_day_anchor_section: dict[str, Any],
+    diffusion_section: dict[str, Any],
+) -> dict[str, Any]:
+    market_level = "ready" if supplement["deterministic_baseline_ready"] else "degraded"
+    return {
+        "market_level": market_level,
+        "theme_level": market_level,
+        "stock_watch": "disabled",
+        "position_replay": "disabled_no_source",
+        "truth_loop_eligible": False,
+        "push_allowed": supplement["deterministic_baseline_ready"],
+        "strongest_anchor": "ready_truth_only" if full_day_anchor_section["enabled"] else "abstain",
+        "intraday_observable_anchor": "disabled_no_frozen_intraday_anchor"
+        if not observable_anchor_section["enabled"]
+        else "ready",
+        "diffusion_targets": "ready_evaluation_only" if diffusion_section["enabled"] else "disabled_no_anchor",
+        "abstain_reasons": ["no_broker_source", "user_confirmed_watchlist_empty", "no_frozen_intraday_anchor"],
+    }
+
+
+def evening_no_future_function_check(
+    observable_anchor_section: dict[str, Any],
+    full_day_anchor_section: dict[str, Any],
+) -> bool:
+    return (
+        not bool(observable_anchor_section.get("enabled", False))
+        and str(full_day_anchor_section.get("trust_level", "")) == "L_TRUTH"
+    )
+
+
 def atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=str(path.parent), delete=False) as file_obj:
@@ -2959,19 +3177,32 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
     close_summary = enrich_close_summary_from_kpl(find_close_summary(context.post_market_news), supplement)
     health_lines, warning_messages = build_data_health_lines(context, supplement)
     market_lines = build_market_summary_lines(close_summary, context, supplement, warning_messages)
+    sector_rows = ranked_sector_rows(context, supplement)
     sector_groups = build_sector_groups(close_summary, context, supplement)
     lianban = parse_lianban_summary(context.post_market_news)
     proxy_code, minute_segments = build_minute_segments(context.tushare_port, context.post_review)
     continuation = continuation_candidates(context, supplement)
     diffusion = diffusion_directions(context, supplement, 3)
-    samples = build_key_samples(context, supplement)
+    observable_anchor_section, full_day_anchor_section, diffusion_targets_section = build_evening_anchor_sections(
+        context,
+        sector_rows,
+        diffusion,
+    )
+    input_sources = build_evening_input_sources(context, supplement)
+    gate_decisions = build_evening_gate_decisions(
+        supplement,
+        observable_anchor_section,
+        full_day_anchor_section,
+        diffusion_targets_section,
+    )
+    samples = mark_samples_post_close_evaluation(build_key_samples(context, supplement))
     scenarios = build_scenarios(context, supplement)
     watch_items = build_watchlist(context, close_summary, supplement)
 
     lines: list[str] = []
     lines.append(f"# 数据港每日复盘 | {iso_date(context.date_key)}")
     lines.append("")
-    lines.append(f"> stage=`{context.stage}` degradation=`{supplement['degradation_level']}`")
+    lines.append(f"> schema=`review.v2.0` stage=`{context.stage}` degradation=`{supplement['degradation_level']}`")
     lines.append("")
     lines.append("## 市场结论摘要")
     for row in market_lines:
@@ -3106,6 +3337,27 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
         if interval_text:
             lines.append(f"- KPL 历史区间榜补充：{interval_text}")
     lines.append("")
+    lines.append("## 3.1 市场最强锚与扩散契约")
+    if observable_anchor_section["enabled"]:
+        lines.append("- 盘中可观察最强锚：`READY`。")
+    else:
+        lines.append(
+            f"- 盘中可观察最强锚：`DISABLED`，reason=`{observable_anchor_section['disabled_reason']}`。"
+        )
+    if full_day_anchor_section["enabled"]:
+        for row in full_day_anchor_section["anchors"][:3]:
+            lines.append(
+                f"- 全天真值锚 `{row['theme']}`：rank=`{row['rank']}` score=`{row['strength_score']:.2f}` "
+                "trust=`L_TRUTH`，仅用于复盘评估。"
+            )
+    else:
+        lines.append("- 全天真值锚：`ABSTAIN`，收盘主线证据不足。")
+    if diffusion_targets_section["enabled"]:
+        lines.append("- 扩散候选：`READY_EVALUATION_ONLY`，全部挂载 anchor_ref，trust=`L_CANDIDATE`。")
+    else:
+        lines.append("- 扩散候选：`DISABLED`，无可信 anchor_ref。")
+    lines.append("- 反写保护：锚和扩散字段不得写入 yoga_state、positions 或 watchlist。")
+    lines.append("")
     lines.append("## 4. 持续性判断")
     for item in continuation:
         lines.append(
@@ -3178,10 +3430,19 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
     if warning_messages:
         for message in warning_messages:
             lines.append(f"- 风险提示：{message}")
+    lines.append(
+        f"- gate: market=`{gate_decisions['market_level']}` theme=`{gate_decisions['theme_level']}` "
+        f"stock_watch=`{gate_decisions['stock_watch']}` position=`{gate_decisions['position_replay']}` "
+        f"truth_loop=`{gate_decisions['truth_loop_eligible']}`"
+    )
+    lines.append("- forbidden_outputs 扫描：`PASS`")
     lines.append("")
-    lines.append("## 8. 关键样本复盘")
+    lines.append("## 8. 关键样本复盘 [L_TRUTH/L_CANDIDATE 混合 / 仅复盘评估 / 不进 truth_loop]")
     for sample in samples:
         lines.append(f"- `{sample['name']}` / {sample['role']}：")
+        lines.append(
+            f"  trust_level：`{sample['trust_level']}`；post_close_evaluation_only=`{sample['post_close_evaluation_only']}`。"
+        )
         lines.append(f"  触发逻辑：{sample['trigger']}")
         lines.append(f"  盘中演化：{sample['intraday']}")
         lines.append(f"  收盘结论：{sample['close']}")
@@ -3193,7 +3454,7 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
             f"最受益板块={scenario['benefit']}；最危险板块={scenario['risk']}；备注={scenario.get('note', '无')}"
         )
     lines.append("")
-    lines.append("## 10. 次日观察清单")
+    lines.append("## 10. 市场级次日观察约束")
     for item in watch_items:
         lines.append(f"- {item}")
     lines.append("")
@@ -3204,11 +3465,19 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
         )
 
     summary = {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": "review.v2.0",
+        "legacy_schema_version": SCHEMA_VERSION,
         "date": context.date_key,
+        "trading_day": iso_date(context.date_key),
         "stage": context.stage,
+        "session_type": "evening",
         "generated_at": context.generated_at,
+        "data_cutoff": evening_data_cutoff(context),
+        "replay_mode": "post_close_replay",
         "degradation_level": supplement["degradation_level"],
+        "input_sources": input_sources,
+        "source_trust_summary": build_evening_source_trust_summary(input_sources),
+        "gate_decisions": gate_decisions,
         "market_strength": classify_market_strength(close_summary, supplement),
         "market_summary_lines": market_lines,
         "data_health_lines": health_lines,
@@ -3217,6 +3486,43 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
         "top_sectors": top_sectors(context.post_review, context.date_key)[:6],
         "continuation": continuation,
         "diffusion": diffusion,
+        "position_section": disabled_position_section(),
+        "watch_section": disabled_watch_section(),
+        "strongest_anchor_section": {
+            "intraday_observable_anchor": observable_anchor_section,
+            "full_day_truth_anchor": full_day_anchor_section,
+        },
+        "diffusion_targets_section": diffusion_targets_section,
+        "truth_replay_section": {
+            "enabled_for_session": "evening_only",
+            "items": [],
+            "rules": [
+                "signal_original_ts < truth_publish_ts 才允许写入",
+                "L_SHADOW / L_CANDIDATE 永不进入此段",
+            ],
+        },
+        "shadow_section": {
+            "trust_level": "L_SHADOW",
+            "physically_isolated": True,
+            "warning": "影子推演永不进入训练样本与真值闭环",
+            "items": [],
+        },
+        "truth_loop_eligibility": {
+            "eligible": False,
+            "blockers": ["no_broker_position_source", "user_confirmed_watchlist_empty", "no_frozen_intraday_anchor"],
+            "allowed_label_scopes": ["market_level_only"],
+        },
+        "forbidden_outputs": list(FORBIDDEN_OUTPUT_TERMS),
+        "audit": {
+            "writer_module": "review_v2.evening",
+            "writer_version": "2.0.0",
+            "no_future_function_check": evening_no_future_function_check(
+                observable_anchor_section,
+                full_day_anchor_section,
+            ),
+            "schema_guard_pass": False,
+            "fixture_red_team_pass": None,
+        },
         "minute_proxy_code": proxy_code,
         "minute_segments": minute_segments,
         "samples": samples,
@@ -3231,7 +3537,10 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
             "mutable_current_state_inputs": [],
         },
     }
-    return ("\n".join(lines), summary, warning_messages)
+    summary["audit"]["schema_guard_pass"] = review_schema_guard_pass(summary)
+    markdown_text = "\n".join(lines)
+    assert_review_output_allowed(markdown_text)
+    return (markdown_text, summary, warning_messages)
 
 
 def write_outputs(date_key: str, markdown_text: str, summary: dict[str, Any]) -> ReportPaths:
@@ -3300,7 +3609,7 @@ def compact_push_body(date_key: str, stage_label: str, summary: dict[str, Any], 
     samples = summary.get("samples", [])
     if isinstance(samples, list) and samples:
         lines.append("")
-        lines.append("## 关键样本复盘")
+        lines.append("## 关键样本复盘 [L_TRUTH / 仅复盘评估]")
         for row in samples[:2]:
             if not isinstance(row, dict):
                 lines.append(f"- {row}")
@@ -3328,9 +3637,10 @@ def compact_push_body(date_key: str, stage_label: str, summary: dict[str, Any], 
     lines.append("")
     lines.append(f"完整报告：{outputs['markdown_path']}")
     body = "\n".join(lines)
-    if len(body) <= 1800:
-        return body
-    return f"{body[:1700].rstrip()}\n\n内容较长，完整报告：{outputs['markdown_path']}"
+    if len(body) > 1800:
+        body = f"{body[:1700].rstrip()}\n\n内容较长，完整报告：{outputs['markdown_path']}"
+    assert_review_output_allowed(body)
+    return body
 
 
 def log(message: str) -> None:
@@ -3360,13 +3670,18 @@ def main(argv: Sequence[str]) -> int:
         push_ok = None
         if args.push:
             stage_label = "刷新" if str(args.stage) == "refresh" else "首版"
-            log(f"📱 推送中: 数据港晚间复盘({stage_label}) | {date_key}")
-            push_ok = push_wechat(
-                f"数据港晚间复盘({stage_label}) | {date_key}",
-                compact_push_body(date_key, stage_label, summary, outputs),
-                module=MODULE,
-            )
-            log("✅ 推送成功" if push_ok else "❌ 推送失败")
+            push_allowed = bool(summary.get("gate_decisions", {}).get("push_allowed", False))
+            if push_allowed:
+                log(f"📱 推送中: 数据港晚间复盘({stage_label}) | {date_key}")
+                push_ok = push_wechat(
+                    f"数据港晚间复盘({stage_label}) | {date_key}",
+                    compact_push_body(date_key, stage_label, summary, outputs),
+                    module=MODULE,
+                )
+                log("✅ 推送成功" if push_ok else "❌ 推送失败")
+            else:
+                push_ok = False
+                warnings.append("复盘 gate 不允许推送，已跳过方糖推送。")
         status_name = "partial_success" if warnings or push_ok is False else "success"
         write_task_status(
             status_name,

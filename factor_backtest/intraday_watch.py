@@ -41,10 +41,13 @@ import position_signal_config as cfg
 
 if str(cfg.REPO_DIR) not in sys.path:
     sys.path.insert(0, str(cfg.REPO_DIR))
-from jaeger_core import get_config, get_tushare_pro, push_wechat
+from jaeger_core import get_config, get_tushare_pro, is_trading_day, push_wechat
+from yoga_assist_freshness_gate import FreshnessDecision
+from yoga_assist_signal_bus import accepted_signal_ids, build_signal_id, route_signals
 
 KPL_TRACK_DIR = cfg.TRACK_DIR / "kaipanla"
 INTRADAY_DIR = cfg.REPORT_DIR / "intraday_watch"
+ASSIST_DIR = cfg.TRACK_DIR / "assist"
 PUSH_STATE_PATH = INTRADAY_DIR / "_push_state.json"  # 跨进程冷却记录
 KPL_WATCH_LOOKBACK_DATES = 2
 CATALYST_SHADOW_LOOKBACK_DATES = 5
@@ -694,6 +697,8 @@ def push_catalyst_watch_summary(
     rows: list[dict[str, Any]],
     trade_date: str,
     state: dict[str, str],
+    evidence_path: Path,
+    run_stamp: str,
 ) -> bool:
     if not rows:
         return False
@@ -701,6 +706,17 @@ def push_catalyst_watch_summary(
     summary_time = str(sorted_rows[0].get("time") or "")
     push_key = f"{trade_date}|s7_catalyst_watch_summary|{summary_time[:16]}"
     if push_key in state:
+        return False
+    assist_signal = build_summary_assist_signal(
+        module="intraday_watch",
+        trading_day=trade_date,
+        reason_code="s7_catalyst_watch_summary",
+        human_reason="S7 催化观察池批量摘要",
+        source_chain=["intraday_watch_summary", "s7_catalyst_shadow"],
+        evidence_path=evidence_path,
+        run_stamp=run_stamp,
+    )
+    if not summary_signal_is_accepted(assist_signal, trade_date, run_stamp, "catalyst_watch_summary"):
         return False
     top_rows = sorted_rows[:CATALYST_SUMMARY_TOP_N]
     top_count = sum(1 for row in sorted_rows if row.get("decision") == "优先观察")
@@ -711,7 +727,7 @@ def push_catalyst_watch_summary(
         f"## S7 催化观察池盘中取舍 {trade_date}",
         "",
         f"- 只读观察: 优先={top_count} / 等待={wait_count} / 降权={down_count}",
-        "- 边界: 不产生 BUY/AUTO_PASS/交易动作",
+        render_assist_card_block(assist_signal),
         "",
         "### 前排",
     ]
@@ -741,30 +757,101 @@ def push_run_degradation_summary(
     pro_review_stats: dict[str, int] | None,
     trade_date: str,
     state: dict[str, str],
+    evidence_path: Path,
+    run_stamp: str,
 ) -> bool:
-    flash_failed = sum(1 for record in records if (record.get("diagnosis_meta") or {}).get("status") in {"failed_or_empty", "skipped_budget"})
+    flash_failed = sum(1 for record in records if (record.get("diagnosis_meta") or {}).get("status") == "failed_or_empty")
     pro_failed = 0 if pro_review_stats is None else int(pro_review_stats.get("failed", 0))
-    pro_skipped_budget = 0 if pro_review_stats is None else int(pro_review_stats.get("skipped_budget", 0))
     disagreements = 0 if pro_review_stats is None else int(pro_review_stats.get("disagreement", 0))
-    if flash_failed <= 0 and pro_failed <= 0 and pro_skipped_budget <= 0 and disagreements <= 0:
+    if flash_failed <= 0 and pro_failed <= 0 and disagreements <= 0:
         return False
     push_key = f"{trade_date}|intraday_watch_degradation|{datetime.now().strftime('%H%M')}"
     if push_key in state:
         return False
-    title = f"[WATCH·降级] 盘中哨兵复核异常 {trade_date}"
+    assist_signal = build_summary_assist_signal(
+        module="intraday_watch",
+        trading_day=trade_date,
+        reason_code="intraday_watch_degradation_summary",
+        human_reason="盘中复核链路出现降级或分歧",
+        source_chain=["intraday_watch_degradation", "model_review_status"],
+        evidence_path=evidence_path,
+        run_stamp=run_stamp,
+    )
+    if not summary_signal_is_accepted(assist_signal, trade_date, run_stamp, "degradation_summary"):
+        return False
+    title = f"[WATCH·降级] 盘中复核链路降级 {trade_date}"
+    content_lines = []
+    if flash_failed > 0:
+        content_lines.append(f"- Flash 失败: {flash_failed}")
+    if pro_failed > 0:
+        content_lines.append(f"- Pro 失败: {pro_failed}")
+    if disagreements > 0:
+        content_lines.append(f"- Flash/Pro 分歧: {disagreements}")
     content = (
-        f"## 盘中哨兵复核异常 {trade_date}\n\n"
-        f"- Flash 失败/预算跳过: {flash_failed}\n"
-        f"- Pro 失败: {pro_failed}\n"
-        f"- Pro 预算跳过: {pro_skipped_budget}\n"
-        f"- Flash/Pro 分歧: {disagreements}\n"
-        f"- 边界: 只读观察; 不产生 BUY/AUTO_PASS/交易动作\n"
+        f"## 盘中复核链路降级 {trade_date}\n\n"
+        f"{render_assist_card_block(assist_signal)}"
+        f"{chr(10).join(content_lines)}\n"
     )
     ok = push_wechat(title=title, content=content, module="intraday_watch", retry=True)
     if ok:
         state[push_key] = datetime.now().isoformat(timespec="seconds")
         print(f"[push] {title}")
     return bool(ok)
+
+
+def build_summary_assist_signal(
+    module: str,
+    trading_day: str,
+    reason_code: str,
+    human_reason: str,
+    source_chain: list[str],
+    evidence_path: Path,
+    run_stamp: str,
+) -> dict[str, Any]:
+    event_time = datetime.now().isoformat(timespec="seconds")
+    signal = {
+        "ts_event": event_time,
+        "ts_emit": event_time,
+        "trading_day": trading_day.replace("-", ""),
+        "session_phase": session_phase_from_event_time(event_time),
+        "symbol": "market",
+        "name": "批量摘要",
+        "current_price": None,
+        "change_pct": None,
+        "module": module,
+        "action_class": "INFO",
+        "severity": 0,
+        "confidence": 0.0,
+        "reason_code": reason_code,
+        "human_reason": human_reason,
+        "evidence": {
+            "data_freshness_sec": 0,
+            "source_chain": source_chain,
+            "fallback_used": False,
+            "non_trading_day": not is_trading_day(trading_day.replace("-", "")),
+            "snapshot_refs": [str(evidence_path)],
+        },
+        "conflicts_with": [],
+        "supersedes": [],
+        "expires_at": expires_at_from_event_time(event_time, 5),
+        "manual_action_required": False,
+        "shadow_or_assist": "assist",
+    }
+    signal["signal_id"] = f"{build_signal_id(signal)}_{run_stamp[-6:]}"
+    return signal
+
+
+def summary_signal_is_accepted(signal: dict[str, Any], trade_date: str, run_stamp: str, summary_name: str) -> bool:
+    output_path = ASSIST_DIR / f"{summary_name}_assist_{trade_date}_{run_stamp}.jsonl"
+    decision: FreshnessDecision = {
+        "trading_day": trade_date.replace("-", ""),
+        "is_trading_day": is_trading_day(trade_date.replace("-", "")),
+        "max_freshness_sec": 90,
+        "fallback_used": False,
+        "reason": f"{summary_name}_push_gate",
+    }
+    result = route_signals([signal], decision, output_path)
+    return str(signal["signal_id"]) in accepted_signal_ids(result)
 
 
 def numeric_or_zero(value: Any) -> float:
@@ -1391,6 +1478,7 @@ def push_alert_if_high_signal(
 
     w = record["watch_item"]
     a = record["alert"]
+    assist_signal = record.get("assist_signal") if isinstance(record.get("assist_signal"), dict) else {}
     redball = record.get("kpl_redball") or {}
     flash_diag = record.get("flash_diagnosis") or {}
     pro_diag = record.get("pro_review") or {}
@@ -1402,19 +1490,8 @@ def push_alert_if_high_signal(
 
     pct = a.get("pct_from_pre_close")
     pct_str = f"{pct:+.2f}%" if pct is not None else "n/a"
-    if diagnosis_meta.get("final_status") == "model_disagreement":
-        title_action = "WATCH·分歧"
-    elif diagnosis_meta.get("pro_review_status") in {"skipped_budget", "failed_or_empty"}:
-        title_action = "WATCH·降级"
-    elif diagnosis_meta.get("final_status") == "pro_confirmed" and action in actionable:
-        title_action = f"{action.upper()}·Pro"
-    elif action in actionable and conf is not None and conf >= min_conf:
-        title_action = f"{action.upper()}·Flash"
-    elif redball_boosted:
-        title_action = "WATCH·红球"
-    else:
-        title_action = "WATCH"
-    title = f"[{title_action}] {w.get('name','?')} {pct_str}"
+    action_class = str(assist_signal.get("action_class") or "WATCH")
+    title = f"[{action_class}] {w.get('name','?')} {pct_str}"
     redball_label = redball_signal_label(a, redball) if isinstance(redball, dict) else "红球未就绪:missing"
     redball_line = "- 红球: 未取得有效红球数据"
     if isinstance(redball, dict) and redball.get("ready"):
@@ -1428,12 +1505,12 @@ def push_alert_if_high_signal(
     if isinstance(flash_diag, dict) and flash_diag:
         flash_conf = flash_diag.get("confidence")
         flash_conf_text = f"{flash_conf:.2f}" if isinstance(flash_conf, (int, float)) else "n/a"
-        flash_line = f"- Flash: {flash_diag.get('action', '-')} {flash_conf_text}；{flash_diag.get('reason', '')}\n"
+        flash_line = f"- Flash复核: confidence={flash_conf_text}；{flash_diag.get('reason', '')}\n"
     pro_line = ""
     if isinstance(pro_diag, dict) and pro_diag:
         pro_conf = pro_diag.get("confidence")
         pro_conf_text = f"{pro_conf:.2f}" if isinstance(pro_conf, (int, float)) else "n/a"
-        pro_line = f"- Pro复核: {pro_diag.get('action', '-')} {pro_conf_text}；{pro_diag.get('reason', '')}\n"
+        pro_line = f"- Pro复核: confidence={pro_conf_text}；{pro_diag.get('reason', '')}\n"
     elif diagnosis_meta.get("pro_review_gate") or diagnosis_meta.get("pro_review_status"):
         pro_line = (
             f"- Pro复核: 未完成；status={diagnosis_meta.get('pro_review_status', 'not_triggered')}；"
@@ -1450,7 +1527,7 @@ def push_alert_if_high_signal(
         f"{opening_scenario_line(opening_scenario)}"
         f"\n"
         f"### 模型诊断\n"
-        f"- 动作: **{title_action}**\n"
+        f"{render_assist_card_block(assist_signal)}"
         f"{confidence_line}"
         f"{flash_line}"
         f"{pro_line}"
@@ -1474,6 +1551,174 @@ def push_alert_if_high_signal(
         state[push_key] = a["time"]
         print(f"[push] {title}")
     return bool(ok)
+
+
+def render_assist_card_block(signal: dict[str, Any]) -> str:
+    evidence = signal.get("evidence") if isinstance(signal.get("evidence"), dict) else {}
+    source_chain = evidence.get("source_chain") if isinstance(evidence.get("source_chain"), list) else []
+    snapshot_refs = evidence.get("snapshot_refs") if isinstance(evidence.get("snapshot_refs"), list) else []
+    source_text = " / ".join(str(item) for item in source_chain) or "missing"
+    refs_text = " / ".join(str(item) for item in snapshot_refs) or "missing"
+    freshness = evidence.get("data_freshness_sec", "missing")
+    fallback = evidence.get("fallback_used", "missing")
+    non_trading = evidence.get("non_trading_day", "missing")
+    return (
+        f"- action_class: **{signal.get('action_class', 'INFO')}**\n"
+        f"- freshness: {freshness}s; fallback={fallback}; non_trading_day={non_trading}\n"
+        f"- source_chain: {source_text}\n"
+        f"- expires_at: {signal.get('expires_at', 'missing')}\n"
+        f"- evidence_refs: {refs_text}\n"
+        f"- 人工边界: 仅提示人工复核，不自动交易\n"
+    )
+
+
+def build_intraday_assist_signal(record: dict[str, Any], trade_date: str, evidence_path: Path) -> dict[str, Any]:
+    watch_item = record["watch_item"]
+    alert = record["alert"]
+    diagnosis = record.get("diagnosis") or {}
+    diagnosis_meta = record.get("diagnosis_meta") or {}
+    action = str(diagnosis.get("action") or "").lower()
+    direction = action_direction(action)
+    event_time = str(alert.get("time") or "")
+    freshness_sec = freshness_seconds(event_time)
+    fallback_used = diagnosis_meta.get("final_status") in {"flash_only_degraded", "model_disagreement"} or diagnosis_meta.get("pro_review_status") in {"skipped_budget", "failed_or_empty", "skipped_quota"}
+    action_class = "WATCH"
+    severity = 1
+    manual_required = False
+    if direction == "risk":
+        action_class = "MANUAL_CONFIRM"
+        severity = 2
+        manual_required = True
+    elif diagnosis_meta.get("final_status") == "model_disagreement":
+        action_class = "MANUAL_CONFIRM"
+        severity = 2
+        manual_required = True
+    elif redball_boosted_push(record):
+        action_class = "WATCH"
+        severity = 1
+    if str(watch_item.get("source_family") or "") in {"s7_catalyst_shadow", "catalyst_hunter_shadow", "catalyst_hunter"} and action_class in {"MANUAL_CONFIRM", "REJECT", "RISK_BLOCK"}:
+        action_class = "WATCH"
+        severity = 1
+        manual_required = False
+    reason = str(diagnosis.get("reason") or redball_signal_label(alert, record.get("kpl_redball") or {}))[:80]
+    signal = {
+        "ts_event": iso_from_event_time(event_time),
+        "ts_emit": datetime.now().isoformat(timespec="seconds"),
+        "trading_day": trade_date.replace("-", ""),
+        "session_phase": session_phase_from_event_time(event_time),
+        "symbol": str(watch_item.get("ts_code") or ""),
+        "name": str(watch_item.get("name") or ""),
+        "current_price": alert.get("close"),
+        "change_pct": alert.get("pct_from_pre_close"),
+        "module": "intraday_watch",
+        "action_class": action_class,
+        "severity": severity,
+        "confidence": float(diagnosis.get("confidence") or 0.0),
+        "reason_code": f"intraday_{alert.get('category')}_{alert.get('sub_event')}",
+        "human_reason": reason or "盘中异动触发人工复核",
+        "evidence": {
+            "data_freshness_sec": freshness_sec,
+            "source_chain": source_chain_for_intraday(record),
+            "fallback_used": bool(fallback_used),
+            "non_trading_day": not is_trading_day(trade_date.replace("-", "")),
+            "snapshot_refs": [str(evidence_path)],
+        },
+        "conflicts_with": [],
+        "supersedes": [],
+        "expires_at": expires_at_from_event_time(event_time, 5),
+        "manual_action_required": manual_required,
+        "shadow_or_assist": "assist",
+    }
+    signal["signal_id"] = build_signal_id(signal)
+    return signal
+
+
+def prepare_intraday_assist_routes(
+    records: list[dict[str, Any]],
+    min_conf: float,
+    state: dict[str, str],
+    trade_date: str,
+    evidence_path: Path,
+    run_stamp: str,
+) -> set[str]:
+    raw_signals: list[dict[str, Any]] = []
+    record_by_id: dict[str, dict[str, Any]] = {}
+    for record in records:
+        if not should_push_signal(record, min_conf, state):
+            continue
+        signal = build_intraday_assist_signal(record, trade_date, evidence_path)
+        record["assist_signal"] = signal
+        raw_signals.append(signal)
+        record_by_id[str(signal["signal_id"])] = record
+    output_path = ASSIST_DIR / f"intraday_watch_assist_{trade_date}_{run_stamp}.jsonl"
+    decision: FreshnessDecision = {
+        "trading_day": trade_date.replace("-", ""),
+        "is_trading_day": is_trading_day(trade_date.replace("-", "")),
+        "max_freshness_sec": 90,
+        "fallback_used": False,
+        "reason": "intraday_watch_push_gate",
+    }
+    result = route_signals(raw_signals, decision, output_path)
+    ids = accepted_signal_ids(result)
+    for signal_id, record in record_by_id.items():
+        record["assist_gate_status"] = "accepted" if signal_id in ids else "blocked"
+    return ids
+
+
+def source_chain_for_intraday(record: dict[str, Any]) -> list[str]:
+    alert = record.get("alert") or {}
+    watch_item = record.get("watch_item") or {}
+    chain = [f"intraday_bar@{alert.get('time', '')}", f"watch_item@{watch_item.get('source_family', 'unknown')}"]
+    if isinstance(record.get("kpl_redball"), dict) and record["kpl_redball"].get("ready"):
+        chain.append(f"kpl_redball@{record['kpl_redball'].get('source', 'unknown')}")
+    if isinstance(record.get("opening_scenario"), dict) and record["opening_scenario"]:
+        chain.append("gemini_script_context")
+    return chain
+
+
+def iso_from_event_time(value: str) -> str:
+    try:
+        return datetime.fromisoformat(value).isoformat(timespec="seconds")
+    except ValueError:
+        try:
+            return datetime.strptime(value, "%Y-%m-%d %H:%M:%S").isoformat(timespec="seconds")
+        except ValueError:
+            return datetime.now().isoformat(timespec="seconds")
+
+
+def expires_at_from_event_time(value: str, minutes: int) -> str:
+    try:
+        event_dt = datetime.fromisoformat(iso_from_event_time(value))
+    except ValueError:
+        event_dt = datetime.now()
+    return (event_dt + pd.Timedelta(minutes=minutes)).isoformat(timespec="seconds")
+
+
+def freshness_seconds(value: str) -> int:
+    try:
+        event_dt = datetime.fromisoformat(iso_from_event_time(value))
+    except ValueError:
+        return 10**9
+    return max(0, int((datetime.now() - event_dt).total_seconds()))
+
+
+def session_phase_from_event_time(value: str) -> str:
+    try:
+        event_dt = datetime.fromisoformat(iso_from_event_time(value))
+    except ValueError:
+        return "after_close"
+    hhmm = event_dt.hour * 100 + event_dt.minute
+    if hhmm < 925:
+        return "pre_open"
+    if hhmm < 930:
+        return "call_auction"
+    if hhmm <= 1130:
+        return "am"
+    if hhmm < 1300:
+        return "noon"
+    if hhmm <= 1500:
+        return "pm"
+    return "after_close"
 
 
 def render_markdown(records: list[dict[str, Any]], trade_date: str) -> str:
@@ -1689,12 +1934,23 @@ def main() -> None:
     # 高信号 → 方糖推送
     if not args.no_push:
         before = dict(push_state)
+        accepted_assist_ids = prepare_intraday_assist_routes(
+            all_records,
+            args.push_min_conf,
+            push_state,
+            trade_date,
+            jsonl_path,
+            run_stamp,
+        )
         summary_pushed = False
         if args.push_watch_summary:
-            summary_pushed = push_catalyst_watch_summary(catalyst_watch_summaries, trade_date, push_state)
-        degradation_pushed = push_run_degradation_summary(all_records, pro_review_stats, trade_date, push_state)
+            summary_pushed = push_catalyst_watch_summary(catalyst_watch_summaries, trade_date, push_state, jsonl_path, run_stamp)
+        degradation_pushed = push_run_degradation_summary(all_records, pro_review_stats, trade_date, push_state, jsonl_path, run_stamp)
         pushed = 0
         for rec in all_records:
+            assist_signal = rec.get("assist_signal") if isinstance(rec.get("assist_signal"), dict) else {}
+            if assist_signal and str(assist_signal.get("signal_id")) not in accepted_assist_ids:
+                continue
             if push_alert_if_high_signal(rec, args.push_min_conf, push_state, dry_run=False):
                 pushed += 1
         if push_state != before:

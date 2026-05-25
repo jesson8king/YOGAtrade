@@ -21,6 +21,7 @@ import pandas as pd
 BASE_PATH = Path(__file__).resolve().parent
 TRACK_DIR = BASE_PATH / "track"
 URGENT_DIR = TRACK_DIR / "intraday_urgent"
+ASSIST_DIR = TRACK_DIR / "assist"
 LOG_PATH = BASE_PATH / "logs" / "intraday_urgent_sentinel.jsonl"
 PUSH_STATE_PATH = URGENT_DIR / "urgent_push_state.json"
 HEARTBEAT_PATH = URGENT_DIR / "heartbeat.jsonl"
@@ -30,9 +31,10 @@ if str(BASE_PATH) not in sys.path:
 if str(BASE_PATH / "factor_backtest") not in sys.path:
     sys.path.insert(0, str(BASE_PATH / "factor_backtest"))
 
-from jaeger_core import load_positions, push_wechat
+from jaeger_core import get_tushare_pro, is_trading_day, load_positions, push_wechat
+from yoga_assist_freshness_gate import FreshnessDecision
+from yoga_assist_signal_bus import accepted_signal_ids, build_signal_id, route_signals
 from intraday_watch import (
-    fetch_minute_bars,
     fetch_redball_summary,
     load_catalyst_shadow_watch_items,
     load_opening_scenario_context,
@@ -234,6 +236,7 @@ def make_event(
     vwap: float | None,
     redball: dict[str, Any],
     detail: str,
+    bar_mode: str,
 ) -> dict[str, Any]:
     previous_close = None if previous is None else numeric(previous.get("close"))
     close = numeric(latest.get("close")) or 0.0
@@ -252,6 +255,7 @@ def make_event(
         "event_type": event_type,
         "severity": severity,
         "detail": detail,
+        "bar_mode": bar_mode,
         "ref_price": ref_price,
         "close_at_fire": close,
         "pct_from_open": None if first_open <= 0 else round((close - first_open) / first_open * 100.0, 2),
@@ -293,27 +297,100 @@ def detect_events(candidate: dict[str, Any], bars: pd.DataFrame, cutoff: pd.Time
     entry_high = numeric(candidate.get("entry_zone_high"))
 
     if stop_loss is not None and close <= stop_loss and role in {"hold", "gemini", "watch"}:
-        events.append(make_event(candidate, "break_stop_loss", "risk", latest, previous, stop_loss, vwap, redball, "跌破止损/失效位"))
+        events.append(make_event(candidate, "break_stop_loss", "risk", latest, previous, stop_loss, vwap, redball, "跌破止损/失效位", "minute_window"))
     if abort_price is not None and close <= abort_price and source == "gemini_scenario":
-        events.append(make_event(candidate, "break_gemini_abort", "risk", latest, previous, abort_price, vwap, redball, "跌破 Gemini 剧本防守位"))
+        events.append(make_event(candidate, "break_gemini_abort", "risk", latest, previous, abort_price, vwap, redball, "跌破 Gemini 剧本防守位", "minute_window"))
     if support_low is not None and len(selected) >= 2 and source == "gemini_scenario":
         prev2_close = numeric(selected.iloc[-2].get("close"))
         if prev2_close is not None and close < support_low and prev2_close < support_low:
-            events.append(make_event(candidate, "break_support_two_bars", "risk", latest, previous, support_low, vwap, redball, "连续两根收在支撑下方"))
+            events.append(make_event(candidate, "break_support_two_bars", "risk", latest, previous, support_low, vwap, redball, "连续两根收在支撑下方", "minute_window"))
 
     vol_ma = float(selected["vol"].tail(8).iloc[:-1].mean()) if len(selected) >= 8 else 0.0
     last_vol = numeric(latest.get("vol")) or 0.0
     pct_chg = (close - prev_close) / prev_close * 100.0 if prev_close > 0 else 0.0
     vol_burst = vol_ma > 0 and last_vol / vol_ma >= VOL_BURST_RATIO
     if entry_high is not None and close > entry_high and vol_burst and pct_chg > 0 and role == "watch":
-        events.append(make_event(candidate, "breakout_entry_zone_high", "breakout", latest, previous, entry_high, vwap, redball, "放量突破观察区间上沿"))
+        events.append(make_event(candidate, "breakout_entry_zone_high", "breakout", latest, previous, entry_high, vwap, redball, "放量突破观察区间上沿", "minute_window"))
     if entry_low is not None and close < entry_low and vol_burst and pct_chg < 0 and role == "watch":
-        events.append(make_event(candidate, "break_entry_zone_low", "breakout", latest, previous, entry_low, vwap, redball, "放量跌破观察区间下沿"))
+        events.append(make_event(candidate, "break_entry_zone_low", "breakout", latest, previous, entry_low, vwap, redball, "放量跌破观察区间下沿", "minute_window"))
+    return events
+
+
+def bars_from_records(records: list[dict[str, Any]], ts_code: str) -> pd.DataFrame:
+    if not records:
+        return pd.DataFrame()
+    dataframe = pd.DataFrame(records).copy()
+    if "ts_code" not in dataframe.columns:
+        dataframe["ts_code"] = ts_code
+    if "time" not in dataframe.columns:
+        for column in ("trade_time", "datetime"):
+            if column in dataframe.columns:
+                dataframe["time"] = dataframe[column]
+                break
+    required = ["ts_code", "time", "open", "high", "low", "close", "vol", "amount"]
+    missing = [column for column in required if column not in dataframe.columns]
+    if missing:
+        raise KeyError(f"minute bars missing required columns: {missing}; columns={list(dataframe.columns)}; ts_code={ts_code}")
+    dataframe = dataframe[required].copy()
+    dataframe["ts_code"] = dataframe["ts_code"].astype(str).str.upper()
+    if ts_code:
+        dataframe = dataframe[dataframe["ts_code"] == ts_code].copy()
+    if dataframe.empty:
+        return pd.DataFrame()
+    dataframe["time"] = pd.to_datetime(dataframe["time"])
+    return dataframe.sort_values("time").reset_index(drop=True)
+
+
+def load_port_bars(ts_code: str, trade_date: str) -> pd.DataFrame:
+    port_path = TRACK_DIR / f"tushare_minute_price_volume_port_{trade_date}.json"
+    if not port_path.exists():
+        return pd.DataFrame()
+    data = read_json(port_path, {})
+    if not isinstance(data, dict):
+        return pd.DataFrame()
+    daily_bars = data.get("daily_bars")
+    if not isinstance(daily_bars, list):
+        return pd.DataFrame()
+    records = [row for row in daily_bars if isinstance(row, dict) and str(row.get("ts_code") or "").upper() == ts_code]
+    return bars_from_records(records, ts_code)
+
+
+def fetch_latest_snapshots(ts_codes: list[str], trade_date: str) -> dict[str, pd.Series]:
+    if trade_date != datetime.now().strftime("%Y%m%d"):
+        return {}
+    if not ts_codes:
+        return {}
+    pro = get_tushare_pro()
+    dataframe = pro.rt_min(ts_code=",".join(ts_codes), freq="1MIN")
+    if dataframe is None or dataframe.empty:
+        return {}
+    bars = bars_from_records(dataframe.to_dict(orient="records"), "")
+    snapshots: dict[str, pd.Series] = {}
+    for ts_code, group in bars.groupby("ts_code"):
+        snapshots[str(ts_code)] = group.sort_values("time").iloc[-1]
+    return snapshots
+
+
+def detect_latest_risk_events(candidate: dict[str, Any], latest: pd.Series, redball: dict[str, Any]) -> list[dict[str, Any]]:
+    close = numeric(latest.get("close"))
+    if close is None:
+        return []
+    events: list[dict[str, Any]] = []
+    source = str(candidate.get("source_family") or "")
+    stop_loss = numeric(candidate.get("stop_loss"))
+    abort_price = numeric(candidate.get("abort_price"))
+    support_low = numeric(candidate.get("support_low"))
+    if stop_loss is not None and close <= stop_loss:
+        events.append(make_event(candidate, "break_stop_loss", "risk", latest, None, stop_loss, None, redball, "跌破止损/失效位", "latest_snapshot"))
+    if abort_price is not None and close <= abort_price and source == "gemini_scenario":
+        events.append(make_event(candidate, "break_gemini_abort", "risk", latest, None, abort_price, None, redball, "跌破 Gemini 剧本防守位", "latest_snapshot"))
+    if support_low is not None and close < support_low and source == "gemini_scenario":
+        events.append(make_event(candidate, "break_support_latest", "risk", latest, None, support_low, None, redball, "最新快照跌破 Gemini 支撑位", "latest_snapshot"))
     return events
 
 
 def event_cooldown_minutes(event_type: str) -> int:
-    if event_type in {"break_stop_loss", "break_gemini_abort", "break_support_two_bars"}:
+    if event_type in {"break_stop_loss", "break_gemini_abort", "break_support_two_bars", "break_support_latest"}:
         return STOP_COOLDOWN_MINUTES
     return BREAKOUT_COOLDOWN_MINUTES
 
@@ -352,6 +429,7 @@ def select_push_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         "break_stop_loss": 5,
         "break_gemini_abort": 5,
         "break_support_two_bars": 4,
+        "break_support_latest": 3,
         "breakout_entry_zone_high": 2,
         "break_entry_zone_low": 2,
     }
@@ -389,6 +467,7 @@ def event_title(event: dict[str, Any]) -> str:
         "break_stop_loss": "破位",
         "break_gemini_abort": "失守剧本",
         "break_support_two_bars": "失守支撑",
+        "break_support_latest": "失守支撑",
         "breakout_entry_zone_high": "催化突破",
         "break_entry_zone_low": "催化失效",
     }.get(str(event["event_type"]), "紧急")
@@ -397,18 +476,39 @@ def event_title(event: dict[str, Any]) -> str:
 
 def event_content(event: dict[str, Any]) -> str:
     gemini = event.get("gemini") if isinstance(event.get("gemini"), dict) else {}
+    price_move_label = "开盘后" if event.get("bar_mode") == "minute_window" else "本分钟"
+    assist_signal = event.get("assist_signal") if isinstance(event.get("assist_signal"), dict) else {}
     return "\n".join([
         f"## {event.get('name') or ''} ({event['ts_code']})",
         f"- 时间: {event['fire_time']}",
+        render_assist_card_block(assist_signal),
         f"- 紧急事件: {event['detail']}",
-        f"- 当前价: {event['close_at_fire']:.2f} (开盘后 {pct_text(event.get('pct_from_open'))}; 较上一根 {pct_text(event.get('pct_chg_intra'))})",
+        f"- 当前价: {event['close_at_fire']:.2f} ({price_move_label} {pct_text(event.get('pct_from_open'))}; 较上一根 {pct_text(event.get('pct_chg_intra'))})",
+        f"- 数据模式: {event.get('bar_mode')}",
         f"- 关键位: 止损 {event.get('stop_loss') or '—'} | 防守 {event.get('support_low') or event.get('abort_price') or '—'} | 区间 {event.get('entry_zone') or '—'} | VWAP {event.get('vwap_at_fire') or '—'}",
         f"- 池子: {event.get('role')} <- {event.get('source_family')}",
         f"- Gemini剧本: {gemini_line(gemini)}",
         f"- S7 shadow: {'有' if event.get('source_family') == 's7_catalyst_shadow' else '—'}",
         f"- 红球: {event.get('redball_band') or '—'}/{event.get('redball_trend') or '—'} (健康分 {event.get('redball_score') or '—'})",
-        "- 建议: 紧急观察；等下一个 checkpoint 复核",
-        "- 边界: 只读观察，不自动交易；不进入自动买卖或自动通过链路",
+        "- 人工边界: 仅提示人工复核，不自动交易；不进入自动买卖或自动通过链路",
+    ])
+
+
+def render_assist_card_block(signal: dict[str, Any]) -> str:
+    evidence = signal.get("evidence") if isinstance(signal.get("evidence"), dict) else {}
+    source_chain = evidence.get("source_chain") if isinstance(evidence.get("source_chain"), list) else []
+    snapshot_refs = evidence.get("snapshot_refs") if isinstance(evidence.get("snapshot_refs"), list) else []
+    source_text = " / ".join(str(item) for item in source_chain) or "missing"
+    refs_text = " / ".join(str(item) for item in snapshot_refs) or "missing"
+    freshness = evidence.get("data_freshness_sec", "missing")
+    fallback = evidence.get("fallback_used", "missing")
+    non_trading = evidence.get("non_trading_day", "missing")
+    return "\n".join([
+        f"- action_class: **{signal.get('action_class', 'INFO')}**",
+        f"- freshness: {freshness}s; fallback={fallback}; non_trading_day={non_trading}",
+        f"- source_chain: {source_text}",
+        f"- expires_at: {signal.get('expires_at', 'missing')}",
+        f"- evidence_refs: {refs_text}",
     ])
 
 
@@ -433,6 +533,128 @@ def push_events(events: list[dict[str, Any]], state: dict[str, str]) -> int:
     return pushed
 
 
+def build_urgent_assist_signal(event: dict[str, Any], trade_date: str, evidence_path: Path) -> dict[str, Any]:
+    action_class = "MANUAL_CONFIRM" if event.get("severity") == "risk" else "WATCH"
+    fire_time = str(event.get("fire_time") or "")
+    signal = {
+        "ts_event": iso_from_fire_time(fire_time),
+        "ts_emit": datetime.now().isoformat(timespec="seconds"),
+        "trading_day": trade_date.replace("-", ""),
+        "session_phase": session_phase_from_fire_time(fire_time),
+        "symbol": str(event.get("ts_code") or ""),
+        "name": str(event.get("name") or ""),
+        "current_price": event.get("close_at_fire"),
+        "change_pct": event.get("pct_from_open"),
+        "module": "urgent_sentinel",
+        "action_class": action_class,
+        "severity": 2 if action_class == "MANUAL_CONFIRM" else 1,
+        "confidence": confidence_for_event(event),
+        "reason_code": f"urgent_{event.get('event_type')}",
+        "human_reason": str(event.get("detail") or "盘中急迫事件触发人工复核")[:80],
+        "evidence": {
+            "data_freshness_sec": freshness_seconds(fire_time),
+            "source_chain": source_chain_for_event(event),
+            "fallback_used": event.get("bar_mode") == "latest_snapshot",
+            "non_trading_day": not is_trading_day(trade_date.replace("-", "")),
+            "snapshot_refs": [str(evidence_path)],
+        },
+        "conflicts_with": [],
+        "supersedes": [],
+        "expires_at": expires_at_from_fire_time(fire_time, 5),
+        "manual_action_required": action_class == "MANUAL_CONFIRM",
+        "shadow_or_assist": "assist",
+    }
+    signal["signal_id"] = build_signal_id(signal)
+    return signal
+
+
+def route_urgent_assist_events(events: list[dict[str, Any]], trade_date: str, output_path: Path) -> set[str]:
+    raw_signals: list[dict[str, Any]] = []
+    event_by_id: dict[str, dict[str, Any]] = {}
+    for event in events:
+        signal = build_urgent_assist_signal(event, trade_date, output_path)
+        event["assist_signal"] = signal
+        raw_signals.append(signal)
+        event_by_id[str(signal["signal_id"])] = event
+    decision: FreshnessDecision = {
+        "trading_day": trade_date.replace("-", ""),
+        "is_trading_day": is_trading_day(trade_date.replace("-", "")),
+        "max_freshness_sec": 90,
+        "fallback_used": False,
+        "reason": "urgent_sentinel_push_gate",
+    }
+    result = route_signals(raw_signals, decision, output_path)
+    ids = accepted_signal_ids(result)
+    for signal_id, event in event_by_id.items():
+        event["assist_gate_status"] = "accepted" if signal_id in ids else "blocked"
+    return ids
+
+
+def source_chain_for_event(event: dict[str, Any]) -> list[str]:
+    chain = [f"{event.get('bar_mode', 'unknown')}@{event.get('fire_time', '')}"]
+    source_family = str(event.get("source_family") or "")
+    if source_family:
+        chain.append(f"candidate_source@{source_family}")
+    if event.get("redball_band"):
+        chain.append("kpl_redball_context")
+    if isinstance(event.get("gemini"), dict) and event["gemini"]:
+        chain.append("gemini_script_context")
+    return chain
+
+
+def confidence_for_event(event: dict[str, Any]) -> float:
+    if event.get("event_type") in {"break_stop_loss", "break_gemini_abort"}:
+        return 0.8
+    if event.get("event_type") in {"break_support_two_bars", "break_support_latest"}:
+        return 0.72
+    return 0.62
+
+
+def iso_from_fire_time(value: str) -> str:
+    try:
+        return datetime.fromisoformat(value).isoformat(timespec="seconds")
+    except ValueError:
+        try:
+            return datetime.strptime(value, "%Y-%m-%d %H:%M:%S").isoformat(timespec="seconds")
+        except ValueError:
+            return datetime.now().isoformat(timespec="seconds")
+
+
+def expires_at_from_fire_time(value: str, minutes: int) -> str:
+    try:
+        event_dt = datetime.fromisoformat(iso_from_fire_time(value))
+    except ValueError:
+        event_dt = datetime.now()
+    return (event_dt + timedelta(minutes=minutes)).isoformat(timespec="seconds")
+
+
+def freshness_seconds(value: str) -> int:
+    try:
+        event_dt = datetime.fromisoformat(iso_from_fire_time(value))
+    except ValueError:
+        return 10**9
+    return max(0, int((datetime.now() - event_dt).total_seconds()))
+
+
+def session_phase_from_fire_time(value: str) -> str:
+    try:
+        event_dt = datetime.fromisoformat(iso_from_fire_time(value))
+    except ValueError:
+        return "after_close"
+    hhmm = event_dt.hour * 100 + event_dt.minute
+    if hhmm < 925:
+        return "pre_open"
+    if hhmm < 930:
+        return "call_auction"
+    if hhmm <= 1130:
+        return "am"
+    if hhmm < 1300:
+        return "noon"
+    if hhmm <= 1500:
+        return "pm"
+    return "after_close"
+
+
 def recent_heartbeat_failures() -> int:
     if not HEARTBEAT_PATH.exists():
         return 0
@@ -453,13 +675,26 @@ def push_failure_if_needed(heartbeat: dict[str, Any], state: dict[str, str]) -> 
     key = f"{heartbeat['date']}|urgent_sentinel_failure"
     if key in state:
         return False
+    assist_signal = build_failure_assist_signal(heartbeat)
+    assist_path = ASSIST_DIR / f"urgent_sentinel_failure_assist_{heartbeat['date']}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.jsonl"
+    decision: FreshnessDecision = {
+        "trading_day": str(heartbeat["date"]).replace("-", ""),
+        "is_trading_day": is_trading_day(str(heartbeat["date"]).replace("-", "")),
+        "max_freshness_sec": 90,
+        "fallback_used": False,
+        "reason": "urgent_sentinel_failure_push_gate",
+    }
+    result = route_signals([assist_signal], decision, assist_path)
+    if str(assist_signal["signal_id"]) not in accepted_signal_ids(result):
+        return False
     title = "[URGENT·哨兵失联] 紧急事件哨兵连续失败"
     content = (
         f"## 紧急事件哨兵连续失败\n\n"
+        f"{render_assist_card_block(assist_signal)}\n"
         f"- 日期: {heartbeat['date']}\n"
         f"- 连续失败阈值: {FAILURE_ALERT_THRESHOLD}\n"
         f"- 本轮错误: {heartbeat.get('errors')}\n"
-        f"- 边界: 只读观察，不自动交易\n"
+        f"- 人工边界: 仅提示人工复核，不自动交易\n"
     )
     ok = push_wechat(title=title, content=content, module="IntradayUrgentSentinel", retry=True)
     if ok:
@@ -467,10 +702,46 @@ def push_failure_if_needed(heartbeat: dict[str, Any], state: dict[str, str]) -> 
     return bool(ok)
 
 
+def build_failure_assist_signal(heartbeat: dict[str, Any]) -> dict[str, Any]:
+    event_time = datetime.now().isoformat(timespec="seconds")
+    trade_date = str(heartbeat.get("date") or datetime.now().strftime("%Y%m%d")).replace("-", "")
+    signal = {
+        "ts_event": event_time,
+        "ts_emit": event_time,
+        "trading_day": trade_date,
+        "session_phase": session_phase_from_fire_time(event_time),
+        "symbol": "system",
+        "name": "紧急哨兵故障",
+        "current_price": None,
+        "change_pct": None,
+        "module": "urgent_sentinel",
+        "action_class": "RISK_BLOCK",
+        "severity": 4,
+        "confidence": 1.0,
+        "reason_code": "sentinel_heartbeat_failure",
+        "human_reason": "紧急事件哨兵连续失败",
+        "evidence": {
+            "data_freshness_sec": 0,
+            "source_chain": ["urgent_sentinel_heartbeat", "scheduler_heartbeat"],
+            "fallback_used": True,
+            "non_trading_day": not is_trading_day(trade_date),
+            "snapshot_refs": [str(HEARTBEAT_PATH)],
+        },
+        "conflicts_with": [],
+        "supersedes": [],
+        "expires_at": expires_at_from_fire_time(event_time, 5),
+        "manual_action_required": True,
+        "shadow_or_assist": "assist",
+    }
+    signal["signal_id"] = build_signal_id(signal)
+    return signal
+
+
 def run_once(args: argparse.Namespace) -> dict[str, Any]:
     trade_date = normalize_date(str(args.date))
     cutoff = cutoff_timestamp(trade_date, str(args.cutoff_time or ""))
     state = load_push_state()
+    run_stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     heartbeat: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "generated_at": now_iso(),
@@ -482,22 +753,41 @@ def run_once(args: argparse.Namespace) -> dict[str, Any]:
         "event_count": 0,
         "push_candidate_count": 0,
         "pushed_count": 0,
+        "missing_bar_count": 0,
+        "latest_snapshot_count": 0,
+        "degraded_latest_only_count": 0,
         "errors": [],
     }
     all_events: list[dict[str, Any]] = []
     try:
         candidates = load_candidates(trade_date)
         heartbeat["candidate_count"] = len(candidates)
+        try:
+            latest_snapshots = fetch_latest_snapshots([str(row["ts_code"]) for row in candidates], trade_date)
+            heartbeat["latest_snapshot_count"] = len(latest_snapshots)
+        except Exception as exc:
+            latest_snapshots = {}
+            heartbeat["errors"].append({"type": type(exc).__name__, "message": str(exc), "scope": "latest_snapshots"})
         for candidate in candidates:
             try:
-                bars = fetch_minute_bars(str(candidate["ts_code"]), trade_date)
+                ts_code = str(candidate["ts_code"])
+                bars = load_port_bars(ts_code, trade_date)
                 selected = select_closed_bars(bars, cutoff)
-                if selected.empty:
+                if not selected.empty:
+                    heartbeat["scanned_count"] += 1
+                    alert_time = pd.Timestamp(selected.iloc[-1]["time"])
+                    redball = fetch_redball_summary(ts_code, trade_date, alert_time, False)
+                    all_events.extend(detect_events(candidate, selected, cutoff, redball))
+                    continue
+                latest = latest_snapshots.get(ts_code)
+                if latest is None:
+                    heartbeat["missing_bar_count"] += 1
                     continue
                 heartbeat["scanned_count"] += 1
-                alert_time = pd.Timestamp(selected.iloc[-1]["time"])
-                redball = fetch_redball_summary(str(candidate["ts_code"]), trade_date, alert_time, trade_date == datetime.now().strftime("%Y%m%d"))
-                all_events.extend(detect_events(candidate, selected, cutoff, redball))
+                heartbeat["degraded_latest_only_count"] += 1
+                alert_time = pd.Timestamp(latest["time"])
+                redball = fetch_redball_summary(ts_code, trade_date, alert_time, False)
+                all_events.extend(detect_latest_risk_events(candidate, latest, redball))
             except Exception as exc:
                 heartbeat["errors"].append({
                     "ts_code": candidate.get("ts_code"),
@@ -514,8 +804,16 @@ def run_once(args: argparse.Namespace) -> dict[str, Any]:
         ready_events = apply_cooldown(all_events, state)
         push_events_selected = select_push_events(ready_events)
         heartbeat["push_candidate_count"] = len(push_events_selected)
+        accepted_assist_ids: set[str] = set()
+        if bool(args.write) or bool(args.push):
+            assist_path = ASSIST_DIR / f"urgent_sentinel_assist_{trade_date}_{run_stamp}.jsonl"
+            accepted_assist_ids = route_urgent_assist_events(push_events_selected, trade_date, assist_path)
         if bool(args.push):
-            heartbeat["pushed_count"] = push_events(push_events_selected, state)
+            routed_events = [
+                event for event in push_events_selected
+                if str((event.get("assist_signal") or {}).get("signal_id")) in accepted_assist_ids
+            ]
+            heartbeat["pushed_count"] = push_events(routed_events, state)
         for event in push_events_selected:
             event["selected_for_push"] = True
     except Exception as exc:
@@ -523,7 +821,6 @@ def run_once(args: argparse.Namespace) -> dict[str, Any]:
         heartbeat["errors"].append({"type": type(exc).__name__, "message": str(exc)})
 
     if bool(args.write):
-        run_stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         output_path = URGENT_DIR / f"urgent_{trade_date}_{run_stamp}.jsonl"
         for event in all_events:
             append_jsonl(output_path, event)
