@@ -19,6 +19,7 @@ from final_review_brain import (
     _post_review_request,
 )
 from yoga_data_harbor_daily_review import OUTPUT_PATH, TRACK_PATH, atomic_write_text, iso_date, resolve_date_key
+from yoga_review_trust import assert_review_output_allowed, scan_forbidden_review_output
 
 
 SCHEMA_VERSION = "data_harbor_55_analysis_v1"
@@ -68,6 +69,7 @@ class EvidenceDigest(TypedDict):
     close_summary: list[str]
     diffusion_focus: list[str]
     minute_rhythm: list[str]
+    position_context: list[str]
     data_health: list[str]
 
 
@@ -526,13 +528,41 @@ def build_evidence_digest(payload: dict[str, Any]) -> EvidenceDigest:
                 f"{label} {start_time}-{end_time} 涨跌={return_pct or '未知'} 量能={amount_total or '未知'} 判断={interpretation or '证据不足'}"
             )
 
+    position_context = build_position_context_lines(payload)
     data_health = [str(item) for item in payload.get("data_health_lines", [])[:3]]
     return {
         "close_summary": close_summary[:3],
         "diffusion_focus": diffusion_focus[:3],
         "minute_rhythm": minute_rhythm[:3],
+        "position_context": position_context[:5],
         "data_health": data_health,
     }
+
+
+def build_position_context_lines(payload: dict[str, Any]) -> list[str]:
+    position_section = normalize_object_like(payload.get("position_section", {}))
+    if position_section.get("enabled") is not True:
+        return []
+    items = normalize_object_list(position_section.get("items", []))
+    if not items:
+        return []
+    trust_level = str(position_section.get("trust_level", "unknown"))
+    source_trade_date = str(position_section.get("source_trade_date", "unknown"))
+    lines: list[str] = [f"账户持仓快照 trust={trust_level} date={source_trade_date} read_only=true"]
+    for item in items[:4]:
+        name = str(item.get("name", "未命名")).strip()
+        code = str(item.get("code", "")).strip()
+        quantity = safe_float_value(item.get("quantity", 0))
+        cost_price = safe_float_value(item.get("cost_price", 0))
+        current_price = safe_float_value(item.get("current_price", 0))
+        floating_pnl = safe_float_value(item.get("floating_pnl", 0))
+        floating_pnl_pct = safe_float_value(item.get("floating_pnl_pct", 0))
+        if name:
+            lines.append(
+                f"{name} {code} 持仓={quantity:.0f} 成本={cost_price:.3f} 现价={current_price:.3f} "
+                f"浮盈={floating_pnl:.2f} pct={floating_pnl_pct:+.3f}%"
+            )
+    return lines
 
 
 def build_compact_brief(payload: dict[str, Any]) -> dict[str, Any]:
@@ -580,6 +610,7 @@ def build_compact_brief(payload: dict[str, Any]) -> dict[str, Any]:
         "market_strength": market_strength,
         "top_sectors": top_sector_rows,
         "evidence_digest": build_evidence_digest(payload),
+        "position_context": build_position_context_lines(payload),
         "continuation": continuation_rows,
         "samples": sample_rows,
         "scenarios": scenario_rows,
@@ -609,11 +640,12 @@ def compact_brief_text(payload: dict[str, Any]) -> str:
     close_text = " ; ".join(digest["close_summary"]) or "none"
     diffusion_text = " ; ".join(digest["diffusion_focus"]) or "none"
     minute_text = " ; ".join(digest["minute_rhythm"]) or "none"
+    position_text = " ; ".join(digest["position_context"]) or "none"
     health_text = " ; ".join(digest["data_health"]) or "none"
     return (
         f"stage={brief['stage']} degradation={brief['degradation_level']} baseline_ready={brief['baseline_ready']} "
         f"market={market_strength['label']} score={market_strength['score']:.1f} drivers={driver_text} "
-        f"close_summary={close_text} diffusion={diffusion_text} minute_rhythm={minute_text} data_health={health_text} "
+        f"close_summary={close_text} diffusion={diffusion_text} minute_rhythm={minute_text} account_positions={position_text} data_health={health_text} "
         f"top_sectors={sector_text} continuation={continuation_text} "
         f"samples={sample_text} scenarios={scenario_text} warnings={warning_text}"
     )
@@ -629,7 +661,7 @@ def build_prompt(context: Evening55Context) -> str:
         "{\n"
         '  "market_read": {"label": "强|中性|弱|证据不足", "score": 0-100, "drivers": ["..."], '
         '"conclusion": "strong_continuation_candidate|selective_continuation_only|no_strong_continuation_claim|risk_only"},\n'
-        '  "evidence_digest": {"close_summary": ["..."], "diffusion_focus": ["..."], "minute_rhythm": ["..."], "data_health": ["..."]},\n'
+        '  "evidence_digest": {"close_summary": ["..."], "diffusion_focus": ["..."], "minute_rhythm": ["..."], "position_context": ["..."], "data_health": ["..."]},\n'
         '  "continuation_judgments": [\n'
         '    {"name": "...", "classification": "continuation_candidate|divergence_candidate|risk_candidate", '
         '"confidence": 0-1, "priority": "primary_watch|bridge_watch|risk_watch", '
@@ -647,10 +679,11 @@ def build_prompt(context: Evening55Context) -> str:
         "要求:\n"
         "1. 只使用给定证据，不要虚构额外数据。\n"
         "2. 如果市场偏弱或证据退化，明确收缩判断，不给强延续，但仍要保留完整复盘分析，不要把 continuation_judgments 清空。\n"
-        "3. evidence_digest 要把收盘结构、扩散方向、分钟节奏、数据健康各压成 1-3 条短句。\n"
+        "3. evidence_digest 要把收盘结构、扩散方向、分钟节奏、账户持仓快照、数据健康各压成 1-3 条短句。\n"
         "4. continuation_judgments 最多 3 条，key_samples 最多 2 条，risk_controls 4-6 条。\n"
         "5. drivers / positive_evidence / negative_evidence / checkpoints 用简洁中文短句。\n"
-        "6. blocked_paths 不要写进返回内容，动作边界由系统外层固定处理。"
+        "6. blocked_paths 不要写进返回内容，动作边界由系统外层固定处理。\n"
+        "7. 禁止使用任何交易动作词，例如止损、止盈、加仓、减仓、清仓、入场、出场、买入、卖出、BUY、SELL、broker、order。"
     )
 
 
@@ -861,6 +894,7 @@ def build_analysis(context: Evening55Context) -> Evening55Output:
         "close_summary": normalize_string_list(evidence_digest_payload.get("close_summary", [])),
         "diffusion_focus": normalize_string_list(evidence_digest_payload.get("diffusion_focus", [])),
         "minute_rhythm": normalize_string_list(evidence_digest_payload.get("minute_rhythm", [])),
+        "position_context": normalize_string_list(evidence_digest_payload.get("position_context", [])),
         "data_health": normalize_string_list(evidence_digest_payload.get("data_health", [])),
     }
     continuation_judgments = [
@@ -874,6 +908,8 @@ def build_analysis(context: Evening55Context) -> Evening55Output:
         market_read = fallback_market_read(context.payload)
     if not any(evidence_digest.values()):
         evidence_digest = build_evidence_digest(context.payload)
+    if not evidence_digest["position_context"]:
+        evidence_digest["position_context"] = build_position_context_lines(context.payload)[:5]
     if not continuation_judgments:
         continuation_judgments = fallback_continuation(context.payload)
     if not key_samples:
@@ -916,7 +952,7 @@ def build_analysis(context: Evening55Context) -> Evening55Output:
     if input_warnings:
         risk_controls = risk_controls + input_warnings
 
-    return {
+    output: Evening55Output = {
         "schema_version": SCHEMA_VERSION,
         "date": context.date_key,
         "generated_at": context.generated_at,
@@ -943,6 +979,23 @@ def build_analysis(context: Evening55Context) -> Evening55Output:
         "risk_controls": risk_controls,
         "input_warnings": input_warnings,
     }
+    free_text_payload = {
+        "market_read": output["market_read"],
+        "evidence_digest": output["evidence_digest"],
+        "continuation_judgments": output["continuation_judgments"],
+        "key_samples": output["key_samples"],
+        "next_day_checkpoints": output["next_day_checkpoints"],
+        "risk_controls": output["risk_controls"],
+        "input_warnings": output["input_warnings"],
+    }
+    forbidden_hits = scan_forbidden_review_output(json.dumps(free_text_payload, ensure_ascii=False))
+    if forbidden_hits:
+        return deterministic_observation_output(
+            context,
+            f"structured model output contains {len(forbidden_hits)} forbidden review term(s)",
+            actual_model or "deterministic_fallback",
+        )
+    return output
 
 
 def render_markdown(output: Evening55Output) -> str:
@@ -971,7 +1024,7 @@ def render_markdown(output: Evening55Output) -> str:
     lines.append(f"- 定性依据：{' ; '.join(output['market_read']['drivers']) or '证据不足。'}")
     if output["abstain_reason"]:
         lines.append(f"- 弃权原因：{'；'.join(output['abstain_reason'])}")
-    lines.append("- 动作边界：本分析只用于次日观察和验证，不接入 `BUY / AUTO_PASS / AI Gate / stock_pipeline`。")
+    lines.append("- 动作边界：本分析只用于次日观察和验证，不接入交易动作、自动放行、AI闸门或选股管线。")
     lines.append("")
     lines.append("## 证据摘要")
     for row in output["evidence_digest"]["close_summary"]:
@@ -980,6 +1033,8 @@ def render_markdown(output: Evening55Output) -> str:
         lines.append(f"- 扩散方向：{row}")
     for row in output["evidence_digest"]["minute_rhythm"]:
         lines.append(f"- 分钟节奏：{row}")
+    for row in output["evidence_digest"]["position_context"]:
+        lines.append(f"- 持仓快照：{row}")
     for row in output["evidence_digest"]["data_health"]:
         lines.append(f"- 数据健康：{row}")
     if not any(output["evidence_digest"].values()):
@@ -1012,7 +1067,9 @@ def render_markdown(output: Evening55Output) -> str:
     lines.append("## 风险控制")
     for row in output["risk_controls"]:
         lines.append(f"- {row}")
-    return "\n".join(lines)
+    markdown_text = "\n".join(lines)
+    assert_review_output_allowed(markdown_text)
+    return markdown_text
 
 
 def push_title(date_key: str) -> str:
@@ -1052,6 +1109,13 @@ def compact_push_body(output: Evening55Output, paths: dict[str, str]) -> str:
                 f"确认={row['confirm_condition']}；失效={row['invalidate_condition']}"
             )
 
+    position_context = output.get("evidence_digest", {}).get("position_context", [])
+    if position_context:
+        lines.append("")
+        lines.append("## 持仓快照")
+        for row in position_context[:3]:
+            lines.append(f"- {row}")
+
     checkpoints = output.get("next_day_checkpoints", [])
     if checkpoints:
         lines.append("")
@@ -1069,9 +1133,12 @@ def compact_push_body(output: Evening55Output, paths: dict[str, str]) -> str:
     lines.append("")
     lines.append(f"完整报告：{paths['markdown_path']}")
     body = "\n".join(lines)
+    assert_review_output_allowed(body)
     if len(body) <= 1800:
         return body
-    return f"{body[:1700].rstrip()}\n\n内容较长，完整报告：{paths['markdown_path']}"
+    compact_body = f"{body[:1700].rstrip()}\n\n内容较长，完整报告：{paths['markdown_path']}"
+    assert_review_output_allowed(compact_body)
+    return compact_body
 
 
 def write_outputs(output: Evening55Output, markdown_text: str) -> dict[str, str]:

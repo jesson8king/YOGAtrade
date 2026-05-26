@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 from dataclasses import dataclass
 from datetime import datetime
@@ -53,6 +54,13 @@ THEME_ALIAS_GROUPS: dict[str, tuple[str, ...]] = {
     "军工": ("军工",),
 }
 GENERIC_THEME_TOKENS = {"创业板", "科技成长", "券商", "基金", "etf", "科创板"}
+ALLOWED_POSITION_SCRIPT_FIELDS: tuple[str, ...] = (
+    "stock_name",
+    "name",
+    "wyckoff_phase",
+    "support",
+    "resistance",
+)
 
 
 class IntradayAlertRow(TypedDict):
@@ -119,6 +127,37 @@ class MiddayTrackedWindow(TypedDict):
     interpretation: str
     noon_window_complete: bool
     after_close_replay: bool
+    quantity: int
+    recent_weighted_buy_price: float
+    price_label: str
+    source_path: str
+    source_trade_date: str
+    script_covered: bool
+    script_source_path: str
+    script_note: str
+
+
+class UserConfirmedPosition(TypedDict):
+    code: str
+    name: str
+    quantity: int
+    recent_weighted_buy_price: float
+    price_label: str
+    source_path: str
+    source_trade_date: str
+    script_covered: bool
+    script_source_path: str
+    script_note: str
+
+
+class ManualExecutionFill(TypedDict):
+    trade_date: str
+    fill_time: str
+    code: str
+    name: str
+    signed_quantity: int
+    fill_price: float
+    sequence: str
 
 
 class MiddayPaths(TypedDict):
@@ -144,6 +183,16 @@ class MiddayMarketEcology(TypedDict):
     kpl_http_live: bool
     kpl_http_success_ratio: str
     kpl_cutoff_after_morning_close: bool
+
+
+class KplExecutionPhaseRow(TypedDict):
+    phase: str
+    generated_at: str
+    top_code: str
+    top_name: str
+    top_phase_score: float
+    candidate_count: int
+    pushed_count: int
 
 
 class ThemeAccumulator(TypedDict):
@@ -546,6 +595,280 @@ def code_name_map(context: MiddayContext, extra: MiddayExtraArtifacts) -> dict[s
     return {"510300.SH": "沪深300"}
 
 
+def read_jsonl_rows(path: Path, source_id: str) -> list[dict[str, Any]]:
+    assert_review_input_allowed(path, source_id)
+    if not path.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    with path.open("r", encoding="utf-8") as file_obj:
+        for line in file_obj:
+            text = line.strip()
+            if not text:
+                continue
+            payload = json.loads(text)
+            if isinstance(payload, dict):
+                rows.append(payload)
+    return rows
+
+
+def historical_manual_truth_paths(date_key: str) -> list[Path]:
+    candidates: list[tuple[str, Path]] = []
+    for path in sorted(TRACK_PATH.glob("manual_execution_truth_*.jsonl")):
+        rows = read_jsonl_rows(path, "manual_execution_truth")
+        row_dates = [str(row.get("trade_date", "")) for row in rows if str(row.get("trade_date", ""))]
+        if not row_dates:
+            continue
+        trade_date = max(row_dates)
+        if trade_date < date_key:
+            candidates.append((trade_date, path))
+    ordered = sorted(candidates, key=lambda item: (item[0], str(item[1])))
+    return [path for _, path in ordered]
+
+
+def latest_manual_position_snapshot(date_key: str) -> Path | None:
+    candidates: list[tuple[str, Path]] = []
+    for path in sorted(TRACK_PATH.glob("manual_position_snapshot_*.json")):
+        payload = load_track_json(path)
+        snapshot_date = str(payload.get("snapshot_date", ""))
+        if snapshot_date < date_key:
+            candidates.append((snapshot_date, path))
+    if not candidates:
+        return None
+    return max(candidates, key=lambda item: (item[0], str(item[1])))[1]
+
+
+def brief_path_for_review_date(date_key: str) -> Path:
+    candidates: list[tuple[str, Path]] = []
+    for path in sorted(Path("intel").glob("brief_*.json")):
+        stem_date = path.stem.replace("brief_", "")
+        if stem_date < date_key:
+            candidates.append((stem_date, path))
+    if not candidates:
+        return Path("intel") / f"brief_{date_key}.json"
+    return max(candidates, key=lambda item: item[0])[1]
+
+
+def load_user_position_scripts(date_key: str) -> dict[str, dict[str, str]]:
+    path = brief_path_for_review_date(date_key)
+    assert_review_input_allowed(path, "user_confirmed_position_script")
+    payload = load_track_json(path)
+    tactics = payload.get("tactics") if isinstance(payload.get("tactics"), dict) else {}
+    position_tactics = tactics.get("position_tactics") if isinstance(tactics.get("position_tactics"), dict) else {}
+    rich_analysis = payload.get("rich_analysis") if isinstance(payload.get("rich_analysis"), dict) else {}
+    scripts: dict[str, dict[str, str]] = {}
+    for code, row in position_tactics.items():
+        if not isinstance(row, dict):
+            continue
+        candidate_keys = set(row.keys()) | set(rich_analysis.get(str(code).strip().upper(), {}).keys() if isinstance(rich_analysis.get(str(code).strip().upper()), dict) else [])
+        ts_code = str(code).strip().upper()
+        if not ts_code:
+            continue
+        rich_row = rich_analysis.get(ts_code) if isinstance(rich_analysis.get(ts_code), dict) else {}
+        allowed_keys = set(ALLOWED_POSITION_SCRIPT_FIELDS)
+        ignored_keys = sorted(candidate_keys - allowed_keys)
+        name = str(rich_row.get("stock_name") or row.get("stock_name") or row.get("name") or ts_code)
+        phase = str(row.get("wyckoff_phase") or rich_row.get("wyckoff_phase") or "")
+        support = str(row.get("support") or rich_row.get("support") or "")
+        resistance = str(row.get("resistance") or rich_row.get("resistance") or "")
+        note_parts = [part for part in (phase, f"支撑={support}" if support else "", f"压力={resistance}" if resistance else "") if part]
+        scripts[ts_code] = {
+            "name": name,
+            "source_path": str(path),
+            "note": "；".join(note_parts) if note_parts else "前瞻已覆盖",
+            "ignored_fields": ",".join(ignored_keys),
+        }
+    return scripts
+
+
+def collect_manual_execution_fills(truth_paths: list[Path]) -> list[ManualExecutionFill]:
+    fills: list[ManualExecutionFill] = []
+    seen_fills: set[tuple[str, str, str, int, float, str]] = set()
+    for truth_path in truth_paths:
+        rows = read_jsonl_rows(truth_path, "manual_execution_truth")
+        for row in rows:
+            truth = row.get("manual_execution_truth") if isinstance(row.get("manual_execution_truth"), dict) else {}
+            if not bool(truth.get("filled")):
+                continue
+            code = str(row.get("ts_code", "")).strip().upper()
+            if not code:
+                continue
+            signed_quantity = int(safe_float(truth.get("signed_quantity"), 0.0))
+            if signed_quantity == 0:
+                continue
+            fill_price = safe_float(truth.get("fill_price"), 0.0)
+            fill = {
+                "trade_date": str(row.get("trade_date", "")),
+                "fill_time": str(truth.get("fill_time", "")),
+                "code": code,
+                "name": str(row.get("name") or code),
+                "signed_quantity": signed_quantity,
+                "fill_price": fill_price,
+                "sequence": str(truth.get("broker_sequence", "")),
+            }
+            fill_key = (
+                fill["trade_date"],
+                fill["code"],
+                fill["fill_time"],
+                fill["signed_quantity"],
+                fill["fill_price"],
+                fill["sequence"],
+            )
+            if fill_key in seen_fills:
+                continue
+            seen_fills.add(fill_key)
+            fills.append(fill)
+    return sorted(fills, key=lambda item: (item["trade_date"], item["fill_time"], item["sequence"]))
+
+
+def position_section_from_snapshot(snapshot_path: Path, scripts: dict[str, dict[str, str]]) -> dict[str, Any]:
+    assert_review_input_allowed(snapshot_path, "manual_position_snapshot")
+    payload = load_track_json(snapshot_path)
+    rows = payload.get("positions") if isinstance(payload.get("positions"), list) else []
+    items: list[UserConfirmedPosition] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        code = str(row.get("ts_code", "")).strip().upper()
+        quantity = int(safe_float(row.get("quantity"), 0.0))
+        if not code or quantity <= 0:
+            continue
+        script = scripts.get(code, {})
+        items.append(
+            {
+                "code": code,
+                "name": str(row.get("name") or script.get("name") or code),
+                "quantity": quantity,
+                "recent_weighted_buy_price": round(safe_float(row.get("cost_price"), 0.0), 3),
+                "price_label": "快照成本",
+                "source_path": str(snapshot_path),
+                "source_trade_date": str(payload.get("snapshot_date", "")),
+                "script_covered": bool(script),
+                "script_source_path": str(script.get("source_path", "")),
+                "script_note": str(script.get("note", "")),
+            }
+        )
+    return {
+        "enabled": bool(items),
+        "trust_level": ReviewTrustLevel.L_BROKER.value if items else None,
+        "supporting_trust_level": ReviewTrustLevel.L_CANDIDATE.value if scripts else None,
+        "source_path": str(snapshot_path),
+        "source_paths": [str(snapshot_path)],
+        "source_trade_date": str(payload.get("snapshot_date", "")),
+        "items": items,
+        "snapshot": {
+            "source": str(payload.get("source", "")),
+            "read_only": bool(payload.get("read_only")),
+            "trading_chain_connected": bool(payload.get("trading_chain_connected")),
+            "positions_json_updated": bool(payload.get("positions_json_updated")),
+        },
+        "ledger_anomalies": [],
+        "warning": "用户确认持仓优先来自账户持仓快照；前瞻只作上下文，不消费旧当前态文件。",
+    }
+
+
+def build_user_confirmed_position_section(context: MiddayContext) -> dict[str, Any]:
+    scripts = load_user_position_scripts(context.date_key)
+    snapshot_path = latest_manual_position_snapshot(context.date_key)
+    if snapshot_path is not None:
+        return position_section_from_snapshot(snapshot_path, scripts)
+    truth_paths = historical_manual_truth_paths(context.date_key)
+    if not truth_paths:
+        script_only_items = [
+            {
+                "code": code,
+                "name": row["name"],
+                "quantity": 0,
+                "recent_weighted_buy_price": 0.0,
+                "price_label": "近期加权买入价",
+                "source_path": "",
+                "source_trade_date": "",
+                "script_covered": True,
+                "script_source_path": row["source_path"],
+                "script_note": row["note"],
+            }
+            for code, row in sorted(scripts.items())
+        ]
+        return {
+            "enabled": False,
+            "trust_level": None,
+            "supporting_trust_level": ReviewTrustLevel.L_CANDIDATE.value if script_only_items else None,
+            "source_path": "",
+            "source_trade_date": "",
+            "items": [],
+            "script_context_items": script_only_items,
+            "warning": "仅有前瞻上下文，缺少历史交割单净持仓确认。" if script_only_items else "未找到交割单或前瞻持仓源。",
+        }
+
+    position_quantity: dict[str, int] = {}
+    buy_amount: dict[str, float] = {}
+    buy_quantity: dict[str, int] = {}
+    names: dict[str, str] = {}
+    trade_dates: list[str] = []
+    ledger_anomalies: list[dict[str, Any]] = []
+    for fill in collect_manual_execution_fills(truth_paths):
+        code = fill["code"]
+        signed_quantity = fill["signed_quantity"]
+        next_quantity = position_quantity.get(code, 0) + signed_quantity
+        if next_quantity < 0:
+            ledger_anomalies.append(
+                {
+                    "code": code,
+                    "name": fill["name"],
+                    "trade_date": fill["trade_date"],
+                    "fill_time": fill["fill_time"],
+                    "signed_quantity": signed_quantity,
+                    "quantity_before": position_quantity.get(code, 0),
+                    "quantity_after_raw": next_quantity,
+                    "policy": "clamped_to_zero_no_short_position_assumed",
+                }
+            )
+            position_quantity[code] = 0
+            buy_quantity[code] = 0
+            buy_amount[code] = 0.0
+        else:
+            position_quantity[code] = next_quantity
+            if signed_quantity < 0 and next_quantity == 0:
+                buy_quantity[code] = 0
+                buy_amount[code] = 0.0
+        names[code] = str(fill["name"] or scripts.get(code, {}).get("name") or code)
+        trade_dates.append(fill["trade_date"])
+        if signed_quantity > 0 and fill["fill_price"] > 0:
+            buy_quantity[code] = buy_quantity.get(code, 0) + signed_quantity
+            buy_amount[code] = buy_amount.get(code, 0.0) + signed_quantity * fill["fill_price"]
+
+    items: list[UserConfirmedPosition] = []
+    for code, quantity in sorted(position_quantity.items()):
+        if quantity <= 0:
+            continue
+        recent_weighted_buy_price = buy_amount.get(code, 0.0) / buy_quantity.get(code, 1) if buy_quantity.get(code, 0) > 0 else 0.0
+        script = scripts.get(code, {})
+        items.append(
+            {
+                "code": code,
+                "name": names.get(code) or str(script.get("name") or code),
+                "quantity": quantity,
+                "recent_weighted_buy_price": round(recent_weighted_buy_price, 3),
+                "price_label": "近期加权买入价",
+                "source_path": f"{truth_paths[0]}..{truth_paths[-1]}",
+                "source_trade_date": max(trade_dates) if trade_dates else "",
+                "script_covered": bool(script),
+                "script_source_path": str(script.get("source_path", "")),
+                "script_note": str(script.get("note", "")),
+            }
+        )
+    return {
+        "enabled": bool(items),
+        "trust_level": ReviewTrustLevel.L_BROKER.value if items else None,
+        "supporting_trust_level": ReviewTrustLevel.L_CANDIDATE.value if scripts else None,
+        "source_path": f"{truth_paths[0]}..{truth_paths[-1]}",
+        "source_paths": [str(path) for path in truth_paths],
+        "source_trade_date": max(trade_dates) if trade_dates else "",
+        "items": items,
+        "ledger_anomalies": ledger_anomalies,
+        "warning": "用户确认持仓只来自历史交割单净成交；前瞻只作上下文，不消费旧当前态文件。",
+    }
+
+
 def empty_window(code: str, after_close_replay: bool) -> MiddayMorningWindow:
     return {
         "proxy_code": code,
@@ -639,19 +962,30 @@ def classify_midday_window(return_pct: float, amount_total: float, noon_window_c
     return "分歧拉锯"
 
 
-def tracked_window(code: str, name: str, role: str, window: MiddayMorningWindow) -> MiddayTrackedWindow:
+def tracked_window(position: UserConfirmedPosition, role: str, window: MiddayMorningWindow) -> MiddayTrackedWindow:
+    interpretation = window["interpretation"]
+    if window["row_count"] == 0:
+        interpretation = "分钟样本未覆盖"
     return {
-        "code": code,
-        "name": name,
+        "code": position["code"],
+        "name": position["name"],
         "role": role,
         "row_count": window["row_count"],
         "first_time": window["first_time"],
         "latest_time": window["latest_time"],
         "return_pct": window["return_pct"],
         "amount_total": window["amount_total"],
-        "interpretation": window["interpretation"],
+        "interpretation": interpretation,
         "noon_window_complete": window["noon_window_complete"],
         "after_close_replay": window["after_close_replay"],
+        "quantity": position["quantity"],
+        "recent_weighted_buy_price": position["recent_weighted_buy_price"],
+        "price_label": position["price_label"],
+        "source_path": position["source_path"],
+        "source_trade_date": position["source_trade_date"],
+        "script_covered": position["script_covered"],
+        "script_source_path": position["script_source_path"],
+        "script_note": position["script_note"],
     }
 
 
@@ -659,14 +993,49 @@ def extract_watch_targets(context: MiddayContext, extra: MiddayExtraArtifacts) -
     return []
 
 
-def build_tracked_windows(context: MiddayContext, extra: MiddayExtraArtifacts) -> tuple[list[MiddayTrackedWindow], list[MiddayTrackedWindow]]:
-    return ([], [])
+def build_tracked_windows(
+    context: MiddayContext,
+    extra: MiddayExtraArtifacts,
+    position_section: dict[str, Any],
+) -> tuple[list[MiddayTrackedWindow], list[MiddayTrackedWindow]]:
+    rows = minute_rows(context)
+    after_close_replay = artifact_generated_after(context.tushare_port, "12:00")
+    raw_items = position_section.get("items") if isinstance(position_section.get("items"), list) else []
+    holding_windows: list[MiddayTrackedWindow] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        position: UserConfirmedPosition = {
+            "code": str(item.get("code", "")).strip().upper(),
+            "name": str(item.get("name", "")),
+            "quantity": int(safe_float(item.get("quantity"), 0.0)),
+            "recent_weighted_buy_price": safe_float(item.get("recent_weighted_buy_price"), 0.0),
+            "price_label": str(item.get("price_label") or "近期加权买入价"),
+            "source_path": str(item.get("source_path", "")),
+            "source_trade_date": str(item.get("source_trade_date", "")),
+            "script_covered": bool(item.get("script_covered")),
+            "script_source_path": str(item.get("script_source_path", "")),
+            "script_note": str(item.get("script_note", "")),
+        }
+        if not position["code"] or position["quantity"] <= 0:
+            continue
+        window = build_window_for_code(rows, position["code"], after_close_replay)
+        holding_windows.append(tracked_window(position, "user_confirmed_position", window))
+    return (holding_windows, [])
 
 
 def format_tracked_window(window: MiddayTrackedWindow) -> str:
+    script_text = "前瞻已读取(只作上下文)" if window.get("script_covered") else "前瞻未覆盖"
+    if window["row_count"] == 0:
+        return (
+            f"`{window['name']}`(`{window['code']}`) "
+            f"确认数量=`{window['quantity']}` {window['price_label']}=`{window['recent_weighted_buy_price']:.3f}` / "
+            f"{window['interpretation']} / {script_text}"
+        )
     return (
         f"`{window['name']}`(`{window['code']}`) "
-        f"{window['return_pct']:+.2f}% / {window['interpretation']}"
+        f"确认数量=`{window['quantity']}` {window['price_label']}=`{window['recent_weighted_buy_price']:.3f}` / "
+        f"{window['return_pct']:+.2f}% / {window['interpretation']} / {script_text}"
     )
 
 
@@ -691,7 +1060,12 @@ def build_midday_samples(extra: MiddayExtraArtifacts, themes: list[MiddayTheme])
     ]
 
 
-def build_health_rows(context: MiddayContext, extra: MiddayExtraArtifacts, window: MiddayMorningWindow) -> tuple[list[MiddayHealthRow], list[str], str, bool]:
+def build_health_rows(
+    context: MiddayContext,
+    extra: MiddayExtraArtifacts,
+    window: MiddayMorningWindow,
+    position_section: dict[str, Any],
+) -> tuple[list[MiddayHealthRow], list[str], str, bool]:
     warnings: list[str] = []
     observer_summary = read_dict(context.data_port_summary).get("summary", {})
     kpl_summary = read_dict(context.kpl_http_port).get("summary", {})
@@ -772,7 +1146,10 @@ def build_health_rows(context: MiddayContext, extra: MiddayExtraArtifacts, windo
     if bool(kpl_summary.get("read_only_port_ready_live", False)) and artifact_generated_after(context.kpl_http_port, "12:00"):
         warnings.append("KPL HTTP 的 live 状态来自午后或盘后文件，午间版不把这类自声明 live 当成独立实时证据。")
     warnings.append("已停用午间主题/股票样本输入：不消费 top10、开盘人工建议缓存、竞价缓存、sector_auction 或 intraday_alert。")
-    warnings.append("已停用持仓股分钟跟踪：当前没有券商或用户当天确认的真实持仓源，不消费旧当前态文件生成持仓结论。")
+    if bool(position_section.get("enabled")):
+        warnings.append("持仓股跟踪只使用交割单净成交与前瞻持仓覆盖；旧当前态文件继续禁用。")
+    else:
+        warnings.append("已停用持仓股分钟跟踪：当前没有交割单或用户前瞻确认的真实持仓源，不消费旧当前态文件生成持仓结论。")
     return (rows, warnings, degradation_level, baseline_ready)
 
 
@@ -863,6 +1240,133 @@ def build_market_ecology_lines(ecology: MiddayMarketEcology) -> list[str]:
     ]
 
 
+def read_jsonl_rows(path: Path, source_id: str) -> list[dict[str, Any]]:
+    assert_review_input_allowed(path, source_id)
+    if not path.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        payload = json.loads(line)
+        if isinstance(payload, dict):
+            rows.append(payload)
+    return rows
+
+
+def build_kpl_execution_shadow_section(context: MiddayContext) -> dict[str, Any]:
+    guard_path = TRACK_PATH / f"kpl_lock_king_live_guard_{context.date_key}.jsonl"
+    shadow_path = TRACK_PATH / f"execution_style_shadow_{context.date_key}.jsonl"
+    guard_rows = read_jsonl_rows(guard_path, "kpl_lock_king.live_guard")
+    shadow_rows = read_jsonl_rows(shadow_path, "kpl_lock_king.execution_shadow")
+    phase_rows: list[KplExecutionPhaseRow] = []
+    review_anchors: list[dict[str, str]] = []
+    live_anchor: dict[str, str] = {}
+    for row in guard_rows:
+        phase = str(row.get("phase", ""))
+        generated_at = str(row.get("generated_at", ""))
+        summary = row.get("summary") if isinstance(row.get("summary"), dict) else {}
+        phase_row: KplExecutionPhaseRow = {
+            "phase": phase,
+            "generated_at": generated_at,
+            "top_code": str(summary.get("top_code") or ""),
+            "top_name": str(summary.get("top_name") or ""),
+            "top_phase_score": safe_float(summary.get("top_phase_score"), 0.0),
+            "candidate_count": int(safe_float(summary.get("candidate_count"), 0.0)),
+            "pushed_count": int(safe_float(summary.get("pushed_count"), 0.0)),
+        }
+        phase_rows.append(phase_row)
+        candidates = row.get("candidates") if isinstance(row.get("candidates"), list) else []
+        if phase == "LOCK_WATCH":
+            for candidate in candidates:
+                if not isinstance(candidate, dict):
+                    continue
+                role = str(candidate.get("preferred_role") or "")
+                if role in {"市场最强锚样本", "持续性观察样本"}:
+                    review_anchors.append(
+                        {
+                            "code": str(candidate.get("code") or ""),
+                            "name": str(candidate.get("name") or ""),
+                            "role": role,
+                            "sector": str(candidate.get("source_sector") or ""),
+                        }
+                    )
+        if phase in {"LOCK_FORMING", "LOCK_EXECUTION", "LOCK_CONFIRMED"} and phase_row["top_code"]:
+            live_anchor = {
+                "code": phase_row["top_code"],
+                "name": phase_row["top_name"],
+                "phase": phase,
+                "score": f"{phase_row['top_phase_score']:.2f}",
+            }
+
+    style_counts = Counter(str(row.get("execution_style", "")) for row in shadow_rows if isinstance(row, dict))
+    state_counts = Counter(str(row.get("state", "")) for row in shadow_rows if isinstance(row, dict))
+    action_counts = Counter(str(row.get("action_class", "")) for row in shadow_rows if isinstance(row, dict))
+    boundary_violations = [
+        row for row in shadow_rows
+        if not bool(row.get("shadow_only"))
+        or bool(row.get("main_push_allowed"))
+        or bool(row.get("auto_trade_eligible"))
+        or bool(row.get("external_route_connected"))
+    ]
+    review_anchor_names = [f"{row['name']}({row['role']})" for row in review_anchors if row["name"]]
+    relation = "no_live_anchor"
+    if live_anchor and review_anchors:
+        review_codes = {row["code"] for row in review_anchors}
+        relation = "live_anchor_matches_review_anchor" if live_anchor["code"] in review_codes else "live_anchor_switched_from_review_anchor"
+    elif live_anchor:
+        relation = "live_anchor_without_review_anchor"
+    return {
+        "enabled": bool(guard_rows or shadow_rows),
+        "trust_level": ReviewTrustLevel.L_SHADOW.value,
+        "guard_path": str(guard_path),
+        "shadow_path": str(shadow_path),
+        "guard_rows": len(guard_rows),
+        "shadow_rows": len(shadow_rows),
+        "review_anchors": review_anchors,
+        "live_anchor": live_anchor,
+        "anchor_relation": relation,
+        "phase_rows": phase_rows,
+        "style_counts": dict(style_counts),
+        "state_counts": dict(state_counts),
+        "action_counts": dict(action_counts),
+        "boundary_violation_count": len(boundary_violations),
+        "readable_summary": {
+            "review_anchor_text": "、".join(review_anchor_names) if review_anchor_names else "无复盘观察锚",
+            "live_anchor_text": f"{live_anchor.get('name')}({live_anchor.get('phase')}, score={live_anchor.get('score')})" if live_anchor else "无实时执行锚",
+        },
+        "warning": "KPL 锁王 execution shadow 只用于解释上午锚切换和状态观察，不进入自动化交易或主决策。",
+    }
+
+
+def build_kpl_execution_lines(section: dict[str, Any]) -> list[str]:
+    if not section.get("enabled"):
+        return ["KPL 锁王 execution shadow 今日尚无产物，午间不输出锚切换观察。"]
+    summary = section.get("readable_summary") if isinstance(section.get("readable_summary"), dict) else {}
+    lines = [
+        f"复盘观察锚：`{summary.get('review_anchor_text', '无')}`。",
+        f"实时执行锚：`{summary.get('live_anchor_text', '无')}`。",
+        f"锚关系：`{section.get('anchor_relation', 'unknown')}`。",
+        (
+            f"shadow 统计：rows=`{section.get('shadow_rows', 0)}`，"
+            f"style={section.get('style_counts', {})}，state={section.get('state_counts', {})}，"
+            f"action={section.get('action_counts', {})}。"
+        ),
+        f"边界违规：`{section.get('boundary_violation_count', 0)}`。",
+        str(section.get("warning", "")),
+    ]
+    phase_rows = section.get("phase_rows") if isinstance(section.get("phase_rows"), list) else []
+    for row in phase_rows[:5]:
+        if not isinstance(row, dict):
+            continue
+        lines.append(
+            f"{row.get('generated_at', '')} `{row.get('phase', '')}`："
+            f"top=`{row.get('top_name', '')}` score=`{row.get('top_phase_score', 0)}` "
+            f"candidates=`{row.get('candidate_count', 0)}` pushed=`{row.get('pushed_count', 0)}`。"
+        )
+    return lines
+
+
 def midday_no_future_function_check(window: MiddayMorningWindow, market_ecology: MiddayMarketEcology) -> bool:
     return (
         not window["after_close_replay"]
@@ -900,6 +1404,8 @@ def build_review_input_sources(
     context: MiddayContext,
     window: MiddayMorningWindow,
     market_ecology: MiddayMarketEcology,
+    kpl_execution_shadow: dict[str, Any],
+    position_section: dict[str, Any],
 ) -> list[dict[str, Any]]:
     data_cutoff = midpoint_data_cutoff(context, window)
     sources = [
@@ -922,6 +1428,49 @@ def build_review_input_sources(
             "ok" if market_ecology["kpl_http_live"] else "degraded",
         ),
     ]
+    if bool(kpl_execution_shadow.get("enabled")):
+        shadow_path = Path(str(kpl_execution_shadow.get("shadow_path", "")))
+        sources.append(
+            trusted_source_from_artifact(
+                "kpl_lock_king.execution_shadow",
+                ReviewTrustLevel.L_SHADOW,
+                data_cutoff,
+                str(context.generated_at),
+                shadow_path,
+                {"rows": [None] * int(safe_float(kpl_execution_shadow.get("shadow_rows"), 0.0))},
+                "ok" if int(safe_float(kpl_execution_shadow.get("boundary_violation_count"), 0.0)) == 0 else "degraded",
+            )
+        )
+    if bool(position_section.get("enabled")):
+        source_path = Path(str(position_section.get("source_path") or "intel/brief_position_context.json"))
+        sources.append(
+            trusted_source_from_artifact(
+                "user_confirmed_positions.execution_truth_and_script",
+                ReviewTrustLevel.L_BROKER if str(position_section.get("trust_level")) == ReviewTrustLevel.L_BROKER.value else ReviewTrustLevel.L_CANDIDATE,
+                str(position_section.get("source_trade_date") or data_cutoff),
+                str(context.generated_at),
+                source_path,
+                {"rows": position_section.get("items", [])},
+                "ok",
+            )
+        )
+        script_paths = {
+            str(item.get("script_source_path", ""))
+            for item in position_section.get("items", [])
+            if isinstance(item, dict) and str(item.get("script_source_path", ""))
+        }
+        for script_path in sorted(script_paths):
+            sources.append(
+                trusted_source_from_artifact(
+                    "user_position_script_context",
+                    ReviewTrustLevel.L_CANDIDATE,
+                    data_cutoff,
+                    str(context.generated_at),
+                    Path(script_path),
+                    {"rows": [item for item in position_section.get("items", []) if isinstance(item, dict) and str(item.get("script_source_path", "")) == script_path]},
+                    "ok",
+                )
+            )
     return [trusted_source_to_dict(source) for source in sources]
 
 
@@ -938,6 +1487,7 @@ def build_review_gate_decisions(
     window: MiddayMorningWindow,
     market_ecology: MiddayMarketEcology,
     baseline_ready: bool,
+    position_section: dict[str, Any],
 ) -> dict[str, Any]:
     market_ready = (
         bool(window["row_count"])
@@ -946,14 +1496,20 @@ def build_review_gate_decisions(
         and market_ecology["kpl_http_live"]
         and not market_ecology["kpl_cutoff_after_morning_close"]
     )
+    position_enabled = bool(position_section.get("enabled"))
+    abstain_reasons = ["no_user_confirmed_watchlist", "candidate_only_for_stocks"]
+    if not position_enabled:
+        abstain_reasons.insert(0, "no_user_confirmed_position_source")
+    # position_replay only means execution-side position context is readable.
+    # It must not promote truth_loop_eligible, which is reserved for market-result truth.
     return {
         "market_level": "ready" if market_ready else "degraded",
         "theme_level": "abstain",
         "stock_watch": "disabled",
-        "position_replay": "disabled_no_source",
+        "position_replay": "user_confirmed_positions_available" if position_enabled else "disabled_no_source",
         "truth_loop_eligible": False,
         "push_allowed": bool(market_ready and baseline_ready),
-        "abstain_reasons": ["no_broker_source", "no_user_confirmed_watchlist", "candidate_only_for_stocks"],
+        "abstain_reasons": abstain_reasons,
         "strongest_anchor": "disabled_no_trusted_theme_source",
         "diffusion_targets": "disabled_no_anchor",
     }
@@ -1010,13 +1566,26 @@ def summary_path(date_key: str) -> Path:
 def render_markdown(context: MiddayContext, extra: MiddayExtraArtifacts) -> tuple[str, dict[str, Any], list[str]]:
     themes: list[MiddayTheme] = []
     window = build_midday_window(context)
-    holding_windows, watch_windows = build_tracked_windows(context, extra)
-    health_rows, warnings, degradation_level, baseline_ready = build_health_rows(context, extra, window)
+    position_section = build_user_confirmed_position_section(context)
+    holding_windows, watch_windows = build_tracked_windows(context, extra, position_section)
+    health_rows, warnings, degradation_level, baseline_ready = build_health_rows(context, extra, window, position_section)
     market_ecology = build_market_ecology(context)
-    input_sources = build_review_input_sources(context, window, market_ecology)
-    gate_decisions = build_review_gate_decisions(window, market_ecology, baseline_ready)
+    kpl_execution_shadow = build_kpl_execution_shadow_section(context)
+    input_sources = build_review_input_sources(context, window, market_ecology, kpl_execution_shadow, position_section)
+    gate_decisions = build_review_gate_decisions(window, market_ecology, baseline_ready, position_section)
     proxy_label = market_proxy_label(context, extra, window)
     summary_lines = build_summary_lines(context, extra, themes, window, holding_windows, watch_windows, market_ecology, warnings)
+    kpl_execution_lines = build_kpl_execution_lines(kpl_execution_shadow)
+    if bool(kpl_execution_shadow.get("enabled")):
+        readable_summary = kpl_execution_shadow.get("readable_summary") if isinstance(kpl_execution_shadow.get("readable_summary"), dict) else {}
+        summary_lines.insert(
+            2,
+            (
+                f"KPL 锁王观察：复盘观察锚 `{readable_summary.get('review_anchor_text', '无')}`；"
+                f"实时执行锚 `{readable_summary.get('live_anchor_text', '无')}`；"
+                f"关系 `{kpl_execution_shadow.get('anchor_relation', 'unknown')}`。"
+            ),
+        )
     theme_lines = build_theme_lines(themes, extra)
     samples = build_midday_samples(extra, themes)
     afternoon_watch = build_afternoon_watch(themes, window)
@@ -1047,6 +1616,11 @@ def render_markdown(context: MiddayContext, extra: MiddayExtraArtifacts) -> tupl
     lines.append(f"- 是否盘后回放样本：`{window['after_close_replay']}`")
     if holding_windows:
         lines.append(f"- 持仓股分钟样本：{'；'.join(format_tracked_window(row) for row in holding_windows)}")
+        for row in holding_windows:
+            lines.append(
+                f"- 持仓识别源：`{row['name']}` 交割单日期=`{row['source_trade_date'] or '未知'}` "
+                f"前瞻上下文已读取=`{row['script_covered']}`"
+            )
     else:
         lines.append("- 持仓股分钟样本：暂无可用持仓分钟样本")
     if watch_windows:
@@ -1062,6 +1636,10 @@ def render_markdown(context: MiddayContext, extra: MiddayExtraArtifacts) -> tupl
     lines.append("- 市场最强锚：`DISABLED`，reason=`no_trusted_theme_source_after_stop_consume`。")
     lines.append("- 扩散候选：`DISABLED`，reason=`no_anchor_available`，orphan_diffusion_blocked=`true`。")
     lines.append("- 说明：锚与扩散只允许由可信市场聚合源产生，不能由 top10、持仓、竞价缓存或盘中 alert 反推。")
+    lines.append("")
+    lines.append("## 2.3 KPL 锁王 shadow：复盘锚 vs 实时执行锚")
+    for row in kpl_execution_lines:
+        lines.append(f"- {row}")
     lines.append("")
     lines.append("## 3. 上午主线与承接")
     for row in theme_lines:
@@ -1116,7 +1694,8 @@ def render_markdown(context: MiddayContext, extra: MiddayExtraArtifacts) -> tupl
         "market_window": window,
         "market_proxy_label": proxy_label,
         "market_ecology": market_ecology,
-        "position_section": disabled_position_section(),
+        "kpl_execution_shadow_section": kpl_execution_shadow,
+        "position_section": position_section if bool(position_section.get("enabled")) else disabled_position_section(),
         "watch_section": disabled_watch_section(),
         "candidate_section": {
             "trust_level": "L_CANDIDATE",
@@ -1127,7 +1706,7 @@ def render_markdown(context: MiddayContext, extra: MiddayExtraArtifacts) -> tupl
         "diffusion_targets_section": disabled_diffusion_section(),
         "truth_loop_eligibility": {
             "eligible": False,
-            "blockers": ["no_broker_position_source", "user_confirmed_watchlist_empty"],
+            "blockers": ["user_confirmed_watchlist_empty"] if bool(position_section.get("enabled")) else ["no_user_confirmed_position_source", "user_confirmed_watchlist_empty"],
             "allowed_label_scopes": ["market_level_only"],
         },
         "forbidden_outputs": list(FORBIDDEN_OUTPUT_TERMS),

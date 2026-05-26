@@ -39,6 +39,7 @@ FORBIDDEN_REVIEW_INPUTS: tuple[str, ...] = (
     "opening_manual_advice_guard",
     "opening_manual_advice_auction",
     "intraday_alert",
+    "sector_auction",
     "s7_shadow",
     "gemini_scenario",
 )
