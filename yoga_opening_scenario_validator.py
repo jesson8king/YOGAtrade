@@ -29,6 +29,7 @@ sys.path.insert(0, str(BASE_PATH))
 
 from jaeger_core import get_tushare_pro, push_wechat, urgent_push_wechat
 from yoga_runtime import write_task_status
+from yoga_watch_universe import load_manual_position_universe, load_market_watch_universe
 
 
 PHASE_CUTOFF = {
@@ -974,9 +975,31 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- 生成时间：`{report['generated_at']}`",
         "- 边界：只读观察；不接交易主链、不接 AI Gate、不输出自动交易动作。",
         "",
-        "## 持仓剧本状态",
+        "## 最新持仓名单覆盖",
         "",
     ]
+    coverage = report.get("manual_position_coverage") if isinstance(report.get("manual_position_coverage"), dict) else {}
+    if coverage:
+        lines.append(
+            f"- 真实持仓快照：count=`{coverage.get('count')}` covered=`{coverage.get('covered_count')}` "
+            f"uncovered=`{coverage.get('uncovered_count')}`"
+        )
+        uncovered_codes = coverage.get("uncovered_codes") if isinstance(coverage.get("uncovered_codes"), list) else []
+        if uncovered_codes:
+            lines.append(f"- 缺 Gemini 剧本覆盖：`{', '.join(str(code) for code in uncovered_codes)}`")
+        lines.append("")
+    market_coverage = report.get("market_watch_coverage") if isinstance(report.get("market_watch_coverage"), dict) else {}
+    if market_coverage:
+        families = market_coverage.get("source_family_counts") if isinstance(market_coverage.get("source_family_counts"), dict) else {}
+        lines.append(
+            f"- 市场观察池：count=`{market_coverage.get('count')}` coded=`{market_coverage.get('coded_count')}` "
+            f"post_close_only=`{market_coverage.get('post_close_only_count')}` families=`{families}`"
+        )
+        lines.append("")
+    lines.extend([
+        "## 持仓剧本状态",
+        "",
+    ])
     for row in report["rows"]:
         lines.append(f"### {row['ts_code']} {row.get('name') or ''}".strip())
         lines.append(f"- 场景：`{row['scenario']}` {row['label']}")
@@ -1040,6 +1063,10 @@ def build_report(args: argparse.Namespace) -> dict[str, Any]:
 
     rows: list[dict[str, Any]] = []
     data_sources: dict[str, dict[str, Any]] = {}
+    manual_items = load_manual_position_universe(BASE_PATH, trade_date)
+    market_items = load_market_watch_universe(BASE_PATH, trade_date)
+    manual_codes = {str(item.get("ts_code") or "") for item in manual_items}
+    tactic_codes = {normalize_ts_code(code) for code in tactics}
     for raw_code, tactic in sorted(tactics.items()):
         if not isinstance(tactic, dict):
             continue
@@ -1069,6 +1096,37 @@ def build_report(args: argparse.Namespace) -> dict[str, Any]:
             "kpl_redball_ready": redball_summary.get("ready"),
         }
         rows.append(row)
+    for item in manual_items:
+        ts_code = str(item.get("ts_code") or "")
+        if not ts_code or ts_code in tactic_codes:
+            continue
+        enriched_tactic = {"name": str(item.get("name") or ts_code)}
+        bars = load_local_port_bars(ts_code, trade_date)
+        source = "local_tushare_port"
+        if not bars and bool(args.fetch_live):
+            bars = fetch_live_bars(ts_code)
+            source = "tushare_rt_min_daily_live"
+        redball_summary = fetch_kpl_redball_summary(
+            ts_code,
+            trade_date,
+            str(args.phase),
+            bool(args.fetch_live) and trade_date == today,
+        )
+        row = evaluate_one(ts_code, enriched_tactic, bars, trade_date, str(args.phase), redball_summary)
+        row["manual_position_snapshot_missing_script"] = True
+        row["source_family"] = "manual_position_snapshot"
+        row["source_path"] = str(item.get("source_path") or "")
+        data_sources[ts_code] = {
+            "source": source if bars else "missing",
+            "raw_bar_count": len(bars),
+            "selected_bar_count": row.get("data_rows", 0),
+            "dropped_bar_count": row.get("dropped_bar_count", 0),
+            "status": "ready" if row.get("data_rows", 0) else "missing_or_unusable",
+            "kpl_redball_source": redball_summary.get("source"),
+            "kpl_redball_status": redball_summary.get("status"),
+            "kpl_redball_ready": redball_summary.get("ready"),
+        }
+        rows.append(row)
 
     report = {
         "schema_version": SCHEMA_VERSION,
@@ -1085,6 +1143,26 @@ def build_report(args: argparse.Namespace) -> dict[str, Any]:
         "production_behavior_changed": False,
         "promotion_use_allowed": False,
         "forbidden_outputs_checked": True,
+        "manual_position_coverage": {
+            "source_family": "manual_position_snapshot",
+            "read_only": True,
+            "manual_decision_only": True,
+            "count": len(manual_items),
+            "covered_count": len(manual_codes & tactic_codes),
+            "uncovered_count": len(manual_codes - tactic_codes),
+            "uncovered_codes": sorted(manual_codes - tactic_codes),
+        },
+        "market_watch_coverage": {
+            "read_only": True,
+            "manual_decision_only": True,
+            "count": len(market_items),
+            "coded_count": sum(1 for item in market_items if bool(item.get("ts_code"))),
+            "post_close_only_count": sum(1 for item in market_items if bool(item.get("post_close_evaluation_only"))),
+            "source_family_counts": {
+                family: sum(1 for item in market_items if str(item.get("source_family") or "") == family)
+                for family in sorted({str(item.get("source_family") or "") for item in market_items})
+            },
+        },
         "data_sources": data_sources,
         "rows": rows,
     }

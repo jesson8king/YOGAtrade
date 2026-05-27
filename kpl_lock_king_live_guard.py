@@ -134,7 +134,31 @@ def row_score(row: dict[str, Any], phase: str) -> float:
     return round(max(0.0, min(100.0, score)), 2)
 
 
+def reclaim_evidence_ready(row: dict[str, Any]) -> bool:
+    metrics = row.get("reclaim_metrics") if isinstance(row.get("reclaim_metrics"), dict) else {}
+    if not bool(metrics.get("ready")):
+        return False
+    open_pct = float_value(metrics.get("open_pct"))
+    morning_last_pct = float_value(metrics.get("morning_last_pct"))
+    confirm_points = float_value(metrics.get("reclaim_confirm_points"))
+    return open_pct >= 3.0 and morning_last_pct >= 3.0 and confirm_points >= 2.0
+
+
+def live_lock_evidence_ready(row: dict[str, Any], phase: str) -> bool:
+    if phase == "LOCK_CONFIRMED":
+        return bool(row.get("minute_locked"))
+    if bool(row.get("auction_positive")):
+        return True
+    if bool(row.get("minute_locked")):
+        return True
+    if phase in {"LOCK_FORMING", "LOCK_EXECUTION"} and reclaim_evidence_ready(row):
+        return True
+    return False
+
+
 def watch_rows(watchlist: dict[str, Any], target_date: str) -> list[dict[str, Any]]:
+    if str(watchlist.get("status", "")) != "ready":
+        return []
     samples = watchlist.get("preferred_samples", [])
     rows: list[dict[str, Any]] = []
     if not isinstance(samples, list):
@@ -163,6 +187,9 @@ def watch_rows(watchlist: dict[str, Any], target_date: str) -> list[dict[str, An
 
 
 def early_confirm_rows(watchlist_path: Path, target_date: str) -> list[dict[str, Any]]:
+    watchlist = read_kpl_json(watchlist_path)
+    if str(watchlist.get("status", "")) != "ready":
+        return []
     payload = build_confirm_payload(watchlist_path, 3, False, None)
     confirmed = payload.get("confirmed", [])
     if not isinstance(confirmed, list):
@@ -205,7 +232,7 @@ def rows_for_phase(phase: str, target_date: str, watchlist_path: Path | None, co
 def phase_candidates(rows: list[dict[str, Any]], phase: str) -> list[dict[str, Any]]:
     candidates = [
         row for row in rows
-        if phase != "LOCK_CONFIRMED" or bool(row.get("minute_locked"))
+        if phase == "LOCK_WATCH" or live_lock_evidence_ready(row, phase)
     ]
     return sorted(candidates, key=lambda row: row_score(row, phase), reverse=True)
 

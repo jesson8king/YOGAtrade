@@ -258,6 +258,75 @@ def key_samples_from_payload(payload: dict[str, Any]) -> list[dict[str, str]]:
     return samples
 
 
+def position_lines_from_payload(payload: dict[str, Any]) -> list[str]:
+    section = normalize_object_like(payload.get("position_section", {}))
+    if section.get("enabled") is not True:
+        return []
+    rows = []
+    for item in section.get("items", [])[:4]:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name", "")).strip()
+        code = str(item.get("code", "")).strip()
+        quantity = str(item.get("quantity", "")).strip()
+        price = str(item.get("recent_weighted_buy_price", "")).strip()
+        script = "前瞻有覆盖" if bool(item.get("script_covered")) else "前瞻未覆盖"
+        if name:
+            rows.append(f"{name}({code}) 数量={quantity} 成本={price}，{script}")
+    return rows
+
+
+def observation_checkpoints_from_payload(payload: dict[str, Any]) -> list[str]:
+    window = normalize_object_like(payload.get("morning_window", {}))
+    ecology = normalize_object_like(payload.get("market_ecology", {}))
+    gate = normalize_object_like(payload.get("gate_decisions", {}))
+    checkpoints = [
+        f"13:00-13:15 先看市场代理是否修复上午弱势：上午代理涨跌={window.get('return_pct', '未知')}%，结构={window.get('interpretation', '未知')}。",
+        f"13:30 检查 KPL 生态是否继续中性偏弱：涨停={ecology.get('limit_up_count', '未知')}，负反馈={ecology.get('negative_feedback_count', '未知')}，强势={ecology.get('strong_count', '未知')}，高度={ecology.get('high_board_count', '未知')}。",
+        f"14:00 检查持仓股是否明显弱于市场代理：{'; '.join(position_lines_from_payload(payload)[:2]) or '当前没有可读持仓快照'}。",
+        f"14:30 收口前确认 gate 仍未放开：market={gate.get('market_level', 'unknown')}，theme={gate.get('theme_level', 'unknown')}，stock_watch={gate.get('stock_watch', 'unknown')}。",
+    ]
+    return checkpoints
+
+
+def abstain_scenarios_from_payload(payload: dict[str, Any]) -> tuple[AfternoonScenario, AfternoonScenario, AfternoonScenario]:
+    window = normalize_object_like(payload.get("morning_window", {}))
+    ecology = normalize_object_like(payload.get("market_ecology", {}))
+    positions = position_lines_from_payload(payload)
+    no_probability_note = "no_probability_due_abstain"
+    high: AfternoonScenario = {
+        "probability": 0,
+        "label": "下午主观察",
+        "scenario": f"上午市场代理为{window.get('interpretation', '未知')}，涨跌={window.get('return_pct', '未知')}%，下午先验证是否修复弱势，而不是给方向性判断。",
+        "favored_themes": [],
+        "risk_themes": ["无稳定主线"],
+        "trigger": "13:00-13:15 市场代理转强、量能改善，才允许把观察从防守切到条件跟踪。",
+        "invalidation": "市场代理继续走弱，或 KPL 负反馈扩散。",
+        "note": no_probability_note,
+    }
+    mid: AfternoonScenario = {
+        "probability": 0,
+        "label": "下午条件观察",
+        "scenario": f"KPL 午间读数：涨停={ecology.get('limit_up_count', '未知')}，负反馈={ecology.get('negative_feedback_count', '未知')}，强势={ecology.get('strong_count', '未知')}，高度={ecology.get('high_board_count', '未知')}；只观察生态是否从中性震荡转强。",
+        "favored_themes": [],
+        "risk_themes": [],
+        "trigger": "涨停数增加、负反馈不扩散、强势数回升时，才记录为下午承接改善。",
+        "invalidation": "负反馈继续上升，或连板高度/强势数继续回落。",
+        "note": no_probability_note,
+    }
+    low: AfternoonScenario = {
+        "probability": 0,
+        "label": "持仓风险观察",
+        "scenario": f"持仓快照已读取：{'; '.join(positions) or '无可读持仓'}。下午只做相对强弱跟踪，不输出操作判断。",
+        "favored_themes": [],
+        "risk_themes": [],
+        "trigger": "持仓股明显强于市场代理且没有单票破位式走弱时，记录为抗跌。",
+        "invalidation": "持仓股弱于市场代理，或放量下行扩大。",
+        "note": no_probability_note,
+    }
+    return high, mid, low
+
+
 def build_prompt(context: Midday55Context) -> str:
     payload = context.payload
     profile = midday_accuracy_profile(payload)
@@ -267,6 +336,7 @@ def build_prompt(context: Midday55Context) -> str:
         "market_read, high_probability_judgment, mid_probability_judgment, "
         "low_probability_judgment, checkpoints, risk_controls。"
         f"只做下午观察，不接交易。accuracy_mode={profile.mode}，高概率上限<={profile.high_cap}。"
+        "即使 accuracy_mode=abstain，也必须输出具体下午观察项，不允许输出 0% 空模板。"
         f"午间摘要: {compact_text}"
     )
 
@@ -504,15 +574,15 @@ def build_analysis(context: Midday55Context) -> Midday55Output:
     input_warnings = [str(item) for item in context.payload.get("warnings", [])]
     if profile.mode == "abstain":
         market_read["conclusion"] = (
-            "午间证据未达到方向性预判标准，本次只保留观察，不给强判断。"
+            "午间证据不足以给方向性预判，但仍输出下午观察清单。"
         )
-        high["probability"] = 0
-        high["scenario"] = "午间证据不足，本次不输出方向性高概率预判，只保留下午观察清单。"
-        high["favored_themes"] = []
-        mid["probability"] = 0
-        mid["scenario"] = "若午后出现新的量价与板块共振，再从午间确定性复盘里补观察。"
-        low["probability"] = 0
-        low["scenario"] = "当前更需要防守性验证，避免把回放样本或缺口数据放大成趋势判断。"
+        high, mid, low = abstain_scenarios_from_payload(context.payload)
+        checkpoints = observation_checkpoints_from_payload(context.payload)
+        risk_controls = [
+            "证据降级时只记录验证结果，不输出方向性判断。",
+            "午后若市场代理继续弱于上午，不把单点反弹写成主线修复。",
+            "持仓快照只作相对强弱跟踪，不接入交易动作。",
+        ]
     elif profile.mode == "guarded" and not checkpoints:
         checkpoints = ["13:10 先观察最强主题是否扩板，再决定是否继续跟踪。"]
     if not risk_controls:
@@ -605,14 +675,16 @@ def render_markdown(output: Midday55Output) -> str:
 def render_scenario(scenario: AfternoonScenario) -> list[str]:
     favored = "、".join(scenario["favored_themes"]) if scenario["favored_themes"] else "无明确受益方向"
     risks = "、".join(scenario["risk_themes"]) if scenario["risk_themes"] else "无额外重点风险方向"
+    probability_text = "不评级" if scenario["note"] == "no_probability_due_abstain" else f"{scenario['probability']}%"
+    note_text = "证据降级，不给概率，只给验证项。" if scenario["note"] == "no_probability_due_abstain" else (scenario["note"] or "无")
     return [
-        f"- `{scenario['label']}`：概率 `{scenario['probability']}%`。",
+        f"- `{scenario['label']}`：概率 `{probability_text}`。",
         f"  场景：{scenario['scenario']}",
         f"  受益方向：{favored}",
         f"  风险方向：{risks}",
         f"  触发条件：{scenario['trigger']}",
         f"  失效条件：{scenario['invalidation']}",
-        f"  备注：{scenario['note'] or '无'}",
+        f"  备注：{note_text}",
     ]
 
 

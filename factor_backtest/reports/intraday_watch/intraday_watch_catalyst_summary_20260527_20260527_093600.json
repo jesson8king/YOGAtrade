@@ -1,0 +1,151 @@
+[
+  {
+    "ts_code": "603175.SH",
+    "name": "超颖电子",
+    "signal_date": "20260525",
+    "time": "2026-05-27 09:35:00",
+    "close": 96.36,
+    "pct_from_open": 1.43,
+    "range_position": 0.851,
+    "vol_ratio_tail_vs_head": 1.14,
+    "entry_zone": [
+      92.01,
+      95.81
+    ],
+    "stop_loss": 86.63,
+    "target": 98.65,
+    "score": 80,
+    "decision": "优先观察",
+    "reasons": [
+      "开盘后保持红盘",
+      "突破观察区间上沿",
+      "位于日内区间上方"
+    ],
+    "risks": [],
+    "note": "s7_catalyst_shadow:20260525 / 通信 / 通信板块KPL热度命中，T-1涨幅-0.3%，市值415亿，振幅7.0%，换手17.1%"
+  },
+  {
+    "ts_code": "603031.SH",
+    "name": "安孚科技",
+    "signal_date": "20260525",
+    "time": "2026-05-27 09:35:00",
+    "close": 51.7,
+    "pct_from_open": -1.6,
+    "range_position": 0.0,
+    "vol_ratio_tail_vs_head": 1.08,
+    "entry_zone": [
+      53.33,
+      55.53
+    ],
+    "stop_loss": 50.08,
+    "target": 57.18,
+    "score": 20,
+    "decision": "降权等待",
+    "reasons": [],
+    "risks": [
+      "开盘后走弱",
+      "低于观察区间",
+      "位于日内区间下方"
+    ],
+    "note": "s7_catalyst_shadow:20260525 / 芯片 / 芯片板块KPL热度命中，T-1涨幅-1.7%，市值206亿，振幅7.9%，换手5.2%"
+  },
+  {
+    "ts_code": "002217.SZ",
+    "name": "合力泰",
+    "signal_date": "20260525",
+    "time": "2026-05-27 09:35:00",
+    "close": 2.72,
+    "pct_from_open": 1.87,
+    "range_position": 1.0,
+    "vol_ratio_tail_vs_head": 1.03,
+    "entry_zone": [
+      2.71,
+      2.82
+    ],
+    "stop_loss": 2.65,
+    "target": 2.9,
+    "score": 98,
+    "decision": "优先观察",
+    "reasons": [
+      "开盘后涨幅较强",
+      "价格仍在观察区间",
+      "位于日内区间上方"
+    ],
+    "risks": [],
+    "note": "s7_catalyst_shadow:20260525 / 通信 / 通信板块KPL热度命中，T-1涨幅-1.1%，市值209亿，振幅5.6%，换手4.7%"
+  },
+  {
+    "ts_code": "600577.SH",
+    "name": "精达股份",
+    "signal_date": "20260525",
+    "time": "2026-05-27 09:35:00",
+    "close": 14.79,
+    "pct_from_open": 0.2,
+    "range_position": 0.412,
+    "vol_ratio_tail_vs_head": 1.19,
+    "entry_zone": [
+      14.54,
+      15.14
+    ],
+    "stop_loss": 13.53,
+    "target": 15.59,
+    "score": 78,
+    "decision": "优先观察",
+    "reasons": [
+      "开盘后保持红盘",
+      "价格仍在观察区间"
+    ],
+    "risks": [],
+    "note": "s7_catalyst_shadow:20260525 / 通信 / 通信板块KPL热度命中，T-1涨幅+0.8%，市值322亿，振幅4.7%，换手4.0%"
+  },
+  {
+    "ts_code": "603929.SH",
+    "name": "亚翔集成",
+    "signal_date": "20260525",
+    "time": "2026-05-27 09:35:00",
+    "close": 166.5,
+    "pct_from_open": -0.48,
+    "range_position": 0.429,
+    "vol_ratio_tail_vs_head": 1.04,
+    "entry_zone": [
+      172.36,
+      179.47
+    ],
+    "stop_loss": 166.63,
+    "target": 184.8,
+    "score": 12,
+    "decision": "降权等待",
+    "reasons": [],
+    "risks": [
+      "低于观察区间",
+      "跌破风控价"
+    ],
+    "note": "s7_catalyst_shadow:20260525 / 芯片 / 芯片板块KPL热度命中，T-1涨幅+1.0%，市值379亿，振幅6.3%，换手1.8%"
+  },
+  {
+    "ts_code": "601609.SH",
+    "name": "金田股份",
+    "signal_date": "20260525",
+    "time": "2026-05-27 09:35:00",
+    "close": 13.43,
+    "pct_from_open": -2.4,
+    "range_position": 0.159,
+    "vol_ratio_tail_vs_head": 1.2,
+    "entry_zone": [
+      13.31,
+      13.86
+    ],
+    "stop_loss": 12.55,
+    "target": 14.27,
+    "score": 36,
+    "decision": "降权等待",
+    "reasons": [
+      "价格仍在观察区间"
+    ],
+    "risks": [
+      "开盘后跌幅偏大",
+      "位于日内区间下方"
+    ],
+    "note": "s7_catalyst_shadow:20260525 / 元器件 / 元器件板块KPL热度命中，T-1涨幅-1.1%，市值237亿，振幅7.1%，换手4.6%"
+  }
+]

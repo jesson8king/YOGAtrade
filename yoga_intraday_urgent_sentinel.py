@@ -36,12 +36,12 @@ from yoga_assist_freshness_gate import FreshnessDecision
 from yoga_assist_signal_bus import accepted_signal_ids, build_signal_id, route_signals
 from intraday_watch import (
     fetch_redball_summary,
-    load_catalyst_shadow_watch_items,
     load_opening_scenario_context,
     latest_opening_scenario_report,
     normalize_date,
     normalize_ts_code,
 )
+from yoga_watch_universe import load_manual_position_universe, load_market_watch_universe
 
 
 SCHEMA_VERSION = 1
@@ -108,9 +108,24 @@ def cutoff_timestamp(trade_date: str, cutoff_time: str) -> pd.Timestamp:
     return pd.Timestamp(safe_now.replace(microsecond=0))
 
 
-def load_hold_candidates() -> list[dict[str, Any]]:
-    data = load_positions()
+def load_hold_candidates(trade_date: str) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    for item in load_manual_position_universe(BASE_PATH, trade_date):
+        rows.append({
+            "ts_code": str(item.get("ts_code") or ""),
+            "name": str(item.get("name") or ""),
+            "role": "hold",
+            "source_family": "manual_position_snapshot",
+            "stop_loss": item.get("stop_loss"),
+            "support_low": item.get("support_low"),
+            "abort_price": item.get("abort_price"),
+            "entry_zone_low": item.get("entry_zone_low"),
+            "entry_zone_high": item.get("entry_zone_high"),
+            "target": item.get("target"),
+            "gemini": item.get("gemini") if isinstance(item.get("gemini"), dict) else {},
+            "note": str(item.get("note") or ""),
+        })
+    data = load_positions()
     for row in data.get("positions", []):
         if not isinstance(row, dict):
             continue
@@ -167,6 +182,32 @@ def load_gemini_candidates(trade_date: str) -> list[dict[str, Any]]:
     return candidates
 
 
+def load_market_watch_candidates(trade_date: str) -> list[dict[str, Any]]:
+    candidates: list[dict[str, Any]] = []
+    for item in load_market_watch_universe(BASE_PATH, trade_date):
+        if bool(item.get("post_close_evaluation_only")):
+            continue
+        ts_code = normalize_ts_code(item.get("ts_code") or item.get("code"))
+        if not ts_code:
+            continue
+        source_family = str(item.get("source_family") or "")
+        candidates.append({
+            "ts_code": ts_code,
+            "name": str(item.get("name") or ""),
+            "role": "watch",
+            "source_family": source_family,
+            "stop_loss": item.get("stop_loss"),
+            "support_low": item.get("support_low"),
+            "abort_price": item.get("abort_price"),
+            "entry_zone_low": item.get("entry_zone_low"),
+            "entry_zone_high": item.get("entry_zone_high"),
+            "target": item.get("target"),
+            "gemini": {},
+            "note": str(item.get("note") or ""),
+        })
+    return candidates
+
+
 def merge_candidates(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     merged: dict[str, dict[str, Any]] = {}
     priority = {"hold": 3, "gemini": 2, "watch": 1}
@@ -188,9 +229,9 @@ def merge_candidates(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def load_candidates(trade_date: str) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    rows.extend(load_hold_candidates())
+    rows.extend(load_hold_candidates(trade_date))
     rows.extend(load_gemini_candidates(trade_date))
-    rows.extend(load_catalyst_shadow_watch_items(trade_date))
+    rows.extend(load_market_watch_candidates(trade_date))
     return merge_candidates(rows)
 
 

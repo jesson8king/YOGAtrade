@@ -19,7 +19,7 @@ from yoga_execution_state import (
     merge_forward_state,
     observed_state,
 )
-from kpl_lock_king_live_guard import push_body
+from kpl_lock_king_live_guard import phase_candidates, push_body, watch_rows
 
 
 def lock_king_row() -> dict[str, object]:
@@ -122,6 +122,79 @@ class ExecutionStateShadowTest(unittest.TestCase):
         body = push_body("LOCK_EXECUTION", row, "src", Path("out"))
 
         self.assertIn("接力低吸样本", body)
+
+    def test_review_sample_without_live_lock_evidence_is_not_push_candidate(self) -> None:
+        row = {
+            "code": "601600",
+            "name": "中国铝业",
+            "preferred_role": "市场最强锚样本",
+            "candidate_source": "preferred_sample",
+            "auction_positive": False,
+            "auction_row_present": False,
+            "auction_score": None,
+            "minute_locked": False,
+            "reclaim_metrics": {
+                "ready": True,
+                "open_pct": 0.4136,
+                "morning_last_pct": 0.4136,
+                "reclaim_confirm_points": 2,
+            },
+        }
+
+        self.assertEqual(phase_candidates([row], "LOCK_EXECUTION"), [])
+
+    def test_no_strong_sector_watchlist_does_not_emit_lock_watch_rows(self) -> None:
+        watchlist = {
+            "status": "no_strong_sector",
+            "preferred_samples": [
+                {
+                    "code": "601600",
+                    "name": "中国铝业",
+                    "role": "市场最强锚样本",
+                    "source_sector": "有色金属",
+                }
+            ],
+        }
+
+        self.assertEqual(watch_rows(watchlist, "20260527"), [])
+
+    def test_ready_watchlist_can_emit_preopen_watch_rows(self) -> None:
+        watchlist = {
+            "status": "ready",
+            "preferred_samples": [
+                {
+                    "code": "603005",
+                    "name": "晶方科技",
+                    "role": "市场最强锚样本",
+                    "source_sector": "芯片",
+                }
+            ],
+        }
+
+        rows = watch_rows(watchlist, "20260526")
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["name"], "晶方科技")
+
+    def test_strong_reclaim_evidence_can_still_enter_execution_candidates(self) -> None:
+        row = {
+            "code": "002741",
+            "name": "光华科技",
+            "preferred_role": "市场最强锚样本",
+            "candidate_source": "preferred_sample",
+            "auction_positive": False,
+            "auction_row_present": False,
+            "auction_score": None,
+            "minute_locked": False,
+            "reclaim_metrics": {
+                "ready": True,
+                "open_pct": 6.2,
+                "morning_last_pct": 7.1,
+                "reclaim_confirm_points": 2,
+            },
+        }
+
+        self.assertEqual(phase_candidates([row], "LOCK_EXECUTION"), [row])
 
 
 if __name__ == "__main__":

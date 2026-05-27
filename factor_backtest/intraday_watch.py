@@ -44,6 +44,7 @@ if str(cfg.REPO_DIR) not in sys.path:
 from jaeger_core import get_config, get_tushare_pro, is_trading_day, push_wechat
 from yoga_assist_freshness_gate import FreshnessDecision
 from yoga_assist_signal_bus import accepted_signal_ids, build_signal_id, route_signals
+from yoga_watch_universe import load_manual_position_universe, load_market_watch_universe
 
 KPL_TRACK_DIR = cfg.TRACK_DIR / "kaipanla"
 INTRADAY_DIR = cfg.REPORT_DIR / "intraday_watch"
@@ -128,7 +129,13 @@ def normalize_date(text: str) -> str:
 
 
 def load_watch_list(trade_date: str) -> list[dict[str, Any]]:
-    items = load_kpl_dynamic_watch_items(trade_date)
+    items = load_manual_position_watch_items(trade_date)
+    seen = {str(item.get("ts_code") or "") for item in items}
+    for item in load_market_watch_items(trade_date):
+        ts_code = str(item.get("ts_code") or "")
+        if ts_code and ts_code not in seen:
+            seen.add(ts_code)
+            items.append(item)
     if not items:
         raise ValueError(f"dynamic watch pool empty for trade_date={trade_date}")
     return items
@@ -191,6 +198,78 @@ def kpl_watch_item(row: dict[str, Any], source: str) -> dict[str, Any] | None:
         "source_family": "kpl_dynamic_watch",
         "note": " / ".join(note_parts),
     }
+
+
+def manual_position_watch_item(row: dict[str, Any]) -> dict[str, Any] | None:
+    ts_code = normalize_ts_code(row.get("ts_code") or row.get("code"))
+    if not ts_code:
+        return None
+    return {
+        "ts_code": ts_code,
+        "name": str(row.get("name") or ""),
+        "role": "hold",
+        "buy_price": row.get("cost_price"),
+        "shares": row.get("quantity"),
+        "stop_loss": row.get("stop_loss"),
+        "target": row.get("target"),
+        "entry_zone_low": row.get("entry_zone_low"),
+        "entry_zone_high": row.get("entry_zone_high"),
+        "source_family": "manual_position_snapshot",
+        "signal_date": str(row.get("source_trade_date") or ""),
+        "note": str(row.get("note") or "manual_position_snapshot; read_only; no_auto_trade"),
+    }
+
+
+def load_manual_position_watch_items(trade_date: str) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in load_manual_position_universe(cfg.REPO_DIR, trade_date):
+        item = manual_position_watch_item(dict(row))
+        if item is None:
+            continue
+        ts_code = str(item.get("ts_code") or "")
+        if ts_code and ts_code not in seen:
+            seen.add(ts_code)
+            items.append(item)
+    return items
+
+
+def market_watch_item(row: dict[str, Any]) -> dict[str, Any] | None:
+    ts_code = normalize_ts_code(row.get("ts_code") or row.get("code"))
+    if not ts_code:
+        return None
+    source_family = str(row.get("source_family") or "market_watch")
+    role = "watch" if source_family == "s7_catalyst_shadow" else "market_watch"
+    return {
+        "ts_code": ts_code,
+        "name": str(row.get("name") or ""),
+        "role": role,
+        "buy_price": row.get("cost_price"),
+        "shares": row.get("quantity"),
+        "stop_loss": row.get("stop_loss"),
+        "target": row.get("target"),
+        "entry_zone_low": row.get("entry_zone_low"),
+        "entry_zone_high": row.get("entry_zone_high"),
+        "source_family": source_family,
+        "signal_date": str(row.get("source_trade_date") or ""),
+        "note": str(row.get("note") or ""),
+    }
+
+
+def load_market_watch_items(trade_date: str) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in load_market_watch_universe(cfg.REPO_DIR, trade_date):
+        if bool(row.get("post_close_evaluation_only")):
+            continue
+        item = market_watch_item(dict(row))
+        if item is None:
+            continue
+        ts_code = str(item.get("ts_code") or "")
+        if ts_code and ts_code not in seen:
+            seen.add(ts_code)
+            items.append(item)
+    return items
 
 
 def add_watch_item(

@@ -1,39 +1,39 @@
 {
-  "detect_date": "20260526",
-  "detect_time": "20:10:27",
-  "regime_score": 61,
-  "regime_type": "BULL_WEAK",
-  "regime": "BULL_WEAK",
-  "score": 61,
+  "detect_date": "20260527",
+  "detect_time": "20:10:30",
+  "regime_score": 52,
+  "regime_type": "OSCILLATION",
+  "regime": "OSCILLATION",
+  "score": 52,
   "dimensions": {
-    "index_trend": 16,
-    "breadth_trend": 8,
+    "index_trend": 15,
+    "breadth_trend": 5,
     "volume_trend": 8,
-    "volatility": 12,
+    "volatility": 8,
     "sector_rotation": 8,
-    "fund_flow": 9
+    "fund_flow": 8
   },
   "dimension_details": {
-    "index_trend": "上证:55(斜率+1.2%) | 深成:100(斜率+3.0%) | 创业板:100(斜率+4.6%)",
-    "breadth_trend": "均比42% 趋势↑",
+    "index_trend": "上证:45(斜率+0.9%) | 深成:100(斜率+2.6%) | 创业板:100(斜率+4.2%)",
+    "breadth_trend": "均比46% 趋势↓",
     "volume_trend": "量比1.05x",
-    "volatility": "ATR%:1.4% 收膨比:1.26",
-    "sector_rotation": "集中度21% 热点:元器件/化工原料",
-    "fund_flow": "融资9678亿(+0.9%近5日) | 量价2/5日偏多"
+    "volatility": "ATR%:1.7% 收膨比:1.39",
+    "sector_rotation": "集中度23% 热点:电气设备/元器件",
+    "fund_flow": "融资9703亿(+0.3%近5日) | 量价2/5日偏多"
   },
   "adaptive_params": {
     "hunter_max_picks": 2,
-    "hunter_min_amount": 4000,
-    "hunter_fund_net_pct": 1.5,
-    "confirm_skip_above_pct": 0.02,
-    "trend_rider_min_score": 40,
-    "dragon_return_min_score": 35,
-    "max_total_position": 60,
-    "single_position_max": 25,
-    "stop_loss_atr_mult": 1.8,
-    "env_desc_prefix": "🟡偏多"
+    "hunter_min_amount": 5000,
+    "hunter_fund_net_pct": 2.0,
+    "confirm_skip_above_pct": 0.015,
+    "trend_rider_min_score": 35,
+    "dragon_return_min_score": 30,
+    "max_total_position": 40,
+    "single_position_max": 20,
+    "stop_loss_atr_mult": 1.5,
+    "env_desc_prefix": "⚪震荡"
   },
-  "substate": "",
-  "substate_desc": "BULL_WEAK",
-  "updated_by_state": "2026-05-26 22:08:31"
+  "substate": "一般震荡",
+  "substate_desc": "OSCILLATION/一般震荡",
+  "updated_by_state": "2026-05-27 20:48:50"
 }
