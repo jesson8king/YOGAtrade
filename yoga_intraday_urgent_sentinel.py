@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -34,6 +35,8 @@ if str(BASE_PATH / "factor_backtest") not in sys.path:
 from jaeger_core import get_tushare_pro, is_trading_day, load_positions, push_wechat
 from yoga_assist_freshness_gate import FreshnessDecision
 from yoga_assist_signal_bus import accepted_signal_ids, build_signal_id, route_signals
+from yoga_catalyst_shadow_action import bool_env as catalyst_bool_env
+from yoga_catalyst_shadow_action import contains_soft_forbidden, decide as decide_catalyst_shadow_action
 from intraday_watch import (
     fetch_redball_summary,
     load_opening_scenario_context,
@@ -53,6 +56,8 @@ STOP_COOLDOWN_MINUTES = 30
 BREAKOUT_COOLDOWN_MINUTES = 10
 FAILURE_ALERT_THRESHOLD = 3
 FORBIDDEN_OUTPUT_VALUES = ("BUY", "SELL", "AUTO_PASS", "AUTO_REJECT")
+CATALYST_TRANSLATOR_ENV = "CATALYST_SHADOW_ACTION_TRANSLATOR_ENABLED"
+TRANSLATOR_AUDIT_LOG = BASE_PATH / "logs" / "catalyst_shadow_action_translator.jsonl"
 
 
 def parse_args() -> argparse.Namespace:
@@ -274,6 +279,7 @@ def make_event(
     latest: pd.Series,
     previous: pd.Series | None,
     ref_price: float | None,
+    vol_burst_ratio: float | None,
     vwap: float | None,
     redball: dict[str, Any],
     detail: str,
@@ -299,6 +305,7 @@ def make_event(
         "bar_mode": bar_mode,
         "ref_price": ref_price,
         "close_at_fire": close,
+        "vol_burst_ratio": None if vol_burst_ratio is None else round(vol_burst_ratio, 4),
         "pct_from_open": None if first_open <= 0 else round((close - first_open) / first_open * 100.0, 2),
         "pct_chg_intra": None if pct_chg_intra is None else round(pct_chg_intra, 2),
         "vwap_at_fire": None if vwap is None else round(vwap, 4),
@@ -311,6 +318,7 @@ def make_event(
         "support_low": candidate.get("support_low"),
         "abort_price": candidate.get("abort_price"),
         "target": candidate.get("target"),
+        "source_trade_date": candidate.get("source_trade_date"),
         "pushed": False,
         "cooldown_state": "new",
         "push_key": "",
@@ -336,24 +344,25 @@ def detect_events(candidate: dict[str, Any], bars: pd.DataFrame, cutoff: pd.Time
     support_low = numeric(candidate.get("support_low"))
     entry_low = numeric(candidate.get("entry_zone_low"))
     entry_high = numeric(candidate.get("entry_zone_high"))
+    vol_ma = float(selected["vol"].tail(8).iloc[:-1].mean()) if len(selected) >= 8 else 0.0
+    last_vol = numeric(latest.get("vol")) or 0.0
+    vol_burst_ratio = last_vol / vol_ma if vol_ma > 0 else None
+    vol_burst = vol_burst_ratio is not None and vol_burst_ratio >= VOL_BURST_RATIO
 
     if stop_loss is not None and close <= stop_loss and role in {"hold", "gemini", "watch"}:
-        events.append(make_event(candidate, "break_stop_loss", "risk", latest, previous, stop_loss, vwap, redball, "跌破止损/失效位", "minute_window"))
+        events.append(make_event(candidate, "break_stop_loss", "risk", latest, previous, stop_loss, vol_burst_ratio, vwap, redball, "跌破止损/失效位", "minute_window"))
     if abort_price is not None and close <= abort_price and source == "gemini_scenario":
-        events.append(make_event(candidate, "break_gemini_abort", "risk", latest, previous, abort_price, vwap, redball, "跌破 Gemini 剧本防守位", "minute_window"))
+        events.append(make_event(candidate, "break_gemini_abort", "risk", latest, previous, abort_price, vol_burst_ratio, vwap, redball, "跌破 Gemini 剧本防守位", "minute_window"))
     if support_low is not None and len(selected) >= 2 and source == "gemini_scenario":
         prev2_close = numeric(selected.iloc[-2].get("close"))
         if prev2_close is not None and close < support_low and prev2_close < support_low:
-            events.append(make_event(candidate, "break_support_two_bars", "risk", latest, previous, support_low, vwap, redball, "连续两根收在支撑下方", "minute_window"))
+            events.append(make_event(candidate, "break_support_two_bars", "risk", latest, previous, support_low, vol_burst_ratio, vwap, redball, "连续两根收在支撑下方", "minute_window"))
 
-    vol_ma = float(selected["vol"].tail(8).iloc[:-1].mean()) if len(selected) >= 8 else 0.0
-    last_vol = numeric(latest.get("vol")) or 0.0
     pct_chg = (close - prev_close) / prev_close * 100.0 if prev_close > 0 else 0.0
-    vol_burst = vol_ma > 0 and last_vol / vol_ma >= VOL_BURST_RATIO
     if entry_high is not None and close > entry_high and vol_burst and pct_chg > 0 and role == "watch":
-        events.append(make_event(candidate, "breakout_entry_zone_high", "breakout", latest, previous, entry_high, vwap, redball, "放量突破观察区间上沿", "minute_window"))
+        events.append(make_event(candidate, "breakout_entry_zone_high", "breakout", latest, previous, entry_high, vol_burst_ratio, vwap, redball, "放量突破观察区间上沿", "minute_window"))
     if entry_low is not None and close < entry_low and vol_burst and pct_chg < 0 and role == "watch":
-        events.append(make_event(candidate, "break_entry_zone_low", "breakout", latest, previous, entry_low, vwap, redball, "放量跌破观察区间下沿", "minute_window"))
+        events.append(make_event(candidate, "break_entry_zone_low", "breakout", latest, previous, entry_low, vol_burst_ratio, vwap, redball, "放量跌破观察区间下沿", "minute_window"))
     return events
 
 
@@ -422,11 +431,11 @@ def detect_latest_risk_events(candidate: dict[str, Any], latest: pd.Series, redb
     abort_price = numeric(candidate.get("abort_price"))
     support_low = numeric(candidate.get("support_low"))
     if stop_loss is not None and close <= stop_loss:
-        events.append(make_event(candidate, "break_stop_loss", "risk", latest, None, stop_loss, None, redball, "跌破止损/失效位", "latest_snapshot"))
+        events.append(make_event(candidate, "break_stop_loss", "risk", latest, None, stop_loss, None, None, redball, "跌破止损/失效位", "latest_snapshot"))
     if abort_price is not None and close <= abort_price and source == "gemini_scenario":
-        events.append(make_event(candidate, "break_gemini_abort", "risk", latest, None, abort_price, None, redball, "跌破 Gemini 剧本防守位", "latest_snapshot"))
+        events.append(make_event(candidate, "break_gemini_abort", "risk", latest, None, abort_price, None, None, redball, "跌破 Gemini 剧本防守位", "latest_snapshot"))
     if support_low is not None and close < support_low and source == "gemini_scenario":
-        events.append(make_event(candidate, "break_support_latest", "risk", latest, None, support_low, None, redball, "最新快照跌破 Gemini 支撑位", "latest_snapshot"))
+        events.append(make_event(candidate, "break_support_latest", "risk", latest, None, support_low, None, None, redball, "最新快照跌破 Gemini 支撑位", "latest_snapshot"))
     return events
 
 
@@ -504,6 +513,13 @@ def select_push_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def event_title(event: dict[str, Any]) -> str:
+    if event.get("source_family") == "s7_catalyst_shadow" and event.get("human_track"):
+        prefix = {
+            "参与观察": "[OBSERVE+]",
+            "继续观察": "[OBSERVE=]",
+            "放弃观察": "[OBSERVE-]",
+        }.get(str(event.get("human_track")), "[OBSERVE]")
+        return f"{prefix} {event.get('name') or event['ts_code']} {event['close_at_fire']:.2f}"
     label = {
         "break_stop_loss": "破位",
         "break_gemini_abort": "失守剧本",
@@ -519,6 +535,23 @@ def event_content(event: dict[str, Any]) -> str:
     gemini = event.get("gemini") if isinstance(event.get("gemini"), dict) else {}
     price_move_label = "开盘后" if event.get("bar_mode") == "minute_window" else "本分钟"
     assist_signal = event.get("assist_signal") if isinstance(event.get("assist_signal"), dict) else {}
+    if event.get("source_family") == "s7_catalyst_shadow" and event.get("human_track"):
+        gates_passed = event.get("gates_passed") if isinstance(event.get("gates_passed"), list) else []
+        gates_failed = event.get("gates_failed") if isinstance(event.get("gates_failed"), list) else []
+        return "\n".join([
+            f"## {event.get('name') or ''} ({event['ts_code']})",
+            f"- 时间: {event['fire_time']}",
+            f"- 人工动作: {event.get('human_track')}（仅人工参考，非买卖建议）",
+            f"- 触发: {event.get('human_reason')}",
+            f"- 证据通过: {' / '.join(gates_passed) if gates_passed else '—'}",
+            f"- 证据未过: {' / '.join(gates_failed) if gates_failed else '—'}",
+            f"- 当前价: {event['close_at_fire']:.2f} ({price_move_label} {pct_text(event.get('pct_from_open'))}; 较上一根 {pct_text(event.get('pct_chg_intra'))})",
+            f"- 关键位: 止损 {event.get('stop_loss') or '—'} | 区间 {event.get('entry_zone') or '—'} | VWAP {event.get('vwap_at_fire') or '—'}",
+            f"- 池子归属: {event.get('role')} <- {event.get('source_family')} (shadow_only_observe 仍生效)",
+            f"- 红球: {event.get('redball_band') or '—'}/{event.get('redball_trend') or '—'} (健康分 {event.get('redball_score') or '—'})",
+            render_assist_card_block(assist_signal),
+            "- 人工边界: 仅人工复核提示；不进交易链路；不构成投资意见。",
+        ])
     return "\n".join([
         f"## {event.get('name') or ''} ({event['ts_code']})",
         f"- 时间: {event['fire_time']}",
@@ -558,11 +591,99 @@ def validate_no_forbidden(payload: dict[str, Any]) -> None:
     for value in FORBIDDEN_OUTPUT_VALUES:
         if value in text:
             raise ValueError(f"forbidden output value detected: {value}")
+    if contains_soft_forbidden(text):
+        raise ValueError("soft forbidden trading phrase detected")
+
+
+def translator_state_key(event: dict[str, Any], trade_date: str) -> str:
+    return f"translator::{event.get('ts_code')}::{trade_date}"
+
+
+def parse_translator_state(value: str | None) -> dict[str, str]:
+    if not value:
+        return {}
+    if value in {"first_break", "persistent_break"}:
+        return {"stop_loss_state": value}
+    try:
+        data = json.loads(value)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    parsed: dict[str, str] = {}
+    for key, item in data.items():
+        if isinstance(key, str) and isinstance(item, str):
+            parsed[key] = item
+    return parsed
+
+
+def dump_translator_state(data: dict[str, str]) -> str:
+    return json.dumps(data, ensure_ascii=False, sort_keys=True)
+
+
+def translator_cooldown_elapsed(event: dict[str, Any], stored: dict[str, str]) -> bool:
+    first_fire_time = stored.get("first_fire_time")
+    if not first_fire_time:
+        return True
+    try:
+        current_dt = datetime.fromisoformat(iso_from_fire_time(str(event.get("fire_time") or "")))
+        first_dt = datetime.fromisoformat(iso_from_fire_time(first_fire_time))
+    except ValueError:
+        return False
+    return (current_dt - first_dt).total_seconds() >= STOP_COOLDOWN_MINUTES * 60
+
+
+def apply_catalyst_shadow_translation(event: dict[str, Any], trade_date: str, state: dict[str, str]) -> None:
+    if event.get("source_family") != "s7_catalyst_shadow":
+        return
+    if not catalyst_bool_env(os.environ.get, CATALYST_TRANSLATOR_ENV):
+        return
+    try:
+        key = translator_state_key(event, trade_date)
+        stored = parse_translator_state(state.get(key))
+        previous_state = {}
+        if stored.get("stop_loss_state") == "persistent_break":
+            previous_state = {"catalyst_shadow|" + str(event.get("ts_code")) + "|" + trade_date: {"stop_loss_state": "persistent_break"}}
+        elif stored.get("stop_loss_state") == "first_break" and translator_cooldown_elapsed(event, stored):
+            previous_state = {"catalyst_shadow|" + str(event.get("ts_code")) + "|" + trade_date: {"stop_loss_state": "first_break"}}
+        decision = decide_catalyst_shadow_action(event, trade_date, previous_state)
+        event["human_track"] = decision["human_track"]
+        event["gates_passed"] = decision["gates_passed"]
+        event["gates_failed"] = decision["gates_failed"]
+        event["action_decision_enabled"] = decision["enabled"]
+        event["human_reason"] = decision["human_reason"]
+        event["detail"] = decision["human_reason"]
+        event["severity"] = "risk" if decision["action_class"] == "MANUAL_CONFIRM" else "breakout"
+        event["manual_action_required_override"] = decision["action_class"] == "MANUAL_CONFIRM"
+        event["confidence_override"] = decision["confidence"]
+        event["action_class_override"] = decision["action_class"]
+        event["severity_override"] = decision["severity"]
+        event["suppress_push"] = decision["suppress_push"]
+        if event.get("event_type") == "break_stop_loss":
+            first_fire_time = stored.get("first_fire_time") or str(event.get("fire_time") or "")
+            next_state = {
+                "stop_loss_state": "first_break" if decision["human_track"] == "继续观察" else "persistent_break",
+                "first_fire_time": first_fire_time,
+                "last_fire_time": str(event.get("fire_time") or ""),
+            }
+            state[key] = dump_translator_state(next_state)
+    except Exception as exc:
+        append_jsonl(TRANSLATOR_AUDIT_LOG, {
+            "generated_at": now_iso(),
+            "trade_date": trade_date,
+            "ts_code": event.get("ts_code"),
+            "source_family": event.get("source_family"),
+            "error_type": type(exc).__name__,
+            "message": str(exc),
+            "fallback": "original_sentinel_behavior",
+        })
 
 
 def push_events(events: list[dict[str, Any]], state: dict[str, str]) -> int:
     pushed = 0
     for event in events:
+        if event.get("suppress_push"):
+            continue
         title = event_title(event)
         content = event_content(event)
         validate_no_forbidden({"title": title, "content": content})
@@ -576,6 +697,8 @@ def push_events(events: list[dict[str, Any]], state: dict[str, str]) -> int:
 
 def build_urgent_assist_signal(event: dict[str, Any], trade_date: str, evidence_path: Path) -> dict[str, Any]:
     action_class = "MANUAL_CONFIRM" if event.get("severity") == "risk" else "WATCH"
+    if event.get("action_class_override") in {"WATCH", "MANUAL_CONFIRM", "RISK_BLOCK"}:
+        action_class = str(event.get("action_class_override"))
     fire_time = str(event.get("fire_time") or "")
     signal = {
         "ts_event": iso_from_fire_time(fire_time),
@@ -588,8 +711,8 @@ def build_urgent_assist_signal(event: dict[str, Any], trade_date: str, evidence_
         "change_pct": event.get("pct_from_open"),
         "module": "urgent_sentinel",
         "action_class": action_class,
-        "severity": 2 if action_class == "MANUAL_CONFIRM" else 1,
-        "confidence": confidence_for_event(event),
+        "severity": int(event.get("severity_override")) if event.get("severity_override") is not None else (2 if action_class == "MANUAL_CONFIRM" else 1),
+        "confidence": float(event.get("confidence_override")) if event.get("confidence_override") is not None else confidence_for_event(event),
         "reason_code": f"urgent_{event.get('event_type')}",
         "human_reason": str(event.get("detail") or "盘中急迫事件触发人工复核")[:80],
         "evidence": {
@@ -598,21 +721,27 @@ def build_urgent_assist_signal(event: dict[str, Any], trade_date: str, evidence_
             "fallback_used": event.get("bar_mode") == "latest_snapshot",
             "non_trading_day": not is_trading_day(trade_date.replace("-", "")),
             "snapshot_refs": [str(evidence_path)],
+            "evidence_present": {
+                "human_track": event.get("human_track"),
+                "gates_passed": event.get("gates_passed", []),
+                "gates_failed": event.get("gates_failed", []),
+            },
         },
         "conflicts_with": [],
         "supersedes": [],
         "expires_at": expires_at_from_fire_time(fire_time, 5),
-        "manual_action_required": action_class == "MANUAL_CONFIRM",
+        "manual_action_required": bool(event.get("manual_action_required_override")) if event.get("manual_action_required_override") is not None else (action_class == "MANUAL_CONFIRM"),
         "shadow_or_assist": "assist",
     }
     signal["signal_id"] = build_signal_id(signal)
     return signal
 
 
-def route_urgent_assist_events(events: list[dict[str, Any]], trade_date: str, output_path: Path) -> set[str]:
+def route_urgent_assist_events(events: list[dict[str, Any]], trade_date: str, output_path: Path, state: dict[str, str]) -> set[str]:
     raw_signals: list[dict[str, Any]] = []
     event_by_id: dict[str, dict[str, Any]] = {}
     for event in events:
+        apply_catalyst_shadow_translation(event, trade_date, state)
         signal = build_urgent_assist_signal(event, trade_date, output_path)
         event["assist_signal"] = signal
         raw_signals.append(signal)
@@ -848,7 +977,7 @@ def run_once(args: argparse.Namespace) -> dict[str, Any]:
         accepted_assist_ids: set[str] = set()
         if bool(args.write) or bool(args.push):
             assist_path = ASSIST_DIR / f"urgent_sentinel_assist_{trade_date}_{run_stamp}.jsonl"
-            accepted_assist_ids = route_urgent_assist_events(push_events_selected, trade_date, assist_path)
+            accepted_assist_ids = route_urgent_assist_events(push_events_selected, trade_date, assist_path, state)
         if bool(args.push):
             routed_events = [
                 event for event in push_events_selected
@@ -870,6 +999,7 @@ def run_once(args: argparse.Namespace) -> dict[str, Any]:
         heartbeat["output_path"] = str(output_path)
     if bool(args.push):
         push_failure_if_needed(heartbeat, state)
+    if bool(args.write) or bool(args.push):
         save_push_state(state)
     return heartbeat
 
