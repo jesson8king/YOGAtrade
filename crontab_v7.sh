@@ -13,6 +13,9 @@
 # 09:25 Scanner (V7 竞价扫描)
 25 9 * * 1-5  cd /Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base && /usr/bin/python3 jaeger_v28_scanner.py >> run.log 2>&1
 
+# 09:15 Strategy Alert（仅人工参考，默认需 STRATEGY_ALERT_ENABLED=1 才会发送）
+15 9 * * 1-5  cd /Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base && /usr/bin/python3 yoga_strategy_alert.py >> run.log 2>&1
+
 # 09:30 Confirm V7 (实时监控入场)
 30 9 * * 1-5  cd /Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base && /usr/bin/python3 jaeger_confirm.py >> run.log 2>&1
 
