@@ -158,7 +158,8 @@ def live_lock_evidence_ready(row: dict[str, Any], phase: str) -> bool:
 
 
 def watch_rows(watchlist: dict[str, Any], target_date: str) -> list[dict[str, Any]]:
-    if str(watchlist.get("status", "")) != "ready":
+    status = str(watchlist.get("status", ""))
+    if status not in {"ready", "no_strong_sector"}:
         return []
     samples = watchlist.get("preferred_samples", [])
     rows: list[dict[str, Any]] = []
@@ -178,6 +179,8 @@ def watch_rows(watchlist: dict[str, Any], target_date: str) -> list[dict[str, An
                 "preferred_role": str(sample.get("role", "")),
                 "candidate_source": "preferred_sample",
                 "target_date": target_date,
+                "watchlist_status": status,
+                "shadow_push_blocked": status != "ready",
                 "auction_score": None,
                 "auction_positive": False,
                 "minute_locked": False,
@@ -189,7 +192,8 @@ def watch_rows(watchlist: dict[str, Any], target_date: str) -> list[dict[str, An
 
 def early_confirm_rows(watchlist_path: Path, target_date: str) -> list[dict[str, Any]]:
     watchlist = read_kpl_json(watchlist_path)
-    if str(watchlist.get("status", "")) != "ready":
+    status = str(watchlist.get("status", ""))
+    if status not in {"ready", "no_strong_sector"}:
         return []
     payload = build_confirm_payload(watchlist_path, 3, False, None)
     confirmed = payload.get("confirmed", [])
@@ -205,6 +209,8 @@ def early_confirm_rows(watchlist_path: Path, target_date: str) -> list[dict[str,
         item = dict(row)
         item["minute_metrics"] = metrics
         item["minute_locked"] = minute_locked(metrics)
+        item["watchlist_status"] = status
+        item["shadow_push_blocked"] = status != "ready"
         if item.get("auction_score") is None:
             item["auction_score"] = round(auction_score(item), 4) if item.get("auction_row_present") else None
         rows.append(item)
@@ -299,6 +305,8 @@ def push_if_needed(phase: str, target_date: str, candidates: list[dict[str, Any]
     if not candidates:
         return []
     for row in candidates:
+        if bool(row.get("shadow_push_blocked")):
+            continue
         key = f"{target_date}:{phase}:{row.get('code')}"
         if key in pushed_keys:
             continue

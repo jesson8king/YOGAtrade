@@ -19,7 +19,7 @@ from yoga_execution_state import (
     merge_forward_state,
     observed_state,
 )
-from kpl_lock_king_live_guard import phase_candidates, push_body, watch_rows
+from kpl_lock_king_live_guard import early_confirm_rows, phase_candidates, push_body, push_if_needed, watch_rows
 
 
 def lock_king_row() -> dict[str, object]:
@@ -143,7 +143,7 @@ class ExecutionStateShadowTest(unittest.TestCase):
 
         self.assertEqual(phase_candidates([row], "LOCK_EXECUTION"), [])
 
-    def test_no_strong_sector_watchlist_does_not_emit_lock_watch_rows(self) -> None:
+    def test_no_strong_sector_watchlist_still_emits_shadow_only_watch_rows(self) -> None:
         watchlist = {
             "status": "no_strong_sector",
             "preferred_samples": [
@@ -156,7 +156,11 @@ class ExecutionStateShadowTest(unittest.TestCase):
             ],
         }
 
-        self.assertEqual(watch_rows(watchlist, "20260527"), [])
+        rows = watch_rows(watchlist, "20260527")
+
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0]["shadow_push_blocked"])
+        self.assertEqual(rows[0]["watchlist_status"], "no_strong_sector")
 
     def test_ready_watchlist_can_emit_preopen_watch_rows(self) -> None:
         watchlist = {
@@ -195,6 +199,27 @@ class ExecutionStateShadowTest(unittest.TestCase):
         }
 
         self.assertEqual(phase_candidates([row], "LOCK_EXECUTION"), [row])
+
+    def test_shadow_push_blocked_candidate_never_pushes(self) -> None:
+        candidate = {
+            "code": "600396",
+            "name": "华电辽能",
+            "shadow_push_blocked": True,
+        }
+
+        pushed = push_if_needed("LOCK_WATCH", "20260528", [candidate], "src", Path("out"), False)
+
+        self.assertEqual(pushed, [])
+
+    def test_no_strong_sector_early_confirm_rows_still_emit_shadow_only_candidates(self) -> None:
+        rows = early_confirm_rows(
+            Path("track/kaipanla/nextday_watchlist_20260528_from_20260527.json"),
+            "20260528",
+        )
+
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(bool(row.get("shadow_push_blocked")) for row in rows))
+        self.assertTrue(all(str(row.get("watchlist_status")) == "no_strong_sector" for row in rows))
 
 
 if __name__ == "__main__":
