@@ -33,6 +33,7 @@ from kpl_nextday_minute_confirm import read_json as read_kpl_json
 from kpl_nextday_minute_confirm import trend_cache_payload
 from yoga_runtime import write_task_status
 from yoga_execution_state import assert_ui_text_allowed, build_execution_shadow_record
+from yoga_lock_evidence import lock_evidence_fields
 
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
@@ -321,7 +322,9 @@ def build_execution_shadow_records(phase: str, target_date: str, candidates: lis
         code = str(row.get("code") or "")
         previous_state = str(previous_states.get(code, ""))
         previous_style = str(previous_styles.get(code, ""))
-        record = build_execution_shadow_record(row, phase, target_date, generated_at, previous_state, previous_style)
+        evidence = lock_evidence_fields(trend_cache_payload(target_date, code), generated_at)
+        enriched_row = {**row, **evidence} if evidence else row
+        record = build_execution_shadow_record(enriched_row, phase, target_date, generated_at, previous_state, previous_style)
         records.append(record)
         next_states[code] = record["state"]
         next_styles[code] = record["execution_style"]
