@@ -33,6 +33,9 @@
 # 09:26 Brain（辅助分析，不做主决策）
 26 9 * * 1-5  cd /Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base && /usr/bin/python3 yoga_brain_v3.py >> run.log 2>&1
 
+# 09:15 Strategy Alert（仅人工参考，默认需 STRATEGY_ALERT_ENABLED=1 才会发送）
+15 9 * * 1-5  cd /Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base && /usr/bin/python3 yoga_strategy_alert.py >> run.log 2>&1
+
 # 09:35 Confirm V6.2 ← 低吸等入场（持续监控到10:30）
 35 9 * * 1-5  cd /Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base && /usr/bin/python3 jaeger_confirm_v62.py >> run.log 2>&1
 

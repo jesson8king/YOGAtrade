@@ -72,6 +72,13 @@ def _now_str():
     return datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 
 
+def _limit_push_text(text: str, report_path: str, max_chars: int = 1600) -> str:
+    if len(text) <= max_chars:
+        return f"{text}\n\n完整报告: {report_path}"
+    head = text[: max_chars - 120].rstrip()
+    return f"{head}\n\n...内容已收起\n完整报告: {report_path}"
+
+
 # ══════════════════════════════════════════════════════════════
 # 1. 三概率预测格式化引擎
 # ══════════════════════════════════════════════════════════════
@@ -471,10 +478,20 @@ def push_evening_copilot(test_mode: bool = False):
             vision_text = f'\n\n📊 今日K线图已生成 {len(today_charts)} 张（视觉分析暂不可用）'
 
     push_title = f"🤖 yoga收盘复盘 | {ds}"
-    push_body = review + vision_text
+    full_body = review + vision_text
+    os.makedirs(OUTPUT_PATH, exist_ok=True)
+    report_path = os.path.join(OUTPUT_PATH, f'copilot_evening_push_{ds}.md')
+    try:
+        with open(report_path, 'w', encoding='utf-8') as f:
+            f.write(full_body)
+            f.write('\n')
+    except Exception as e:
+        log_error(f"收盘复盘完整报告写入失败: {e}", module=MODULE)
+        report_path = os.path.join(OUTPUT_PATH, f'evening_report_{ds}.txt')
+    push_body = _limit_push_text(full_body, report_path)
 
     if not test_mode:
-        push_wechat(push_title, push_body, module=MODULE)
+        push_wechat(push_title, push_body, module=MODULE, short=f"收盘复盘 {ds}: {review[:60]}")
         log(f"📱 收盘复盘已推送", module=MODULE)
     else:
         print(f"\n{'='*60}")

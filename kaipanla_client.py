@@ -52,6 +52,13 @@ HEADERS = {
     "User-Agent": "Dalvik/2.1.0 (Linux; U; Android 14; V2178A Build/UP1A.231005.007)",
 }
 
+HOST_CONFIG_KEYS = {
+    HOST_REALTIME: "host_realtime",
+    HOST_L2: "host_l2",
+    HOST_L2_SH: "host_l2_sh",
+    HOST_HISTORY: "host_history",
+}
+
 AUCTION_START = "09:15"
 AUCTION_END = "09:30"
 
@@ -102,6 +109,27 @@ class KaipanlaClient:
             merged["user_id"] = os.environ.get("YOGA_KPL_USER_ID", merged.get("user_id", ""))
             merged["token"] = os.environ.get("YOGA_KPL_TOKEN", merged.get("token", ""))
             merged["device_id"] = os.environ.get("YOGA_KPL_DEVICE_ID", merged.get("device_id", ""))
+            merged["host_realtime"] = os.environ.get("YOGA_KPL_HOST_REALTIME", merged.get("host_realtime", ""))
+            merged["host_realtime_fallbacks"] = os.environ.get(
+                "YOGA_KPL_HOST_REALTIME_FALLBACKS",
+                merged.get("host_realtime_fallbacks", []),
+            )
+            merged["host_l2"] = os.environ.get("YOGA_KPL_HOST_L2", merged.get("host_l2", ""))
+            merged["host_l2_fallbacks"] = os.environ.get(
+                "YOGA_KPL_HOST_L2_FALLBACKS",
+                merged.get("host_l2_fallbacks", []),
+            )
+            merged["host_l2_sh"] = os.environ.get("YOGA_KPL_HOST_L2_SH", merged.get("host_l2_sh", ""))
+            merged["host_l2_sh_fallbacks"] = os.environ.get(
+                "YOGA_KPL_HOST_L2_SH_FALLBACKS",
+                merged.get("host_l2_sh_fallbacks", []),
+            )
+            merged["host_history"] = os.environ.get("YOGA_KPL_HOST_HISTORY", merged.get("host_history", ""))
+            merged["host_history_fallbacks"] = os.environ.get(
+                "YOGA_KPL_HOST_HISTORY_FALLBACKS",
+                merged.get("host_history_fallbacks", []),
+            )
+            merged["host_hq_sh"] = os.environ.get("YOGA_KPL_HOST_HQ_SH", merged.get("host_hq_sh", ""))
             return merged
         except Exception as e:
             logger.warning(f"[KPL] 读取config.json失败({e})，使用默认配置")
@@ -109,6 +137,15 @@ class KaipanlaClient:
             fallback["user_id"] = os.environ.get("YOGA_KPL_USER_ID", "")
             fallback["token"] = os.environ.get("YOGA_KPL_TOKEN", "")
             fallback["device_id"] = os.environ.get("YOGA_KPL_DEVICE_ID", "")
+            fallback["host_realtime"] = os.environ.get("YOGA_KPL_HOST_REALTIME", "")
+            fallback["host_realtime_fallbacks"] = os.environ.get("YOGA_KPL_HOST_REALTIME_FALLBACKS", [])
+            fallback["host_l2"] = os.environ.get("YOGA_KPL_HOST_L2", "")
+            fallback["host_l2_fallbacks"] = os.environ.get("YOGA_KPL_HOST_L2_FALLBACKS", [])
+            fallback["host_l2_sh"] = os.environ.get("YOGA_KPL_HOST_L2_SH", "")
+            fallback["host_l2_sh_fallbacks"] = os.environ.get("YOGA_KPL_HOST_L2_SH_FALLBACKS", [])
+            fallback["host_history"] = os.environ.get("YOGA_KPL_HOST_HISTORY", "")
+            fallback["host_history_fallbacks"] = os.environ.get("YOGA_KPL_HOST_HISTORY_FALLBACKS", [])
+            fallback["host_hq_sh"] = os.environ.get("YOGA_KPL_HOST_HQ_SH", "")
             return fallback
 
     def _auth_params(self) -> str:
@@ -120,6 +157,54 @@ class KaipanlaClient:
             f"&VerSion={self._cfg['version']}"
             f"&Token={self._cfg['token']}"
         )
+
+    def _normalize_host(self, host: str) -> str:
+        return host.rstrip("/")
+
+    def _parse_host_list(self, raw_value: Any) -> list[str]:
+        if isinstance(raw_value, list):
+            values = raw_value
+        elif isinstance(raw_value, str):
+            values = raw_value.split(",")
+        else:
+            return []
+        hosts: list[str] = []
+        for value in values:
+            text = str(value).strip()
+            if text:
+                hosts.append(self._normalize_host(text))
+        return hosts
+
+    def _host_config_keys(self, host: str) -> tuple[str | None, str | None]:
+        key = HOST_CONFIG_KEYS.get(host)
+        if key == "host_l2_sh":
+            return (key, "host_hq_sh")
+        return (key, None)
+
+    def _resolve_hosts(self, host: str) -> list[str]:
+        hosts: list[str] = []
+        seen: set[str] = set()
+
+        def append_host(value: str) -> None:
+            normalized = self._normalize_host(value)
+            if normalized and normalized not in seen:
+                hosts.append(normalized)
+                seen.add(normalized)
+
+        primary_key, legacy_key = self._host_config_keys(host)
+        if primary_key:
+            configured = str(self._cfg.get(primary_key, "")).strip()
+            if configured:
+                append_host(configured)
+            if legacy_key:
+                legacy = str(self._cfg.get(legacy_key, "")).strip()
+                if legacy:
+                    append_host(legacy)
+            for fallback_host in self._parse_host_list(self._cfg.get(f"{primary_key}_fallbacks", [])):
+                append_host(fallback_host)
+
+        append_host(host)
+        return hosts
 
     def _load_monitor_blacklist(self) -> set[str]:
         path = self._monitor_assessment_path
@@ -340,22 +425,24 @@ class KaipanlaClient:
 
     def _request_public(self, host: str, params: dict, use_get: bool = False) -> Optional[dict]:
         param_str = "&".join(f"{k}={v}" for k, v in params.items())
-        url = f"{host}{BASE_PATH}?{param_str}&"
-        self._rate_limit()
         timeout = self._cfg.get("timeout", 15)
-        try:
-            if use_get:
-                resp = self._session.get(url, headers=HEADERS, timeout=timeout)
-            else:
-                resp = self._session.post(url, headers=HEADERS, timeout=timeout)
-            if resp.status_code != 200:
-                return None
-            raw_body = (resp.text or "").strip()
-            if not raw_body:
-                return None
-            return json.loads(raw_body)
-        except Exception:
-            return None
+        for resolved_host in self._resolve_hosts(host):
+            url = f"{resolved_host}{BASE_PATH}?{param_str}&"
+            self._rate_limit()
+            try:
+                if use_get:
+                    resp = self._session.get(url, headers=HEADERS, timeout=timeout)
+                else:
+                    resp = self._session.post(url, headers=HEADERS, timeout=timeout)
+                if resp.status_code != 200:
+                    continue
+                raw_body = (resp.text or "").strip()
+                if not raw_body:
+                    continue
+                return json.loads(raw_body)
+            except Exception:
+                continue
+        return None
 
     def _request(self, host: str, params: dict,
                  cache_key: str = None, cache_ttl: int = 300) -> Optional[dict]:
@@ -369,10 +456,8 @@ class KaipanlaClient:
         Returns:
             解析后的JSON字典，失败返回None
         """
-        # 构建URL
         auth = self._auth_params()
         param_str = "&".join(f"{k}={v}" for k, v in params.items())
-        url = f"{host}{BASE_PATH}?{param_str}&{auth}&"
 
         # 尝试缓存
         if cache_key:
@@ -380,105 +465,112 @@ class KaipanlaClient:
             if cached is not None:
                 return cached
 
-        # 频率控制
-        self._rate_limit()
-
         # 请求（带重试）
         max_retries = self._cfg.get("max_retries", 2)
         timeout = self._cfg.get("timeout", 15)
+        hosts = self._resolve_hosts(host)
 
-        for attempt in range(max_retries + 1):
-            try:
-                resp = self._session.post(url, headers=HEADERS, timeout=timeout)
+        for host_index, resolved_host in enumerate(hosts):
+            url = f"{resolved_host}{BASE_PATH}?{param_str}&{auth}&"
+            for attempt in range(max_retries + 1):
+                self._rate_limit()
+                try:
+                    resp = self._session.post(url, headers=HEADERS, timeout=timeout)
 
-                if resp.status_code != 200:
-                    logger.warning(f"[KPL] HTTP {resp.status_code} | {params.get('a', '?')}")
+                    if resp.status_code != 200:
+                        logger.warning(f"[KPL] HTTP {resp.status_code} | {params.get('a', '?')} | host={resolved_host}")
+                        if attempt < max_retries:
+                            time.sleep(min(12.0, 1.0 + attempt * 2.0))
+                            continue
+                        break
+
+                    # 空响应 / 非 JSON（常见于限流、WAF、链路抖动）— 仅重试，不计入「网络层 CRITICAL」
+                    raw_body = (resp.text or "").strip()
+                    if not raw_body:
+                        logger.warning(
+                            f"[KPL] 空响应体(降级重试) | {params.get('a', '?')} | "
+                            f"{attempt + 1}/{max_retries + 1} | host={resolved_host}"
+                        )
+                        if attempt < max_retries:
+                            time.sleep(min(12.0, 1.0 + attempt * 2.5))
+                            continue
+                        break
+
+                    try:
+                        data = json.loads(raw_body)
+                    except json.JSONDecodeError as je:
+                        preview = raw_body[:160].replace("\n", " ")
+                        logger.warning(
+                            f"[KPL] JSON解析失败(降级重试) | {params.get('a', '?')} | {je} | "
+                            f"host={resolved_host} | preview={preview!r}"
+                        )
+                        if attempt < max_retries:
+                            time.sleep(min(12.0, 1.0 + attempt * 2.5))
+                            continue
+                        break
+
+                    errcode = str(data.get("errcode", data.get("ErrCode", "0")))
+                    if errcode not in ("0", ""):
+                        msg = data.get("msg", data.get("ErrMsg", ""))
+                        # errcode=1017: L2接口非交易时段不可用，属正常行为，降级为debug
+                        if errcode == "1017":
+                            logger.debug(
+                                f"[KPL] errcode=1017 (非交易时段L2不可用) | {params.get('a', '?')} | host={resolved_host}"
+                            )
+                            return None
+                        logger.warning(f"[KPL] errcode={errcode} msg={msg} | {params.get('a', '?')} | host={resolved_host}")
+                        # [V28-P0.4] errcode=9999：触发 token 重载 + 重试一次
+                        if errcode == "9999" and attempt < max_retries:
+                            self._on_err9999(params.get("a", "?"))
+                            auth = self._auth_params()
+                            url = f"{resolved_host}{BASE_PATH}?{param_str}&{auth}&"
+                            time.sleep(1)
+                            continue
+                        # Token失效检测
+                        if "token" in msg.lower() or "auth" in msg.lower() or errcode in ("401", "-1"):
+                            self._on_token_fail(errcode, msg)
+                        return None
+
+                    # 成功，重置Token失败计数
+                    self._token_fail_count = 0
+                    self._token_alerted = False
+                    # [V28-P0.4] 重置 9999 / 网络计数
+                    self._err9999_count = 0
+                    self._network_fail_count = 0
+
+                    # 写入缓存
+                    if cache_key:
+                        self._write_cache(cache_key, data)
+
+                    return data
+
+                except (requests.exceptions.ConnectionError,
+                        requests.exceptions.Timeout) as e:
+                    logger.warning(
+                        f"[KPL] 网络异常(降级继续): {e} | {params.get('a', '?')} | host={resolved_host}"
+                    )
+                    self._on_network_fail(str(e))
                     if attempt < max_retries:
                         time.sleep(min(12.0, 1.0 + attempt * 2.0))
-                        continue
-                    return None
-
-                # 空响应 / 非 JSON（常见于限流、WAF、链路抖动）— 仅重试，不计入「网络层 CRITICAL」
-                raw_body = (resp.text or "").strip()
-                if not raw_body:
+                except requests.exceptions.RequestException as e:
+                    # 其余 RequestException（如 chunked 解码错误）仍视为链路问题
                     logger.warning(
-                        f"[KPL] 空响应体(降级重试) | {params.get('a', '?')} | "
-                        f"{attempt + 1}/{max_retries + 1}"
+                        f"[KPL] 请求传输异常(降级继续): {e} | {params.get('a', '?')} | host={resolved_host}"
+                    )
+                    self._on_network_fail(str(e))
+                    if attempt < max_retries:
+                        time.sleep(min(12.0, 1.0 + attempt * 2.0))
+                except Exception as e:
+                    logger.warning(
+                        f"[KPL] 请求异常(降级继续): {e} | {params.get('a', '?')} | host={resolved_host}"
                     )
                     if attempt < max_retries:
-                        time.sleep(min(12.0, 1.0 + attempt * 2.5))
-                        continue
-                    break
-
-                try:
-                    data = json.loads(raw_body)
-                except json.JSONDecodeError as je:
-                    preview = raw_body[:160].replace("\n", " ")
-                    logger.warning(
-                        f"[KPL] JSON解析失败(降级重试) | {params.get('a', '?')} | {je} | preview={preview!r}"
-                    )
-                    if attempt < max_retries:
-                        time.sleep(min(12.0, 1.0 + attempt * 2.5))
-                        continue
-                    break
-
-                errcode = str(data.get("errcode", data.get("ErrCode", "0")))
-                if errcode not in ("0", ""):
-                    msg = data.get("msg", data.get("ErrMsg", ""))
-                    # errcode=1017: L2接口非交易时段不可用，属正常行为，降级为debug
-                    if errcode == "1017":
-                        logger.debug(f"[KPL] errcode=1017 (非交易时段L2不可用) | {params.get('a', '?')}")
-                        return None
-                    logger.warning(f"[KPL] errcode={errcode} msg={msg} | {params.get('a', '?')}")
-                    # [V28-P0.4] errcode=9999：触发 token 重载 + 重试一次
-                    if errcode == "9999" and attempt < max_retries:
-                        self._on_err9999(params.get("a", "?"))
-                        # 重新生成认证（配置热重载后），构建新 url
-                        auth = self._auth_params()
-                        param_str = "&".join(f"{k}={v}" for k, v in params.items())
-                        url = f"{host}{BASE_PATH}?{param_str}&{auth}&"
-                        time.sleep(1)
-                        continue
-                    # Token失效检测
-                    if "token" in msg.lower() or "auth" in msg.lower() or errcode in ("401", "-1"):
-                        self._on_token_fail(errcode, msg)
-                    return None
-
-                # 成功，重置Token失败计数
-                self._token_fail_count = 0
-                self._token_alerted = False
-                # [V28-P0.4] 重置 9999 / 网络计数
-                self._err9999_count = 0
-                self._network_fail_count = 0
-
-                # 写入缓存
-                if cache_key:
-                    self._write_cache(cache_key, data)
-
-                return data
-
-            except (requests.exceptions.ConnectionError,
-                    requests.exceptions.Timeout) as e:
+                        time.sleep(min(12.0, 1.0 + attempt * 2.0))
+            if host_index + 1 < len(hosts):
                 logger.warning(
-                    f"[KPL] 网络异常(降级继续): {e} | {params.get('a', '?')}"
+                    f"[KPL] 主机切换重试 | {params.get('a', '?')} | "
+                    f"{resolved_host} -> {hosts[host_index + 1]}"
                 )
-                self._on_network_fail(str(e))
-                if attempt < max_retries:
-                    time.sleep(min(12.0, 1.0 + attempt * 2.0))
-            except requests.exceptions.RequestException as e:
-                # 其余 RequestException（如 chunked 解码错误）仍视为链路问题
-                logger.warning(
-                    f"[KPL] 请求传输异常(降级继续): {e} | {params.get('a', '?')}"
-                )
-                self._on_network_fail(str(e))
-                if attempt < max_retries:
-                    time.sleep(min(12.0, 1.0 + attempt * 2.0))
-            except Exception as e:
-                logger.warning(
-                    f"[KPL] 请求异常(降级继续): {e} | {params.get('a', '?')}"
-                )
-                if attempt < max_retries:
-                    time.sleep(min(12.0, 1.0 + attempt * 2.0))
 
         # 所有重试失败，尝试读缓存兜底
         if cache_key:
@@ -1304,6 +1396,56 @@ class KaipanlaClient:
             "c": "ZhiShuRanking",
             "PlateID": plate_id,
         }, cache_key=f"sector_top_{plate_id}", cache_ttl=120)
+
+    def get_sector_stock_list(
+        self,
+        plate_id: str,
+        limit: int,
+        index: int,
+        r_start: str,
+        r_end: str,
+        trade_date: str,
+    ) -> Optional[dict]:
+        """
+        [V29] Sector stock list.
+
+        Source: ZhiShuStockList_W8. This is the HTTP equivalent of the
+        reference block-stock scripts under temp_kpl and is suitable for
+        read-only candidate expansion.
+        """
+        params = {
+            "Order": "1",
+            "TSZB": "0",
+            "a": "ZhiShuStockList_W8",
+            "st": str(limit),
+            "c": "ZhiShuRanking",
+            "RStart": r_start,
+            "old": "1",
+            "IsZZ": "0",
+            "apiv": "w39",
+            "Type": "1",
+            "IsKZZType": "0",
+            "PlateID": plate_id,
+            "TSZB_Type": "0",
+            "filterType": "0",
+            "REnd": r_end,
+            "Index": str(index),
+        }
+        host = HOST_REALTIME
+        date_key = str(trade_date or "").strip()
+        if date_key:
+            date_text = date_key
+            if len(date_text) == 8 and date_text.isdigit():
+                date_text = f"{date_text[:4]}-{date_text[4:6]}-{date_text[6:8]}"
+            params["Date"] = date_text
+            params["apiv"] = "w41"
+            host = HOST_HISTORY
+        return self._request(
+            host,
+            params,
+            cache_key=f"sector_stock_list_{plate_id}_{limit}_{index}_{r_start}_{r_end}_{date_key or 'rt'}",
+            cache_ttl=300,
+        )
 
     def get_sector_pankou(self, plate_id: str) -> Optional[dict]:
         """

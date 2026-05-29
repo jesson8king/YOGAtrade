@@ -249,7 +249,10 @@ class FactorDataFetcher:
             df = self._api_call(
                 self.pro.limit_list_d,
                 trade_date=td,
-                fields="trade_date,ts_code,limit"
+                fields=(
+                    "trade_date,ts_code,name,close,pct_chg,limit,limit_amount,"
+                    "first_time,last_time,open_times,industry"
+                ),
             )
             if len(df) > 0:
                 frames.append(df)

@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-05-18T22:12:00",
+  "window": {
+    "start": "20251216",
+    "end": "20260515"
+  },
+  "selection_rule": "top 20 recent bullish names ranked by T2_up weight 2 plus T4a weight 1 since 20260401",
+  "count": 20,
+  "codes": [
+    "600641.SH",
+    "603986.SH",
+    "688521.SH",
+    "688069.SH",
+    "688668.SH",
+    "000062.SZ",
+    "600267.SH",
+    "688090.SH",
+    "000593.SZ",
+    "688160.SH",
+    "003031.SZ",
+    "688135.SH",
+    "000021.SZ",
+    "002290.SZ",
+    "002795.SZ",
+    "600176.SH",
+    "600584.SH",
+    "600685.SH",
+    "688179.SH",
+    "688519.SH"
+  ]
+}

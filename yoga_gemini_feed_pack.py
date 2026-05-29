@@ -88,7 +88,8 @@ MODULE = "GeminiFeed"
 RELAY_URL = get_config("relay_url", "http://127.0.0.1:5088")
 RELAY_SECRET = get_config("relay_secret", "")
 DOWNLOAD_DIR = os.path.expanduser("~/Downloads")
-OUTPUT_DIR = os.path.join(DOWNLOAD_DIR, "gemini_feed")
+OUTPUT_DIR = os.path.join(DOWNLOAD_DIR, "gemini feed")
+_RELAY_HEALTH_CACHE: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -176,7 +177,31 @@ def safe_http_json(method: str, path: str, *, params=None, payload=None) -> Dict
         return {"ok": True, "data": data}
     except Exception as exc:
         log_error(f"Relay 调用失败: {path}", exc=exc, module=MODULE)
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": str(exc), "reason": "relay_request_failed"}
+
+
+def probe_relay_health() -> Dict[str, Any]:
+    global _RELAY_HEALTH_CACHE
+    if _RELAY_HEALTH_CACHE is not None:
+        return _RELAY_HEALTH_CACHE
+
+    url = RELAY_URL.rstrip("/") + "/health"
+    headers = {}
+    if RELAY_SECRET:
+        headers["X-Auth-Token"] = RELAY_SECRET
+    try:
+        resp = requests.get(url, headers=headers, timeout=2)
+        resp.raise_for_status()
+        data = resp.json()
+        if isinstance(data, dict):
+            _RELAY_HEALTH_CACHE = {"ok": True, "data": data}
+        else:
+            _RELAY_HEALTH_CACHE = {"ok": True, "data": {"raw": data}}
+        return _RELAY_HEALTH_CACHE
+    except Exception as exc:
+        log_error("Relay 不可用，KPL/新闻增强层已降级", exc=exc, module=MODULE)
+        _RELAY_HEALTH_CACHE = {"ok": False, "error": str(exc), "reason": "relay_unavailable"}
+        return _RELAY_HEALTH_CACHE
 
 
 def get_recent_trade_dates(pro, limit: int = 5) -> List[str]:
@@ -391,6 +416,14 @@ def summarize_index(df: pd.DataFrame, label: str) -> Dict[str, Any]:
 
 
 def get_kpl_bundle(code: str) -> Dict[str, Any]:
+    relay_health = probe_relay_health()
+    if not relay_health.get("ok"):
+        return {
+            "status": relay_health,
+            "snapshot": relay_health,
+            "emotion": relay_health,
+            "block_flow": relay_health,
+        }
     return {
         "status": safe_http_json("GET", "/api/kpl/status"),
         "snapshot": safe_http_json("GET", "/api/kpl/snapshot", params={"code": code}),
@@ -400,6 +433,9 @@ def get_kpl_bundle(code: str) -> Dict[str, Any]:
 
 
 def get_news_bundle(code: str, limit: int = 8) -> Dict[str, Any]:
+    relay_health = probe_relay_health()
+    if not relay_health.get("ok"):
+        return relay_health
     return safe_http_json("POST", "/api/akshare/news", payload={"symbols": [code], "limit": limit})
 
 

@@ -1,0 +1,3876 @@
+{
+  "generated_at": "2026-05-22T20:47:54",
+  "trade_date": "20260522",
+  "source_files": [
+    "track/kpl_interface_full_probe_20260522_post_close.json",
+    "track/kpl_interface_deep_review_20260522.json",
+    "factor_backtest/reports/intraday_watch/intraday_watch_20260522_20260522_194938.jsonl"
+  ],
+  "classification_policy": {
+    "business_ok_required": true,
+    "http_200_is_not_enough": true,
+    "empty_payload_is_unusable": true,
+    "watermark_only_is_unusable": true,
+    "target_pool_exception": "redball only, based on intraday_watch target-pool evidence",
+    "audit_revision": "claude_reply_20260522",
+    "target_pool_exception_status": "TARGET_POOL_PROVISIONAL",
+    "empty_permission_split": true,
+    "history_temporal_guard_required": true
+  },
+  "probe_summary": {
+    "total": 98,
+    "http_200": 97,
+    "json_ok": 97,
+    "business_ok": 25,
+    "empty_ok": 66,
+    "watermark_only": 2,
+    "errcode_nonzero": 5,
+    "failed": 1,
+    "success_rate_http": 98.98,
+    "success_rate_business": 25.51,
+    "freshness_counts": {
+      "dated_snapshot": 5,
+      "empty_payload": 71,
+      "same_day": 5,
+      "time_marked": 12,
+      "unknown": 5
+    }
+  },
+  "review_lane_counts": {
+    "core_data_port": 43,
+    "supporting_signal": 26,
+    "postclose_attribution": 23,
+    "external_context": 6
+  },
+  "redball_target_evidence": {
+    "source": "factor_backtest/reports/intraday_watch/intraday_watch_20260522_20260522_194938.jsonl",
+    "total_alerts": 28,
+    "redball_ready_alerts": 27,
+    "symbols": [
+      "002703.SZ",
+      "003007.SZ",
+      "301013.SZ",
+      "603186.SH"
+    ]
+  },
+  "status_counts": {
+    "STABLE_CANDIDATE": 12,
+    "EMPTY_LIKELY_PERMISSION": 64,
+    "UNUSABLE_WATERMARK": 2,
+    "BLOCKED_OR_ERROR": 4,
+    "POSTCLOSE_ONLY": 4,
+    "EMPTY_NO_BUSINESS_DATA": 1,
+    "TARGET_POOL_PROVISIONAL": 1,
+    "SUPPORTING_ONLY": 4,
+    "EXTERNAL_CONTEXT_ONLY": 5,
+    "UNAVAILABLE": 1
+  },
+  "rows": [
+    {
+      "name": "情绪值强度值实时",
+      "lane": "core_data_port",
+      "category": "market_emotion",
+      "temporal_scope": "realtime",
+      "business_ok": true,
+      "effective_rows": 1,
+      "freshness_hint": "time_marked",
+      "errcode": "0",
+      "capability_status": "STABLE_CANDIDATE",
+      "allowed_use": "只读核心数据源；可进入模块候选武器库，仍需模块级验收",
+      "forbidden_use": "不得直接交易；不得绕过 AI Gate/推送门槛",
+      "push_trigger_allowed": "NO_DIRECT_TRIGGER",
+      "module_fit": "Gemini 三主线/市场环境；开盘剧本背景；仓位情绪旁证",
+      "reason": "post-close probe 有有效业务数据",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=HomeDingPan&a=ChangeStatistics",
+      "contains_secret_params": true,
+      "intraday_use_allowed": true,
+      "decision_window": [
+        "intraday",
+        "postclose"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 1,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "市场情绪指标实时",
+      "lane": "core_data_port",
+      "category": "market_emotion",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "Gemini 三主线/市场环境；开盘剧本背景；仓位情绪旁证",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=HomeDingPan&a=ChangeStatistics",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "综合强度实时",
+      "lane": "core_data_port",
+      "category": "market_emotion",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "Gemini 三主线/市场环境；开盘剧本背景；仓位情绪旁证",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=HomeDingPan&a=DiskReview",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "综合强度历史",
+      "lane": "core_data_port",
+      "category": "market_emotion",
+      "temporal_scope": "history",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "Gemini 三主线/市场环境；开盘剧本背景；仓位情绪旁证",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=HisHomeDingPan&a=DiskReview",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "涨跌统计实时",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=HomeDingPan&a=ZhangFuDetail",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "涨跌统计历史",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "history",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=HisHomeDingPan&a=HisZhangFuDetail",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "情绪北向资金",
+      "lane": "core_data_port",
+      "category": "market_emotion",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "same_day",
+      "errcode": "0",
+      "capability_status": "UNUSABLE_WATERMARK",
+      "allowed_use": "不接入业务；只保留为后续重新验收对象",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "Gemini 三主线/市场环境；开盘剧本背景；仓位情绪旁证",
+      "reason": "返回同日结构但有效行不足或水印化",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=HomeDingPan&a=NorthboundFundsB",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "人气榜",
+      "lane": "core_data_port",
+      "category": "auction",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；早盘竞价验收",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=StockBidYiDong&a=GetHotPHB&Type=1",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "全球指数",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=GlobalIndex&a=GlobalCommon",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "实时涨停1板",
+      "lane": "core_data_port",
+      "category": "limitup_ecology",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；盘后涨停/炸板归因",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=HomeDingPan&a=DailyLimitPerformance&Type=4&PidType=1",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "实时涨停2板",
+      "lane": "core_data_port",
+      "category": "limitup_ecology",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；盘后涨停/炸板归因",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=HomeDingPan&a=DailyLimitPerformance&Type=4&PidType=2",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "精选板块列表实时",
+      "lane": "core_data_port",
+      "category": "sector_theme",
+      "temporal_scope": "realtime",
+      "business_ok": true,
+      "effective_rows": 60,
+      "freshness_hint": "time_marked",
+      "errcode": "0",
+      "capability_status": "STABLE_CANDIDATE",
+      "allowed_use": "只读核心数据源；可进入模块候选武器库，仍需模块级验收",
+      "forbidden_use": "不得直接交易；不得绕过 AI Gate/推送门槛",
+      "push_trigger_allowed": "NO_DIRECT_TRIGGER",
+      "module_fit": "KPL 锁王；KPL 观察验收线；题材共振；三主线板块背景",
+      "reason": "post-close probe 有有效业务数据",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=ZhiShuRanking&a=RealRankingInfo&Type=1&ZSType=7",
+      "contains_secret_params": true,
+      "intraday_use_allowed": true,
+      "decision_window": [
+        "intraday",
+        "postclose"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "行业涨幅排名",
+      "lane": "core_data_port",
+      "category": "sector_theme",
+      "temporal_scope": "realtime",
+      "business_ok": true,
+      "effective_rows": 80,
+      "freshness_hint": "time_marked",
+      "errcode": "0",
+      "capability_status": "STABLE_CANDIDATE",
+      "allowed_use": "只读核心数据源；可进入模块候选武器库，仍需模块级验收",
+      "forbidden_use": "不得直接交易；不得绕过 AI Gate/推送门槛",
+      "push_trigger_allowed": "NO_DIRECT_TRIGGER",
+      "module_fit": "KPL 锁王；KPL 观察验收线；题材共振；三主线板块背景",
+      "reason": "post-close probe 有有效业务数据",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=ZhiShuRanking&a=RealRankingInfo&Type=2&ZSType=4",
+      "contains_secret_params": true,
+      "intraday_use_allowed": true,
+      "decision_window": [
+        "intraday",
+        "postclose"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "个股排名",
+      "lane": "supporting_signal",
+      "category": "ranking_heat",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "观察池热度旁证；不可单独触发交易",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=NewStockRanking&a=RealRankingInfo_W8&Type=1",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "主力净额",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=StockYiDongKanPan&a=StockDPRealData&StockID=301337",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "主力数据监控",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "1018",
+      "capability_status": "BLOCKED_OR_ERROR",
+      "allowed_use": "不接入业务；只保留为后续重新验收对象",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "接口连通但今天无有效业务数据",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=StockYiDongKanPan&a=StockMainMonitor&Type=1&StockID=000936",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "盘中雷达实时",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "realtime",
+      "business_ok": true,
+      "effective_rows": 15,
+      "freshness_hint": "same_day",
+      "errcode": "0",
+      "capability_status": "POSTCLOSE_ONLY",
+      "allowed_use": "盘后归因、复盘、标签验证",
+      "forbidden_use": "不得用于盘中决策或即时推送触发",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "有业务数据，但 lane 是 postclose_attribution",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=HomeDingPan&a=Radar",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [
+        "postclose",
+        "T-1_BACKFILL"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "盘面亮点",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=FuPanLa&a=GetPMSL_PMLD",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "复盘啦亏钱效应",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=FuPanLa&a=GetPMSL_KQXY",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "复盘啦市场动向",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=FuPanLa&a=GetYTFP_BKHX",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "复盘啦龙虎榜动向",
+      "lane": "supporting_signal",
+      "category": "ranking_heat",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "观察池热度旁证；不可单独触发交易",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=FuPanLa&a=GetYTFP_LHBDX",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "赚钱效应",
+      "lane": "core_data_port",
+      "category": "market_emotion",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "1001",
+      "capability_status": "BLOCKED_OR_ERROR",
+      "allowed_use": "不接入业务；只保留为后续重新验收对象",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "Gemini 三主线/市场环境；开盘剧本背景；仓位情绪旁证",
+      "reason": "接口连通但今天无有效业务数据",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=StockFengKData&a=GetFengKListBest",
+      "contains_secret_params": false,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "炸板实时",
+      "lane": "core_data_port",
+      "category": "limitup_ecology",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "same_day",
+      "errcode": "0",
+      "capability_status": "UNUSABLE_WATERMARK",
+      "allowed_use": "不接入业务；只保留为后续重新验收对象",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；盘后涨停/炸板归因",
+      "reason": "返回同日结构但有效行不足或水印化",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=HomeDingPan&a=DaBanList&Type=4&PidType=2",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "多日统计",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=StockLineData&a=GetInterviewsByDateZS&Type=1",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "效应历史",
+      "lane": "core_data_port",
+      "category": "market_emotion",
+      "temporal_scope": "history",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "Gemini 三主线/市场环境；开盘剧本背景；仓位情绪旁证",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=Emotion&a=GetMoneyDate",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "市场情绪值历史",
+      "lane": "core_data_port",
+      "category": "market_emotion",
+      "temporal_scope": "history",
+      "business_ok": true,
+      "effective_rows": 2,
+      "freshness_hint": "time_marked",
+      "errcode": "0",
+      "capability_status": "STABLE_CANDIDATE",
+      "allowed_use": "只读核心数据源；可进入模块候选武器库，仍需模块级验收",
+      "forbidden_use": "不得直接交易；不得绕过 AI Gate/推送门槛",
+      "push_trigger_allowed": "NO_DIRECT_TRIGGER",
+      "module_fit": "Gemini 三主线/市场环境；开盘剧本背景；仓位情绪旁证",
+      "reason": "post-close probe 有有效业务数据",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=HisHomeDingPan&a=DiskReview",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [
+        "postclose",
+        "T-1_BACKFILL"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 1,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "T-1_BACKFILL_ONLY unless record_trade_date == decision_trade_date; never build same-day candidates from history payloads"
+    },
+    {
+      "name": "严重异动实时",
+      "lane": "core_data_port",
+      "category": "auction",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；早盘竞价验收",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=StockBidYiDong&a=GetPianLiZhi_Index",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "大单成交量",
+      "lane": "supporting_signal",
+      "category": "l2_microstructure",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "intraday_watch 旁证；目标票级别验收后才可用",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=StockYiDongKanPan&a=GetMainMonitor_w30&StockID=300339",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "大幅回撤实时",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=HomeDingPan&a=SharpWithdrawalList&Type=5",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "破板率涨停表现实时",
+      "lane": "core_data_port",
+      "category": "limitup_ecology",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；盘后涨停/炸板归因",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=HomeDingPan&a=ZhangTingExpression",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "量能接口",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "history",
+      "business_ok": true,
+      "effective_rows": 9,
+      "freshness_hint": "time_marked",
+      "errcode": "0",
+      "capability_status": "POSTCLOSE_ONLY",
+      "allowed_use": "盘后归因、复盘、标签验证",
+      "forbidden_use": "不得用于盘中决策或即时推送触发",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "有业务数据，但 lane 是 postclose_attribution",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=HisHomeDingPan&a=MarketCapacity&Type=0",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [
+        "postclose",
+        "T-1_BACKFILL"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "f10概念题材",
+      "lane": "core_data_port",
+      "category": "sector_theme",
+      "temporal_scope": "third_party_or_context",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；题材共振；三主线板块背景",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apparticle.longhuvip.com/w1/api/index.php?c=StockF10Basic&a=GetConceptJXBKw23&StockID=600520",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "个股历史涨幅",
+      "lane": "supporting_signal",
+      "category": "l2_microstructure",
+      "temporal_scope": "history",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "intraday_watch 旁证；目标票级别验收后才可用",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=StockL2History&a=GetStockTrend&StockID=603960",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "历史涨停",
+      "lane": "core_data_port",
+      "category": "limitup_ecology",
+      "temporal_scope": "history",
+      "business_ok": true,
+      "effective_rows": 35,
+      "freshness_hint": "dated_snapshot",
+      "errcode": "0",
+      "capability_status": "STABLE_CANDIDATE",
+      "allowed_use": "只读核心数据源；可进入模块候选武器库，仍需模块级验收",
+      "forbidden_use": "不得直接交易；不得绕过 AI Gate/推送门槛",
+      "push_trigger_allowed": "NO_DIRECT_TRIGGER",
+      "module_fit": "KPL 锁王；KPL 观察验收线；盘后涨停/炸板归因",
+      "reason": "post-close probe 有有效业务数据",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=HisHomeDingPan&a=HisDaBanList&Type=6&PidType=1",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [
+        "postclose",
+        "T-1_BACKFILL"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "T-1_BACKFILL_ONLY unless record_trade_date == decision_trade_date; never build same-day candidates from history payloads"
+    },
+    {
+      "name": "历史竞价",
+      "lane": "core_data_port",
+      "category": "auction",
+      "temporal_scope": "history",
+      "business_ok": true,
+      "effective_rows": 10,
+      "freshness_hint": "dated_snapshot",
+      "errcode": "0",
+      "capability_status": "STABLE_CANDIDATE",
+      "allowed_use": "只读核心数据源；可进入模块候选武器库，仍需模块级验收",
+      "forbidden_use": "不得直接交易；不得绕过 AI Gate/推送门槛",
+      "push_trigger_allowed": "NO_DIRECT_TRIGGER",
+      "module_fit": "KPL 锁王；KPL 观察验收线；早盘竞价验收",
+      "reason": "post-close probe 有有效业务数据",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=HisHomeDingPan&a=HisDaBanList&Type=6&PidType=8",
+      "contains_secret_params": false,
+      "intraday_use_allowed": false,
+      "decision_window": [
+        "postclose",
+        "T-1_BACKFILL"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "T-1_BACKFILL_ONLY unless record_trade_date == decision_trade_date; never build same-day candidates from history payloads"
+    },
+    {
+      "name": "涨停原因",
+      "lane": "core_data_port",
+      "category": "limitup_ecology",
+      "temporal_scope": "history",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；盘后涨停/炸板归因",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=HisLimitResumption&a=GetDayZhangTing&StockID=300262",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "涨停表现历史",
+      "lane": "core_data_port",
+      "category": "limitup_ecology",
+      "temporal_scope": "history",
+      "business_ok": true,
+      "effective_rows": 1,
+      "freshness_hint": "time_marked",
+      "errcode": "0",
+      "capability_status": "STABLE_CANDIDATE",
+      "allowed_use": "只读核心数据源；可进入模块候选武器库，仍需模块级验收",
+      "forbidden_use": "不得直接交易；不得绕过 AI Gate/推送门槛",
+      "push_trigger_allowed": "NO_DIRECT_TRIGGER",
+      "module_fit": "KPL 锁王；KPL 观察验收线；盘后涨停/炸板归因",
+      "reason": "post-close probe 有有效业务数据",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=HisHomeDingPan&a=DailyLimitPerformance&Type=4&PidType=1",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [
+        "postclose",
+        "T-1_BACKFILL"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 1,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "T-1_BACKFILL_ONLY unless record_trade_date == decision_trade_date; never build same-day candidates from history payloads"
+    },
+    {
+      "name": "龙虎榜历史",
+      "lane": "supporting_signal",
+      "category": "ranking_heat",
+      "temporal_scope": "history",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "观察池热度旁证；不可单独触发交易",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=HisStockRanking&a=HisRankingInfo_W8&Type=1",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "日K线",
+      "lane": "core_data_port",
+      "category": "sector_theme",
+      "temporal_scope": "history",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；题材共振；三主线板块背景",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=ZhiShuKLine&a=GetPlateKLineDay&Type=d&StockID=801001",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "板块历史分时",
+      "lane": "supporting_signal",
+      "category": "l2_microstructure",
+      "temporal_scope": "history",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "intraday_watch 旁证；目标票级别验收后才可用",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=ZhiShuL2Data&a=GetVolTurIncremental&StockID=801088",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "子版块强度",
+      "lane": "core_data_port",
+      "category": "market_emotion",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "Gemini 三主线/市场环境；开盘剧本背景；仓位情绪旁证",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=ZhiShuRanking&a=SonPlate_Info&PlateID=801218",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "股票单个指标",
+      "lane": "supporting_signal",
+      "category": "l2_microstructure",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "intraday_watch 旁证；目标票级别验收后才可用",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=ZhiShuL2Data&a=GetPanKou&StockID=801824",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "题材库",
+      "lane": "core_data_port",
+      "category": "sector_theme",
+      "temporal_scope": "third_party_or_context",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "9999",
+      "capability_status": "BLOCKED_OR_ERROR",
+      "allowed_use": "不接入业务；只保留为后续重新验收对象",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；题材共振；三主线板块背景",
+      "reason": "接口连通但今天无有效业务数据",
+      "sanitized_key": "applhb.longhuvip.com/w1/api/index.php?c=Theme&a=InfoList",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "爆发原因历史",
+      "lane": "core_data_port",
+      "category": "sector_theme",
+      "temporal_scope": "history",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；题材共振；三主线板块背景",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=ZhiShuKLine&a=GetDayBaseFaceListZDEvnArt&Type=0&StockID=801218",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "爆发原因实时",
+      "lane": "supporting_signal",
+      "category": "l2_microstructure",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "intraday_watch 旁证；目标票级别验收后才可用",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=ZhiShuL2Data&a=GetBaseFaceListZDEvnArtNew&StockID=801199",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "炸板历史",
+      "lane": "core_data_port",
+      "category": "limitup_ecology",
+      "temporal_scope": "history",
+      "business_ok": true,
+      "effective_rows": 15,
+      "freshness_hint": "dated_snapshot",
+      "errcode": "0",
+      "capability_status": "STABLE_CANDIDATE",
+      "allowed_use": "只读核心数据源；可进入模块候选武器库，仍需模块级验收",
+      "forbidden_use": "不得直接交易；不得绕过 AI Gate/推送门槛",
+      "push_trigger_allowed": "NO_DIRECT_TRIGGER",
+      "module_fit": "KPL 锁王；KPL 观察验收线；盘后涨停/炸板归因",
+      "reason": "post-close probe 有有效业务数据",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=HisHomeDingPan&a=HisDaBanList&Type=4&PidType=2",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [
+        "postclose",
+        "T-1_BACKFILL"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "T-1_BACKFILL_ONLY unless record_trade_date == decision_trade_date; never build same-day candidates from history payloads"
+    },
+    {
+      "name": "市场情绪指标2历史",
+      "lane": "core_data_port",
+      "category": "market_emotion",
+      "temporal_scope": "history",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "Gemini 三主线/市场环境；开盘剧本背景；仓位情绪旁证",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=HisHomeDingPan&a=ChangeStatistics",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "盘中雷达历史",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "history",
+      "business_ok": true,
+      "effective_rows": 30,
+      "freshness_hint": "dated_snapshot",
+      "errcode": "0",
+      "capability_status": "POSTCLOSE_ONLY",
+      "allowed_use": "盘后归因、复盘、标签验证",
+      "forbidden_use": "不得用于盘中决策或即时推送触发",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "有业务数据，但 lane 是 postclose_attribution",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=HisHomeDingPan&a=Radar",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [
+        "postclose",
+        "T-1_BACKFILL"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "T-1_BACKFILL_ONLY unless record_trade_date == decision_trade_date; never build same-day candidates from history payloads"
+    },
+    {
+      "name": "打板所属板块",
+      "lane": "supporting_signal",
+      "category": "l2_microstructure",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "intraday_watch 旁证；目标票级别验收后才可用",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=StockL2Data&a=GetStockIDPlate&Type=2&StockID=002971",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "成分股实时",
+      "lane": "core_data_port",
+      "category": "sector_theme",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "1020",
+      "capability_status": "BLOCKED_OR_ERROR",
+      "allowed_use": "不接入业务；只保留为后续重新验收对象",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；题材共振；三主线板块背景",
+      "reason": "接口连通但今天无有效业务数据",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=ZhiShuRanking&a=ZhiShuStockList_W8&Type=6&PlateID=801878",
+      "contains_secret_params": false,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "精选历史",
+      "lane": "core_data_port",
+      "category": "sector_theme",
+      "temporal_scope": "history",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；题材共振；三主线板块背景",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=ZhiShuRanking&a=RealRankingInfo&Type=1&ZSType=7",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "大面历史",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "history",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_NO_BUSINESS_DATA",
+      "allowed_use": "不接入业务；只保留为后续重新验收对象",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "接口连通但今天无有效业务数据",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=FuPanLa&a=GetPMSL_KQXY",
+      "contains_secret_params": false,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "严重异动历史",
+      "lane": "core_data_port",
+      "category": "auction",
+      "temporal_scope": "history",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；早盘竞价验收",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=StockBidYiDong&a=GetPianLiZhi_Index_W32",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "百日新高曲线",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "history",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=StockNewHigh&a=GetDayNewHigh_W28&Type=0_0_0_0_0",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "L2大单委托",
+      "lane": "supporting_signal",
+      "category": "l2_microstructure",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "intraday_watch 旁证；目标票级别验收后才可用",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphwhq.longhuvip.com/w1/api/index.php?c=StockL2Data&a=GetWeiTuo_W14&Type=2&StockID=300281",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "所属板块",
+      "lane": "supporting_signal",
+      "category": "l2_microstructure",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "intraday_watch 旁证；目标票级别验收后才可用",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphwhq.longhuvip.com/w1/api/index.php?c=StockL2Data&a=GetStockIDPlate&Type=2&StockID=300810",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "5档盘口",
+      "lane": "supporting_signal",
+      "category": "l2_microstructure",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "intraday_watch 旁证；目标票级别验收后才可用",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphwhq.longhuvip.com/w1/api/index.php?c=StockL2Data&a=GetStockPanKou&StockID=000001",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "涨停委买额",
+      "lane": "supporting_signal",
+      "category": "l2_microstructure",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "intraday_watch 旁证；目标票级别验收后才可用",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphwhq.longhuvip.com/w1/api/index.php?c=StockL2Data&a=GetStockPanKou&StockID=300810",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "分时与涨幅",
+      "lane": "supporting_signal",
+      "category": "l2_microstructure",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "intraday_watch 旁证；目标票级别验收后才可用",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphwhq.longhuvip.com/w1/api/index.php?c=StockL2Data&a=GetStockTrendIncremental&Type=1&StockID=002278",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "各种主力金额实时",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphwhq.longhuvip.com/w1/api/index.php?c=StockYiDongKanPan&a=StockChouMaByTimeNew_W5&StockID=300322",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "大单净额指标",
+      "lane": "supporting_signal",
+      "category": "l2_microstructure",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "intraday_watch 旁证；目标票级别验收后才可用",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphwhq.longhuvip.com/w1/api/index.php?c=StockL2Data&a=GetStockDaDanTrendIncremental&StockID=300322",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "红球大单净额实时",
+      "lane": "supporting_signal",
+      "category": "l2_microstructure",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "TARGET_POOL_PROVISIONAL",
+      "allowed_use": "仅限已验证 symbol_scope 内 KPL 观察池目标票；必须先有 intraday_watch 分钟线异动 trigger_evidence_id；同票查询确认资金方向",
+      "forbidden_use": "不得全市场扫描；不得跨票查询；不得脱离分钟线异动单独触发；当日 redball-ready 低于阈值自动降级",
+      "push_trigger_allowed": "CONDITIONAL_WITH_MINUTE_ANOMALY_AND_SYMBOL_SCOPE",
+      "module_fit": "intraday_watch 旁证；目标票级别验收后才可用",
+      "reason": "目标池临时例外：27/28 条异动拿到红球；连续多日达标后方可升格",
+      "sanitized_key": "apphwhq.longhuvip.com/w1/api/index.php?c=StockL2Data&a=GetMainMonitor_Trend_w30&StockID=300322",
+      "contains_secret_params": true,
+      "intraday_use_allowed": true,
+      "decision_window": [
+        "intraday"
+      ],
+      "symbol_scope": {
+        "type": "target_pool_only",
+        "whitelist": [
+          "002703.SZ",
+          "003007.SZ",
+          "301013.SZ",
+          "603186.SH"
+        ],
+        "source": "factor_backtest/reports/intraday_watch/intraday_watch_20260522_20260522_194938.jsonl",
+        "updated_at": "2026-05-22T20:33:24"
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present",
+      "redball_ready_threshold": 0.5,
+      "requires_trigger_evidence_id": true
+    },
+    {
+      "name": "竞价分时未匹配",
+      "lane": "supporting_signal",
+      "category": "l2_microstructure",
+      "temporal_scope": "realtime",
+      "business_ok": true,
+      "effective_rows": 36,
+      "freshness_hint": "same_day",
+      "errcode": "0",
+      "capability_status": "SUPPORTING_ONLY",
+      "allowed_use": "confirm-only 旁证；必须与 core_data_port 或主模块信号共振，不得单独触发",
+      "forbidden_use": "不得单独触发推送或交易",
+      "push_trigger_allowed": "NO_STANDALONE_TRIGGER",
+      "module_fit": "intraday_watch 旁证；目标票级别验收后才可用",
+      "reason": "post-close probe 有业务数据，但 lane 是 supporting_signal",
+      "sanitized_key": "apphwhq.longhuvip.com/w1/api/index.php?c=StockL2Data&a=GetStockBid&StockID=000785",
+      "contains_secret_params": true,
+      "intraday_use_allowed": true,
+      "decision_window": [
+        "intraday",
+        "postclose"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "个股竞价实时",
+      "lane": "supporting_signal",
+      "category": "l2_microstructure",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "intraday_watch 旁证；目标票级别验收后才可用",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=StockL2Data&a=GetStockBid&StockID=300061",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "个股竞价历史",
+      "lane": "supporting_signal",
+      "category": "l2_microstructure",
+      "temporal_scope": "history",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "intraday_watch 旁证；目标票级别验收后才可用",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=StockL2History&a=GetStockBid&StockID=300061",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "竞价分笔历史",
+      "lane": "supporting_signal",
+      "category": "l2_microstructure",
+      "temporal_scope": "history",
+      "business_ok": true,
+      "effective_rows": 192,
+      "freshness_hint": "dated_snapshot",
+      "errcode": "0",
+      "capability_status": "SUPPORTING_ONLY",
+      "allowed_use": "confirm-only 旁证；必须与 core_data_port 或主模块信号共振，不得单独触发",
+      "forbidden_use": "不得单独触发推送或交易",
+      "push_trigger_allowed": "NO_STANDALONE_TRIGGER",
+      "module_fit": "intraday_watch 旁证；目标票级别验收后才可用",
+      "reason": "post-close probe 有业务数据，但 lane 是 supporting_signal",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=StockL2History&a=GetStockBid&StockID=600560",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [
+        "postclose",
+        "T-1_BACKFILL"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "竞价分笔实时",
+      "lane": "supporting_signal",
+      "category": "l2_microstructure",
+      "temporal_scope": "realtime",
+      "business_ok": true,
+      "effective_rows": 101,
+      "freshness_hint": "same_day",
+      "errcode": "0",
+      "capability_status": "SUPPORTING_ONLY",
+      "allowed_use": "confirm-only 旁证；必须与 core_data_port 或主模块信号共振，不得单独触发",
+      "forbidden_use": "不得单独触发推送或交易",
+      "push_trigger_allowed": "NO_STANDALONE_TRIGGER",
+      "module_fit": "intraday_watch 旁证；目标票级别验收后才可用",
+      "reason": "post-close probe 有业务数据，但 lane 是 supporting_signal",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=StockL2Data&a=GetStockBid&StockID=688222",
+      "contains_secret_params": true,
+      "intraday_use_allowed": true,
+      "decision_window": [
+        "intraday",
+        "postclose"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "板块竞价实时",
+      "lane": "core_data_port",
+      "category": "auction",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；早盘竞价验收",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphwhq.longhuvip.com/w1/api/index.php?c=StockBidYiDong&a=GetBKJJ_W36",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "板块竞价历史",
+      "lane": "core_data_port",
+      "category": "auction",
+      "temporal_scope": "history",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；早盘竞价验收",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=StockBidYiDong&a=GetBKJJ_W36",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "板块竞价个股实时",
+      "lane": "core_data_port",
+      "category": "auction",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；早盘竞价验收",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphwhq.longhuvip.com/w1/api/index.php?c=StockBidYiDong&a=GetBKJJBL&Type=1&StockID=801519",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "板块涨停数",
+      "lane": "core_data_port",
+      "category": "limitup_ecology",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；盘后涨停/炸板归因",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphwhq.longhuvip.com/w1/api/index.php?c=ZhiShuRanking&a=GetPlate_Info_QJ&PlateID=801062",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "涨停表现实时",
+      "lane": "core_data_port",
+      "category": "limitup_ecology",
+      "temporal_scope": "realtime",
+      "business_ok": true,
+      "effective_rows": 1,
+      "freshness_hint": "time_marked",
+      "errcode": "0",
+      "capability_status": "STABLE_CANDIDATE",
+      "allowed_use": "只读核心数据源；可进入模块候选武器库，仍需模块级验收",
+      "forbidden_use": "不得直接交易；不得绕过 AI Gate/推送门槛",
+      "push_trigger_allowed": "NO_DIRECT_TRIGGER",
+      "module_fit": "KPL 锁王；KPL 观察验收线；盘后涨停/炸板归因",
+      "reason": "post-close probe 有有效业务数据",
+      "sanitized_key": "apphwhq.longhuvip.com/w1/api/index.php?c=HomeDingPan&a=DailyLimitPerformance&Type=4&PidType=1",
+      "contains_secret_params": true,
+      "intraday_use_allowed": true,
+      "decision_window": [
+        "intraday",
+        "postclose"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 1,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "断板实时",
+      "lane": "core_data_port",
+      "category": "limitup_ecology",
+      "temporal_scope": "realtime",
+      "business_ok": true,
+      "effective_rows": 1,
+      "freshness_hint": "time_marked",
+      "errcode": "0",
+      "capability_status": "STABLE_CANDIDATE",
+      "allowed_use": "只读核心数据源；可进入模块候选武器库，仍需模块级验收",
+      "forbidden_use": "不得直接交易；不得绕过 AI Gate/推送门槛",
+      "push_trigger_allowed": "NO_DIRECT_TRIGGER",
+      "module_fit": "KPL 锁王；KPL 观察验收线；盘后涨停/炸板归因",
+      "reason": "post-close probe 有有效业务数据",
+      "sanitized_key": "apphwhq.longhuvip.com/w1/api/index.php?c=HomeDingPan&a=DailyLimitPerformance2&Type=5&PidType=1",
+      "contains_secret_params": true,
+      "intraday_use_allowed": true,
+      "decision_window": [
+        "intraday",
+        "postclose"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 1,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "最强风口实时",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphwhq.longhuvip.com/w1/api/index.php?c=StockFengKData&a=GetFengKListBest",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "最强风口历史",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "history",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=StockFengKData&a=GetFengKListBest",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "各种主力金额历史",
+      "lane": "supporting_signal",
+      "category": "l2_microstructure",
+      "temporal_scope": "history",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "intraday_watch 旁证；目标票级别验收后才可用",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=StockL2History&a=GetStockChouMa_New&Type=1&StockID=002265",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "大红球历史净额",
+      "lane": "supporting_signal",
+      "category": "l2_microstructure",
+      "temporal_scope": "history",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "intraday_watch 旁证；目标票级别验收后才可用",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=StockL2History&a=GetMainMonitor_Trend_w30&StockID=300322",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "分时历史某天",
+      "lane": "supporting_signal",
+      "category": "l2_microstructure",
+      "temporal_scope": "history",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "intraday_watch 旁证；目标票级别验收后才可用",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=StockL2History&a=GetStockTrend&StockID=300322",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "风向标",
+      "lane": "core_data_port",
+      "category": "sector_theme",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；题材共振；三主线板块背景",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphq.longhuvip.com/w1/api/index.php?c=ZhiShuRanking&a=ZhiShuStockList_W8&Type=6&PlateID=801225",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "百日新高按个股实时",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphwhq.longhuvip.com/w1/api/index.php?c=StockNewHigh&a=GroupStock_W28&Type=0_0_0_0_0",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "百日新高按板块实时",
+      "lane": "core_data_port",
+      "category": "sector_theme",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；题材共振；三主线板块背景",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphwhq.longhuvip.com/w1/api/index.php?c=StockNewHigh&a=GroupStock_W28&Type=0_0_0_0_0",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "新高列表实时",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphwshhq.longhuvip.com/w1/api/index.php?c=StockNewHigh&a=GroupCount_w28&Type=0_0_0_0_0",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "新高列表历史",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "history",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=StockNewHigh&a=GroupCount_w28&Type=0_0_0_0_0",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "连板统计实时",
+      "lane": "core_data_port",
+      "category": "limitup_ecology",
+      "temporal_scope": "realtime",
+      "business_ok": true,
+      "effective_rows": 1,
+      "freshness_hint": "time_marked",
+      "errcode": "0",
+      "capability_status": "STABLE_CANDIDATE",
+      "allowed_use": "只读核心数据源；可进入模块候选武器库，仍需模块级验收",
+      "forbidden_use": "不得直接交易；不得绕过 AI Gate/推送门槛",
+      "push_trigger_allowed": "NO_DIRECT_TRIGGER",
+      "module_fit": "KPL 锁王；KPL 观察验收线；盘后涨停/炸板归因",
+      "reason": "post-close probe 有有效业务数据",
+      "sanitized_key": "apphwshhq.longhuvip.com/w1/api/index.php?c=HomeDingPan&a=RiseFallAnalysis",
+      "contains_secret_params": true,
+      "intraday_use_allowed": true,
+      "decision_window": [
+        "intraday",
+        "postclose"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 1,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "连板统计历史",
+      "lane": "core_data_port",
+      "category": "limitup_ecology",
+      "temporal_scope": "history",
+      "business_ok": true,
+      "effective_rows": 250,
+      "freshness_hint": "time_marked",
+      "errcode": "0",
+      "capability_status": "STABLE_CANDIDATE",
+      "allowed_use": "只读核心数据源；可进入模块候选武器库，仍需模块级验收",
+      "forbidden_use": "不得直接交易；不得绕过 AI Gate/推送门槛",
+      "push_trigger_allowed": "NO_DIRECT_TRIGGER",
+      "module_fit": "KPL 锁王；KPL 观察验收线；盘后涨停/炸板归因",
+      "reason": "post-close probe 有有效业务数据",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=HisHomeDingPan&a=RiseFallAnalysis",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [
+        "postclose",
+        "T-1_BACKFILL"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "T-1_BACKFILL_ONLY unless record_trade_date == decision_trade_date; never build same-day candidates from history payloads"
+    },
+    {
+      "name": "上涨下跌数",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "realtime",
+      "business_ok": true,
+      "effective_rows": 8,
+      "freshness_hint": "time_marked",
+      "errcode": "0",
+      "capability_status": "POSTCLOSE_ONLY",
+      "allowed_use": "盘后归因、复盘、标签验证",
+      "forbidden_use": "不得用于盘中决策或即时推送触发",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "有业务数据，但 lane 是 postclose_attribution",
+      "sanitized_key": "apphwshhq.longhuvip.com/w1/api/index.php?c=MarketMood&a=MoodNumCount",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [
+        "postclose",
+        "T-1_BACKFILL"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "昨日涨停表现",
+      "lane": "core_data_port",
+      "category": "limitup_ecology",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；盘后涨停/炸板归因",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphwshhq.longhuvip.com/w1/api/index.php?c=ZhiShuRanking&a=GetPlate_Info_QJ&PlateID=801990",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "昨日连板表现",
+      "lane": "core_data_port",
+      "category": "limitup_ecology",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；盘后涨停/炸板归因",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphwshhq.longhuvip.com/w1/api/index.php?c=ZhiShuRanking&a=GetPlate_Info_QJ&PlateID=801902",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "昨日破板表现",
+      "lane": "core_data_port",
+      "category": "sector_theme",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "KPL 锁王；KPL 观察验收线；题材共振；三主线板块背景",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphwshhq.longhuvip.com/w1/api/index.php?c=ZhiShuRanking&a=GetPlate_Info_QJ&PlateID=801903",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "风口最强wsh",
+      "lane": "postclose_attribution",
+      "category": "misc_market_data",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "盘后归因；市场背景；不可直接触发盘中推送",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphwshhq.longhuvip.com/w1/api/index.php?c=StockFengKData&a=GetFengKListBest",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "龙虎榜历史0930",
+      "lane": "supporting_signal",
+      "category": "ranking_heat",
+      "temporal_scope": "history",
+      "business_ok": true,
+      "effective_rows": 60,
+      "freshness_hint": "time_marked",
+      "errcode": "0",
+      "capability_status": "SUPPORTING_ONLY",
+      "allowed_use": "confirm-only 旁证；必须与 core_data_port 或主模块信号共振，不得单独触发",
+      "forbidden_use": "不得单独触发推送或交易",
+      "push_trigger_allowed": "NO_STANDALONE_TRIGGER",
+      "module_fit": "观察池热度旁证；不可单独触发交易",
+      "reason": "post-close probe 有业务数据，但 lane 是 supporting_signal",
+      "sanitized_key": "apphis.longhuvip.com/w1/api/index.php?c=HisStockRanking&a=HisRankingInfo_W8&Type=1",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [
+        "postclose",
+        "T-1_BACKFILL"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "T-1_BACKFILL_ONLY unless record_trade_date == decision_trade_date; never build same-day candidates from history payloads"
+    },
+    {
+      "name": "实时龙虎榜所有",
+      "lane": "supporting_signal",
+      "category": "ranking_heat",
+      "temporal_scope": "realtime",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "0",
+      "capability_status": "EMPTY_LIKELY_PERMISSION",
+      "allowed_use": "不接入业务；只进入权限恢复后的重新验收队列",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "观察池热度旁证；不可单独触发交易",
+      "reason": "接口依赖 Token/DeviceID 且本次为空，疑似权限/付费灰名单；需 Token 续期或专项复测",
+      "sanitized_key": "apphwhq.longhuvip.com/w1/api/index.php?c=NewStockRanking&a=RealRankingInfo_W8&Type=6",
+      "contains_secret_params": true,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "同花顺热榜1h",
+      "lane": "external_context",
+      "category": "third_party_context",
+      "temporal_scope": "third_party_or_context",
+      "business_ok": true,
+      "effective_rows": 1,
+      "freshness_hint": "unknown",
+      "errcode": "",
+      "capability_status": "EXTERNAL_CONTEXT_ONLY",
+      "allowed_use": "外部语境交叉验证、热度解释",
+      "forbidden_use": "不得作为 YOGA 内部核心信号或交易触发",
+      "push_trigger_allowed": "NO",
+      "module_fit": "外部热度/风险语境交叉验证；不可直接触发交易",
+      "reason": "第三方上下文有数据，但只能做语境",
+      "sanitized_key": "eq.10jqka.com.cn/open/api/hot_list/v1/hot_stock/a/hour/data.txt",
+      "contains_secret_params": false,
+      "intraday_use_allowed": false,
+      "decision_window": [
+        "context_crosscheck"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": true,
+      "freshness_max_age_seconds": 3600,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "同花顺热榜1d",
+      "lane": "external_context",
+      "category": "third_party_context",
+      "temporal_scope": "third_party_or_context",
+      "business_ok": true,
+      "effective_rows": 1,
+      "freshness_hint": "unknown",
+      "errcode": "",
+      "capability_status": "EXTERNAL_CONTEXT_ONLY",
+      "allowed_use": "外部语境交叉验证、热度解释",
+      "forbidden_use": "不得作为 YOGA 内部核心信号或交易触发",
+      "push_trigger_allowed": "NO",
+      "module_fit": "外部热度/风险语境交叉验证；不可直接触发交易",
+      "reason": "第三方上下文有数据，但只能做语境",
+      "sanitized_key": "eq.10jqka.com.cn/open/api/hot_list/v1/hot_stock/a/day/data.txt",
+      "contains_secret_params": false,
+      "intraday_use_allowed": false,
+      "decision_window": [
+        "context_crosscheck"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": true,
+      "freshness_max_age_seconds": 3600,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "淘股吧人气榜",
+      "lane": "external_context",
+      "category": "third_party_context",
+      "temporal_scope": "third_party_or_context",
+      "business_ok": false,
+      "effective_rows": 0,
+      "freshness_hint": "empty_payload",
+      "errcode": "",
+      "capability_status": "UNAVAILABLE",
+      "allowed_use": "不接入业务；只保留为后续重新验收对象",
+      "forbidden_use": "不得进入推送、AI Gate、交易、观察池扩展或评分",
+      "push_trigger_allowed": "NO",
+      "module_fit": "外部热度/风险语境交叉验证；不可直接触发交易",
+      "reason": "接口连通但今天无有效业务数据",
+      "sanitized_key": "www.taoguba.com.cn/new/nrnt/getNoticeStock",
+      "contains_secret_params": false,
+      "intraday_use_allowed": false,
+      "decision_window": [],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": false,
+      "freshness_max_age_seconds": null,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "东方财富涨幅榜",
+      "lane": "external_context",
+      "category": "third_party_context",
+      "temporal_scope": "third_party_or_context",
+      "business_ok": true,
+      "effective_rows": 2,
+      "freshness_hint": "unknown",
+      "errcode": "",
+      "capability_status": "EXTERNAL_CONTEXT_ONLY",
+      "allowed_use": "外部语境交叉验证、热度解释",
+      "forbidden_use": "不得作为 YOGA 内部核心信号或交易触发",
+      "push_trigger_allowed": "NO",
+      "module_fit": "外部热度/风险语境交叉验证；不可直接触发交易",
+      "reason": "第三方上下文有数据，但只能做语境",
+      "sanitized_key": "push2.eastmoney.com/api/qt/clist/get",
+      "contains_secret_params": false,
+      "intraday_use_allowed": false,
+      "decision_window": [
+        "context_crosscheck"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": true,
+      "freshness_max_age_seconds": 3600,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "选股宝曾跌停",
+      "lane": "external_context",
+      "category": "third_party_context",
+      "temporal_scope": "third_party_or_context",
+      "business_ok": true,
+      "effective_rows": 13,
+      "freshness_hint": "unknown",
+      "errcode": "20000",
+      "capability_status": "EXTERNAL_CONTEXT_ONLY",
+      "allowed_use": "外部语境交叉验证、热度解释",
+      "forbidden_use": "不得作为 YOGA 内部核心信号或交易触发",
+      "push_trigger_allowed": "NO",
+      "module_fit": "外部热度/风险语境交叉验证；不可直接触发交易",
+      "reason": "第三方上下文有数据，但只能做语境；errcode=20000 按该供应商语义视为正常返回",
+      "sanitized_key": "flash-api.xuangubao.cn/api/pool/detail",
+      "contains_secret_params": false,
+      "intraday_use_allowed": false,
+      "decision_window": [
+        "context_crosscheck"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": true,
+      "freshness_max_age_seconds": 3600,
+      "errcode_semantics": {
+        "0": "OK",
+        "20000": "OK_VENDOR_SPECIFIC"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    },
+    {
+      "name": "同花顺跌停池",
+      "lane": "external_context",
+      "category": "third_party_context",
+      "temporal_scope": "third_party_or_context",
+      "business_ok": true,
+      "effective_rows": 7,
+      "freshness_hint": "unknown",
+      "errcode": "",
+      "capability_status": "EXTERNAL_CONTEXT_ONLY",
+      "allowed_use": "外部语境交叉验证、热度解释",
+      "forbidden_use": "不得作为 YOGA 内部核心信号或交易触发",
+      "push_trigger_allowed": "NO",
+      "module_fit": "外部热度/风险语境交叉验证；不可直接触发交易",
+      "reason": "第三方上下文有数据，但只能做语境",
+      "sanitized_key": "data.10jqka.com.cn/dataapi/limit_up/lower_limit_pool",
+      "contains_secret_params": false,
+      "intraday_use_allowed": false,
+      "decision_window": [
+        "context_crosscheck"
+      ],
+      "symbol_scope": {
+        "type": "all",
+        "whitelist": null,
+        "source": null
+      },
+      "min_effective_rows": 3,
+      "expected_payload_signature": {
+        "required_keys": [],
+        "forbidden_watermark_values": [
+          "kaipanla.com"
+        ]
+      },
+      "requires_freshness_check": true,
+      "freshness_max_age_seconds": 3600,
+      "errcode_semantics": {
+        "0": "OK"
+      },
+      "temporal_guard": "record_trade_date must match decision context when present"
+    }
+  ],
+  "runtime_whitelist_required": true
+}

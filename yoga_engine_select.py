@@ -36,6 +36,25 @@ def _run(script, args="", timeout=180):
     return result.ok
 
 
+def _s7_cache_file_exists(trade_date, name):
+    day_dir = os.path.join(BASE_PATH, "daily_cache", trade_date)
+    return any(os.path.exists(os.path.join(day_dir, f"{name}.{ext}")) for ext in ("parquet", "csv"))
+
+
+def _ensure_s7_daily_cache():
+    trade_date = datetime.datetime.now().strftime("%Y%m%d")
+    if _s7_cache_file_exists(trade_date, "daily") and _s7_cache_file_exists(trade_date, "daily_basic"):
+        _log(f"S7 日级真值缓存已就绪: {trade_date}")
+        return
+    try:
+        from jaeger_data_hub import prefetch_daily
+
+        ok = prefetch_daily(trade_date)
+        _log(f"S7 日级真值缓存预取: {'ok' if ok else 'not_ready'} date={trade_date}")
+    except Exception as exc:
+        _log(f"⚠️ S7 日级真值缓存预取失败: {exc}")
+
+
 # ============================================================
 #  选股管线 (21:50)
 # ============================================================
@@ -84,7 +103,9 @@ def scan_auction():
 
 def run_s7_catalyst():
     """V12.4: S7催化剂猎手 — 热门板块补涨扫描"""
-    ok = _run("strategy_s7_catalyst.py", timeout=180)
+    _ensure_s7_daily_cache()
+    args = "--push"
+    ok = _run("strategy_s7_catalyst.py", args, timeout=180)
     if ok:
         _log("✅ S7 催化剂猎手完成")
     return ok

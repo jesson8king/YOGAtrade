@@ -1,0 +1,68 @@
+{
+  "_meta": {
+    "schema_version": 1,
+    "description": "盘中监控的持仓 + 重点观察清单。",
+    "fields": {
+      "ts_code": "Tushare 代码",
+      "name": "股票名",
+      "role": "hold / watch",
+      "buy_price": "成本价",
+      "shares": "股数",
+      "stop_loss": "止损价 (强烈建议填)",
+      "target": "目标价",
+      "entry_zone_low": "观察股入场区下沿",
+      "entry_zone_high": "观察股入场区上沿",
+      "note": "备注"
+    }
+  },
+  "items": [
+    {
+      "ts_code": "002600.SZ",
+      "name": "领益智造",
+      "role": "hold",
+      "buy_price": 17.141,
+      "shares": 4500,
+      "stop_loss": null,
+      "target": null,
+      "entry_zone_low": null,
+      "entry_zone_high": null,
+      "note": "成本 17.141 × 4500 股"
+    },
+    {
+      "ts_code": "601678.SH",
+      "name": "滨化股份",
+      "role": "hold",
+      "buy_price": 6.413,
+      "shares": 500,
+      "stop_loss": null,
+      "target": null,
+      "entry_zone_low": null,
+      "entry_zone_high": null,
+      "note": "成本 6.413 × 500 股"
+    },
+    {
+      "ts_code": "002112.SZ",
+      "name": "三变科技",
+      "role": "hold",
+      "buy_price": 23.072,
+      "shares": 1500,
+      "stop_loss": null,
+      "target": null,
+      "entry_zone_low": null,
+      "entry_zone_high": null,
+      "note": "成本 23.072 × 1500 股"
+    },
+    {
+      "ts_code": "300265.SZ",
+      "name": "通光线缆",
+      "role": "hold",
+      "buy_price": 22.668,
+      "shares": 2900,
+      "stop_loss": null,
+      "target": null,
+      "entry_zone_low": null,
+      "entry_zone_high": null,
+      "note": "成本 22.668 × 2900 股（按 2026-05-19 交割单汇总）"
+    }
+  ]
+}

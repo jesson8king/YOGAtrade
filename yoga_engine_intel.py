@@ -190,7 +190,7 @@ def run_data_refresh():
     return ok
 
 
-def run_doctor(push=True):
+def run_doctor(push=False):
     """08:35/19:55 系统巡检 + V12.6 自修复"""
     _log("系统巡检...")
     flag = "--push" if push else ""
@@ -273,7 +273,7 @@ def compile_evening():
     # 5. 消息+巡检
     _log("6/6 消息雷达+收盘巡检...")
     ok = _run("jaeger_news_radar.py", timeout=900) and ok
-    ok = _run("jaeger_datasource_doctor.py", "--push", timeout=300) and ok
+    ok = _run("jaeger_datasource_doctor.py", timeout=300) and ok
 
     if ENABLE_GLOBAL_LINKAGE:
         # 修复4: 盘后追加联动检测（日间新闻触发）
@@ -1030,9 +1030,10 @@ def run_sbvb_replay():
 
 def run_catalyst_shadow():
     """Catalyst hunter selected-rule shadow observations."""
-    from yoga_catalyst_hunter_shadow import run_shadow
+    from yoga_catalyst_hunter_shadow import push_shadow_observation, run_shadow
 
     payload = run_shadow("", True, 15)
+    push_shadow_observation(payload)
     summary = payload.get("summary", {})
     print(
         "[catalyst-shadow] "

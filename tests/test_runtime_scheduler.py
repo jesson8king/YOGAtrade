@@ -82,6 +82,14 @@ class TestRuntimeScheduler(unittest.TestCase):
         self.assertEqual(calls[0][0], "kpl_intraday_tracker.py")
         self.assertEqual(calls[0][1], ["verify"])
 
+    def test_scheduler_daytime_opening_scenarios_use_balanced_policy(self):
+        import yoga_scheduler
+
+        target_times = {"10:06", "10:36", "11:06", "13:36", "14:06", "14:51"}
+        methods = [entry[3] for entry in yoga_scheduler.SCHEDULE if entry[0] in target_times and entry[1].startswith("Gemini剧本前瞻")]
+        self.assertTrue(methods)
+        self.assertTrue(all("--push-policy balanced" in method for method in methods))
+
     def test_scheduler_run_task_accepts_non_blocking_task_status(self):
         import yoga_scheduler
 

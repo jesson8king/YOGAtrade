@@ -42,6 +42,12 @@
         </dict>
         <dict>
             <key>Hour</key>
+            <integer>11</integer>
+            <key>Minute</key>
+            <integer>31</integer>
+        </dict>
+        <dict>
+            <key>Hour</key>
             <integer>13</integer>
             <key>Minute</key>
             <integer>30</integer>

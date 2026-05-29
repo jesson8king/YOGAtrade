@@ -69,6 +69,10 @@ except:
 
 MODULE = 'OvernightNews'
 HEADERS = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
+SELF_GUARD_RUNTIME_SECONDS = 300.0
+ENHANCEMENT_MIN_REMAINING_SECONDS = 150.0
+AI_MIN_REMAINING_SECONDS = 90.0
+PREDICTION_MIN_REMAINING_SECONDS = 120.0
 
 _KPL_GLOBAL_INDEX_CODES = {
     'DJI': {'name': '道琼斯', 'market': '美股'},
@@ -138,6 +142,11 @@ def _load_kpl_global_snapshot(date_str: str) -> dict:
     cache_file = os.path.join(TRACK_PATH, 'kaipanla', f'global_indices_{date_str}.json')
     data = safe_json_load(cache_file, {})
     return data if isinstance(data, dict) else {}
+
+
+def _remaining_runtime_seconds(started_at: float) -> float:
+    elapsed = time.monotonic() - started_at
+    return max(0.0, SELF_GUARD_RUNTIME_SECONDS - elapsed)
 
 # ============================================================
 # 1. CCTV 新闻联播 (顶层政策)
@@ -596,6 +605,7 @@ def ai_summarize_news(all_news: list) -> str:
 def run_overnight_news(date_str: str = None, test_mode: bool = False) -> dict:
     """隔夜新闻采集主入口"""
     today = date_str or get_today_str()
+    started_at = time.monotonic()
     log(f"📰 隔夜新闻采集启动 | {today}", module=MODULE)
 
     all_news = []
@@ -623,35 +633,38 @@ def run_overnight_news(date_str: str = None, test_mode: bool = False) -> dict:
     # 6. [V21.1] 多源新闻增强（东方财富+新浪+华尔街见闻+同花顺+财联社）
     multi_source = []
     _resonance_signals = []
-    try:
-        from jaeger_news_multi_source import fetch_all_sources, filter_recent, enrich_news
-        _seen_titles = set(n.get("title", "")[:20] for n in all_news)
-        _raw = fetch_all_sources(eastmoney_limit=50, sina_limit=50, wallstreet_limit=100,
-                                 ths_limit=50, cls_limit=50, enable_fulltext=True)
-        _recent = filter_recent(_raw, hours=24)
-        for _item in _recent:
-            _key = _item["title"][:20]
-            if _key not in _seen_titles:
-                _seen_titles.add(_key)
-                multi_source.append({
-                    "source": _item["source"],
-                    "category": "finance_news",
-                    "title": _item["title"][:100],
-                    "content": _item.get("content", "")[:500],
-                    "time": _item.get("time", ""),
-                    "url": _item.get("url", ""),
-                })
-        all_news.extend(multi_source)
-        log(f"  📡 多源增强: {len(multi_source)}条（东财+新浪+华尔街+同花顺+财联社）", module=MODULE)
-        
-        # [V14.3+] 信号提纯：对全部新闻做共振检测 + 智能类别标注
-        all_news, _resonance_signals = enrich_news(all_news)
-        if _resonance_signals:
-            _top3 = _resonance_signals[:3]
-            _desc = ' | '.join(f"{s['keyword']}({s['source_count']}源/{s['total_hits']}次)" for s in _top3)
-            log(f"  🔥 共振检测: {len(_resonance_signals)}个信号 → {_desc}", module=MODULE)
-    except Exception as _ms_e:
-        log(f"  ⚠️ 多源采集跳过: {_ms_e}", module=MODULE)
+    if _remaining_runtime_seconds(started_at) >= ENHANCEMENT_MIN_REMAINING_SECONDS:
+        try:
+            from jaeger_news_multi_source import fetch_all_sources, filter_recent, enrich_news
+            _seen_titles = set(n.get("title", "")[:20] for n in all_news)
+            _raw = fetch_all_sources(eastmoney_limit=50, sina_limit=50, wallstreet_limit=100,
+                                     ths_limit=50, cls_limit=50, enable_fulltext=True)
+            _recent = filter_recent(_raw, hours=24)
+            for _item in _recent:
+                _key = _item["title"][:20]
+                if _key not in _seen_titles:
+                    _seen_titles.add(_key)
+                    multi_source.append({
+                        "source": _item["source"],
+                        "category": "finance_news",
+                        "title": _item["title"][:100],
+                        "content": _item.get("content", "")[:500],
+                        "time": _item.get("time", ""),
+                        "url": _item.get("url", ""),
+                    })
+            all_news.extend(multi_source)
+            log(f"  📡 多源增强: {len(multi_source)}条（东财+新浪+华尔街+同花顺+财联社）", module=MODULE)
+
+            # [V14.3+] 信号提纯：对全部新闻做共振检测 + 智能类别标注
+            all_news, _resonance_signals = enrich_news(all_news)
+            if _resonance_signals:
+                _top3 = _resonance_signals[:3]
+                _desc = ' | '.join(f"{s['keyword']}({s['source_count']}源/{s['total_hits']}次)" for s in _top3)
+                log(f"  🔥 共振检测: {len(_resonance_signals)}个信号 → {_desc}", module=MODULE)
+        except Exception as _ms_e:
+            log(f"  ⚠️ 多源采集跳过: {_ms_e}", module=MODULE)
+    else:
+        log("  ⏭ 多源增强跳过: network_degraded_runtime_budget", module=MODULE)
 
     log(f"\n📊 采集汇总: {len(all_news)}条", module=MODULE)
     log(f"   CCTV: {len(cctv)} | 全球指数: {len(global_idx)} | "
@@ -660,7 +673,7 @@ def run_overnight_news(date_str: str = None, test_mode: bool = False) -> dict:
 
     # 6. AI摘要
     ai_summary = ''
-    if all_news and not test_mode:
+    if all_news and not test_mode and _remaining_runtime_seconds(started_at) >= AI_MIN_REMAINING_SECONDS:
         ai_summary = ai_summarize_news(all_news)
         # [V13.5-FIX] AI 摘要失败时，规则提取关键标题作为兜底
         if not ai_summary:
@@ -668,6 +681,12 @@ def run_overnight_news(date_str: str = None, test_mode: bool = False) -> dict:
             if _important:
                 ai_summary = '｜'.join(n.get('title', '')[:25] for n in _important[:5])
                 log(f"  🔄 AI摘要(规则兜底): {len(ai_summary)}字", module=MODULE)
+    elif all_news and not test_mode:
+        _important = _filter_news_for_ai(all_news)
+        if _important:
+            ai_summary = '｜'.join(n.get('title', '')[:25] for n in _important[:5])
+            log("  ⏭ AI摘要跳过: network_degraded_runtime_budget", module=MODULE)
+            log(f"  🔄 AI摘要(规则兜底): {len(ai_summary)}字", module=MODULE)
 
     # 7. 生成外盘摘要（规则版，不依赖AI）
     global_summary = _build_global_summary(global_idx, commodities)
@@ -741,14 +760,17 @@ def run_overnight_news(date_str: str = None, test_mode: bool = False) -> dict:
 
     
     # [V14.0-P] 消息预判层 — 自动提取明日热点叙事
-    try:
-        from jaeger_news_predictor import run_prediction
-        pred_result = run_prediction(today)
-        if pred_result and pred_result.get('predictions'):
-            output['prediction'] = pred_result
-            log(f"🔮 消息预判: {len(pred_result['predictions'])}条叙事线", module=MODULE)
-    except Exception as _pred_e:
-        log(f"⚠️ 消息预判失败: {_pred_e}", module=MODULE)
+    if _remaining_runtime_seconds(started_at) >= PREDICTION_MIN_REMAINING_SECONDS:
+        try:
+            from jaeger_news_predictor import run_prediction
+            pred_result = run_prediction(today)
+            if pred_result and pred_result.get('predictions'):
+                output['prediction'] = pred_result
+                log(f"🔮 消息预判: {len(pred_result['predictions'])}条叙事线", module=MODULE)
+        except Exception as _pred_e:
+            log(f"⚠️ 消息预判失败: {_pred_e}", module=MODULE)
+    else:
+        log("⏭ 消息预判跳过: network_degraded_runtime_budget", module=MODULE)
 
     log(f"✅ 隔夜新闻采集完成 | {len(all_news)}条", module=MODULE)
     return output
