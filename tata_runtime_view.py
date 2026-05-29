@@ -19,6 +19,9 @@ import sys
 from pathlib import Path
 from typing import Any, Literal, Sequence, TypedDict
 
+from yoga_alert_state import PUSHABLE_FIRST_ENTRY
+from yoga_alert_state import STATE_PRIORITY
+
 
 BASE_PATH = Path(os.environ.get("YOGA_BASE_PATH", Path(__file__).resolve().parent))
 SCHEMA_VERSION = "tata_runtime_view_v1"
@@ -485,6 +488,26 @@ def collect_unmapped_event_types(base_path: Path, trade_date: str) -> list[dict[
     return [{"event_type": key, "count": counts[key]} for key in sorted(counts)]
 
 
+def state_priority_snapshot() -> dict[str, Any]:
+    return {
+        "source": "yoga_alert_state",
+        "state_priority": dict(STATE_PRIORITY),
+        "pushable_first_entry": sorted(PUSHABLE_FIRST_ENTRY),
+    }
+
+
+def transition_is_blocked_by_equal_priority(from_state: str, to_state: str) -> bool:
+    if from_state == "none":
+        return False
+    if to_state not in PUSHABLE_FIRST_ENTRY:
+        return False
+    from_rank = STATE_PRIORITY.get(from_state)
+    to_rank = STATE_PRIORITY.get(to_state)
+    if from_rank is None or to_rank is None:
+        return False
+    return from_rank == to_rank
+
+
 def state_transition_kind(symbol_state: dict[str, Any]) -> str:
     history = symbol_state.get("history")
     if not isinstance(history, list):
@@ -492,9 +515,10 @@ def state_transition_kind(symbol_state: dict[str, Any]) -> str:
     for item in history:
         if not isinstance(item, dict):
             continue
-        if item.get("from") == "exhaustion_watch" and item.get("to") == "repair_confirmed":
-            if item.get("pushed") is False:
-                return EQUAL_PRIORITY_TRANSITION_KIND
+        from_state = str(item.get("from") or "none")
+        to_state = str(item.get("to") or "none")
+        if transition_is_blocked_by_equal_priority(from_state, to_state):
+            return EQUAL_PRIORITY_TRANSITION_KIND
     return "state_observed"
 
 
@@ -508,7 +532,11 @@ def collect_core_state(base_path: Path, trade_date: str, warnings: list[dict[str
                 "reason": "missing optional source",
             }
         )
-        return {"rows": [], "duplicate_state_transition_keys": []}
+        return {
+            "rows": [],
+            "duplicate_state_transition_keys": [],
+            "state_priority_snapshot": state_priority_snapshot(),
+        }
     payload = read_json(path)
     if not isinstance(payload, dict):
         raise RuntimeViewError(f"strong alert state must be object: path={path}")
@@ -542,7 +570,11 @@ def collect_core_state(base_path: Path, trade_date: str, warnings: list[dict[str
                 "state_transition_kind": state_transition_kind(symbol_state),
             }
         )
-    return {"rows": rows, "duplicate_state_transition_keys": duplicates}
+    return {
+        "rows": rows,
+        "duplicate_state_transition_keys": duplicates,
+        "state_priority_snapshot": state_priority_snapshot(),
+    }
 
 
 def collect_dense_morning_latency(sections: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
@@ -690,6 +722,45 @@ def render_shadow_task_table(rows: list[dict[str, Any]]) -> list[str]:
     return render_task_table(shadow_rows)
 
 
+def markdown_cell(value: Any) -> str:
+    return str(value).replace("\n", " ").replace("|", "\\|")
+
+
+def render_unmapped_event_type_table(rows: list[dict[str, Any]]) -> list[str]:
+    lines = [
+        "| Event Type | Count |",
+        "|---|---:|",
+    ]
+    for row in rows:
+        lines.append(
+            "| {event_type} | {count} |".format(
+                event_type=markdown_cell(row.get("event_type") or ""),
+                count=int(row.get("count") or 0),
+            )
+        )
+    if len(rows) == 0:
+        lines.append("| - | - |")
+    return lines
+
+
+def render_missing_source_table(rows: list[dict[str, str]]) -> list[str]:
+    lines = [
+        "| Source | Path | Reason |",
+        "|---|---|---|",
+    ]
+    for row in rows:
+        lines.append(
+            "| {source} | `{path}` | {reason} |".format(
+                source=markdown_cell(row.get("source") or ""),
+                path=markdown_cell(row.get("path") or ""),
+                reason=markdown_cell(row.get("reason") or ""),
+            )
+        )
+    if len(rows) == 0:
+        lines.append("| - | - | - |")
+    return lines
+
+
 def render_core_state_table(rows: list[dict[str, Any]]) -> list[str]:
     lines = [
         "| TS Code | State | Last Pushed | Evidence | Transition Kind |",
@@ -746,8 +817,10 @@ def render_runtime_view_markdown(view: dict[str, Any]) -> str:
     lines.extend(render_task_table(view["scheduler_latency"]["dense_morning_rows"]))
     lines.extend(["", "## Audit Appendix", ""])
     lines.append(f"- Excluded tasks are hidden from main sections: {len(audits['excluded_tasks'])}")
-    lines.append(f"- Unmapped alert-state event types: {audits['unmapped_alert_state_event_types']}")
-    lines.append(f"- Missing sources: {audits['missing_source_warnings']}")
+    lines.extend(["", "### Unmapped Alert-State Event Types", ""])
+    lines.extend(render_unmapped_event_type_table(audits["unmapped_alert_state_event_types"]))
+    lines.extend(["", "### Missing Sources", ""])
+    lines.extend(render_missing_source_table(audits["missing_source_warnings"]))
     lines.append("")
     return "\n".join(lines)
 

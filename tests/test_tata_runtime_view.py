@@ -223,6 +223,36 @@ class TestTataRuntimeView(unittest.TestCase):
             "upgrade_blocked_by_equal_priority",
             rows_by_code["600487.SH"]["state_transition_kind"],
         )
+        self.assertEqual("yoga_alert_state", view["core_state"]["state_priority_snapshot"]["source"])
+        self.assertIn("repair_confirmed", view["core_state"]["state_priority_snapshot"]["pushable_first_entry"])
+
+    def test_state_transition_kind_uses_priority_snapshot_not_history_pushed(self) -> None:
+        import tata_runtime_view
+
+        equal_priority_state = {
+            "history": [
+                {
+                    "from": "exhaustion_watch",
+                    "to": "repair_confirmed",
+                    "pushed": False,
+                }
+            ]
+        }
+        rank_upgrade_state = {
+            "history": [
+                {
+                    "from": "acceleration_watch",
+                    "to": "risk_warning",
+                    "pushed": False,
+                }
+            ]
+        }
+
+        self.assertEqual(
+            "upgrade_blocked_by_equal_priority",
+            tata_runtime_view.state_transition_kind(equal_priority_state),
+        )
+        self.assertEqual("state_observed", tata_runtime_view.state_transition_kind(rank_upgrade_state))
 
     def test_strict_registry_rejects_unclassified_scheduler_task(self) -> None:
         import tata_runtime_view
@@ -262,6 +292,12 @@ class TestTataRuntimeView(unittest.TestCase):
         self.assertTrue(json_path.exists())
         self.assertTrue(md_path.exists())
         self.assertEqual(json_path.resolve(), Path(json.loads(proc.stdout)["json"]).resolve())
+        markdown_text = md_path.read_text(encoding="utf-8")
+        self.assertIn("### Unmapped Alert-State Event Types", markdown_text)
+        self.assertIn("| new_unknown_event | 1 |", markdown_text)
+        self.assertIn("### Missing Sources", markdown_text)
+        self.assertNotIn("{'event_type':", markdown_text)
+        self.assertNotIn("{'source':", markdown_text)
         self.assertEqual(before_mtime_ns, alert_path.stat().st_mtime_ns)
 
     def test_cli_dry_run_does_not_write_outputs(self) -> None:
