@@ -180,6 +180,7 @@ def assert_alert_state_writer(writer: str, caller_module: str, caller_file_stem:
 
 
 def save_alert_state(state: Mapping[str, Any], *, writer: str) -> None:
+    """Persist strong alert state from the approved writer module file only."""
     caller_module, caller_file_stem = _calling_module_identity()
     assert_alert_state_writer(writer, caller_module, caller_file_stem)
     trade_date = str(state.get("date") or "")
