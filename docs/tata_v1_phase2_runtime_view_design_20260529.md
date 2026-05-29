@@ -51,6 +51,9 @@ Allowed derived fields:
 - `unmapped_alert_state_event_types`
 - `shadow_watermark`
 - `state_transition_key`: `ts_code + state + date`
+- `state_transition_kind`: include `upgrade_blocked_by_equal_priority` when a
+  later review-only state and repair state share priority and therefore do not
+  emit a push
 
 ## Non-Writes
 
