@@ -30,6 +30,7 @@ sys.path.insert(0, str(BASE_PATH))
 from jaeger_core import get_tushare_pro, push_wechat, urgent_push_wechat
 from yoga_runtime import write_task_status
 from yoga_watch_universe import load_manual_position_universe, load_market_watch_universe
+import yoga_alert_state as alert_state
 
 
 PHASE_CUTOFF = {
@@ -140,7 +141,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--fetch-live", action="store_true", help="Fetch same-day 1MIN bars from Tushare when local port data is missing.")
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--push", action="store_true")
-    parser.add_argument("--push-policy", choices=("critical", "summary"), default="summary")
+    parser.add_argument("--push-policy", choices=("critical", "summary", "balanced"), default="summary")
     return parser.parse_args(list(argv))
 
 
@@ -1270,15 +1271,15 @@ def display_redball_money(value: Any) -> str:
 def display_redball_line(row: Mapping[str, Any]) -> str:
     redball = row.get("kpl_redball") if isinstance(row.get("kpl_redball"), dict) else {}
     if not redball:
-        return "红球资金：未接入"
+        return "未接入"
     if not bool(redball.get("ready")):
-        return f"红球资金：未参与前瞻（{redball.get('status') or '不可用'}）"
+        return f"未参与前瞻（{redball.get('status') or '不可用'}）"
     return (
-        f"红球资金：健康度 {redball.get('health_score')}，"
-        f"{display_redball_money(redball.get('net_amount_wan'))}，"
-        f"买压 {numeric_or_zero(redball.get('buy_pressure_pct')):.1f}%，"
-        f"{display_redball_direction(redball.get('trend_direction'))}，"
-        f"最新点 {redball.get('last_time') or '-'}"
+        f"健康度 {redball.get('health_score')}；"
+        f"{display_redball_money(redball.get('net_amount_wan'))}；"
+        f"买压 {numeric_or_zero(redball.get('buy_pressure_pct')):.1f}%；"
+        f"{display_redball_direction(redball.get('trend_direction'))}；"
+        f"{redball.get('last_time') or '-'}"
     )
 
 
@@ -1294,7 +1295,7 @@ def row_push_line(row: Mapping[str, Any]) -> str:
     most_likely = forecast.get("most_likely_path") or row.get("scenario")
     invalidation = forecast.get("invalidation_conditions")
     reasons = forecast.get("reasons") if isinstance(forecast.get("reasons"), list) else []
-    reason_texts = [display_reason(item) for item in reasons[:3]]
+    reason_texts = [display_reason(item) for item in reasons[:2]]
     if not reason_texts:
         reason_texts = [display_reason(row.get("reason"))]
     probability_text = "-"
@@ -1306,66 +1307,195 @@ def row_push_line(row: Mapping[str, Any]) -> str:
         )
     observation_text = ""
     if isinstance(invalidation, list) and invalidation:
-        observation_text = "；".join(str(item) for item in invalidation[:2])
+        observation_text = str(invalidation[0])
     else:
         observation_text = str(trigger_spec.get("watching_trigger") or "继续等下一检查点确认")
 
     header = f"{row.get('ts_code')}"
     if row.get("name"):
         header = f"{header} {row.get('name')}"
+    prices = (
+        f"最新 {display_price(latest.get('close'))} / "
+        f"VWAP {display_price(row.get('vwap'))} / "
+        f"支撑 {display_price(trigger_spec.get('support_low'))} / "
+        f"防守 {display_price(trigger_spec.get('abort_price') or trigger_spec.get('stop_loss'))}"
+    )
     return "\n".join(
         [
-            f"【{header}】",
-            f"当前判断：{display_path(row.get('scenario'))}；下一段偏向：{display_path(most_likely)}",
-            (
-                f"最新价：{display_price(latest.get('close'))}，"
-                f"VWAP：{display_price(row.get('vwap'))}，"
-                f"支撑：{display_price(trigger_spec.get('support_low'))}，"
-                f"防守：{display_price(trigger_spec.get('abort_price') or trigger_spec.get('stop_loss'))}"
-            ),
-            display_redball_line(row),
-            f"概率参考：{probability_text}",
-            f"原因：{'；'.join(reason_texts)}",
-            f"观察条件：{observation_text}",
+            f"### {header}",
+            f"- 判断：{display_path(row.get('scenario'))} -> {display_path(most_likely)}",
+            f"- 价格：{prices}",
+            f"- 红球：{display_redball_line(row)}",
+            f"- 概率：{probability_text}",
+            f"- 原因：{'；'.join(reason_texts)}",
+            f"- 观察：{observation_text}",
         ]
     )
 
 
-def push_report(report: dict[str, Any], outputs: dict[str, str], push_policy: str) -> dict[str, Any]:
+def is_risk_push_row(row: Mapping[str, Any]) -> bool:
+    return row.get("scenario") in {"C", "CONFLICT"} or (
+        isinstance(row.get("forward_forecast"), dict)
+        and row["forward_forecast"].get("most_likely_path") == "C"
+    )
+
+
+def bullish_push_category(row: Mapping[str, Any]) -> str | None:
+    forecast = row.get("forward_forecast") if isinstance(row.get("forward_forecast"), dict) else {}
+    probabilities = forecast.get("heuristic_probabilities") if isinstance(forecast.get("heuristic_probabilities"), dict) else {}
+    evidence = row.get("evidence") if isinstance(row.get("evidence"), list) else []
+    evidence_types = {str(item.get("type")) for item in evidence if isinstance(item, dict)}
+    reasons = forecast.get("reasons") if isinstance(forecast.get("reasons"), list) else []
+    redball = row.get("kpl_redball") if isinstance(row.get("kpl_redball"), dict) else {}
+    strong_signals = 0
+    for signal in ("price_above_resistance", "attack_price_touched", "above_vwap"):
+        if signal in evidence_types:
+            strong_signals += 1
+    if float(redball.get("health_score") or 0.0) >= 70:
+        strong_signals += 1
+    for reason in (
+        "last_window_repair_momentum",
+        "kpl_redball_health_supports_A",
+        "latest_above_vwap_supports_A",
+        "volume_confirms_dominant_attack_evidence",
+    ):
+        if reason in [str(item) for item in reasons]:
+            strong_signals += 1
+    if row.get("scenario") == "A":
+        return "realization"
+    repair_score_ok = float(row.get("score_A") or 0.0) >= 0.55
+    repair_probability_ok = float(probabilities.get("A") or 0.0) >= 0.56
+    strong_repair_ok = float(probabilities.get("A") or 0.0) >= 0.50 and strong_signals >= 4
+    if (
+        row.get("scenario") == "B"
+        and forecast.get("most_likely_path") == "A"
+        and strong_signals >= 3
+        and (repair_score_ok or repair_probability_ok or strong_repair_ok)
+    ):
+        return "repair"
+    return None
+
+
+def select_push_rows(report: dict[str, Any], push_policy: str) -> list[dict[str, Any]]:
     rows = [row for row in report.get("rows", []) if isinstance(row, dict)]
     if push_policy == "critical":
-        rows = [
-            row
-            for row in rows
-            if row.get("scenario") in {"C", "CONFLICT"}
-            or (
-                isinstance(row.get("forward_forecast"), dict)
-                and row["forward_forecast"].get("most_likely_path") == "C"
-            )
-        ]
+        return [row for row in rows if is_risk_push_row(row)]
+    if push_policy == "balanced":
+        return [row for row in rows if is_risk_push_row(row) or bullish_push_category(row) is not None]
+    return rows
+
+
+def apply_state_machine_filter(
+    rows: list[dict[str, Any]],
+    state: dict[str, Any],
+    *,
+    source: str = "opening_scenario_validator",
+) -> list[dict[str, Any]]:
+    """Drop rows whose current state has already been pushed today.
+
+    Annotates each kept row with ``alert_state`` so the caller can render the
+    push level / evidence band without re-scoring. Mutates ``state`` so the
+    next caller in the same run inherits the updated transitions.
+    """
+    kept: list[dict[str, Any]] = []
+    for row in rows:
+        ts_code = str(row.get("ts_code") or "")
+        if not ts_code:
+            continue
+        next_state = alert_state.classify_validator_next_state(row)
+        if next_state == alert_state.STATE_NONE:
+            continue
+        score, band = alert_state.score_validator_row(row)
+        decision = alert_state.evaluate_transition(
+            state,
+            ts_code,
+            next_state,
+            source=source,
+            event=f"validator_{next_state}",
+            evidence_score=score,
+            evidence_band=band,
+        )
+        if decision["push"]:
+            row["alert_state"] = decision
+            kept.append(row)
+    return kept
+
+
+def push_report(report: dict[str, Any], outputs: dict[str, str], push_policy: str) -> dict[str, Any]:
+    rows = select_push_rows(report, push_policy)
+    if push_policy == "critical":
         if not rows:
             return {"attempted": False, "ok": True, "reason": "no_critical_scenario"}
+    elif push_policy == "balanced":
+        if not rows:
+            return {"attempted": False, "ok": True, "reason": "no_balanced_scenario"}
+
+    trade_date = str(report.get("date") or "")
+    state = alert_state.load_alert_state(trade_date) if trade_date else alert_state._empty_state("")
+    filtered = apply_state_machine_filter(rows, state)
+    if not filtered:
+        if trade_date:
+            alert_state.save_alert_state(state)
+        return {
+            "attempted": False,
+            "ok": True,
+            "reason": "no_state_upgrade",
+            "policy": push_policy,
+        }
+    rows = filtered
+
+    if push_policy == "critical":
         title = "Gemini剧本前瞻：破裂风险"
         sender = urgent_push_wechat
+    elif push_policy == "balanced":
+        has_risk = any(is_risk_push_row(row) for row in rows)
+        has_bullish = any(bullish_push_category(row) is not None for row in rows)
+        if has_risk and has_bullish:
+            title = "Gemini剧本前瞻：风险与兑现"
+            sender = urgent_push_wechat
+        elif has_risk:
+            title = "Gemini剧本前瞻：破裂风险"
+            sender = urgent_push_wechat
+        else:
+            title = "Gemini剧本前瞻：剧本兑现/修复"
+            sender = push_wechat
     else:
         title = "Gemini剧本校验"
         sender = push_wechat
 
     lines = [
         f"日期：{display_date(report.get('date'))}",
-        f"检查点：{display_phase(report.get('phase'))}",
-        f"剧本来源：{display_date(report.get('brief_date'))}",
-        "边界：只读观察，不自动交易。",
+        f"检查点：{display_phase(report.get('phase'))} | 剧本：{display_date(report.get('brief_date'))}",
+        "边界：只读观察，不自动交易",
         "",
-        "重点：",
     ]
-    lines.extend(row_push_line(row) for row in rows)
+    for row in rows:
+        lines.extend([row_push_line(row), ""])
     if outputs.get("md"):
-        lines.extend(["", f"报告文件：{concise_file_path(outputs['md'])}"])
+        lines.append(f"报告：{concise_file_path(outputs['md'])}")
     content = "\n".join(lines)
     validate_no_forbidden_values({"title": title, "content": content})
     ok = bool(sender(title, content, module="GeminiScenario"))
-    return {"attempted": True, "ok": ok, "reason": "sent" if ok else "send_failed", "policy": push_policy}
+    if ok and trade_date:
+        for row in rows:
+            decision = row.get("alert_state") if isinstance(row.get("alert_state"), dict) else {}
+            alert_state.mark_transition_pushed(
+                state,
+                str(row.get("ts_code") or ""),
+                str(decision.get("state") or ""),
+            )
+        alert_state.save_alert_state(state)
+    elif trade_date:
+        alert_state.save_alert_state(state)
+    return {
+        "attempted": True,
+        "ok": ok,
+        "reason": "sent" if ok else "send_failed",
+        "policy": push_policy,
+        "state_transitions": [
+            {"ts_code": row.get("ts_code"), **row.get("alert_state", {})} for row in rows
+        ],
+    }
 
 
 def main(argv: Sequence[str]) -> int:

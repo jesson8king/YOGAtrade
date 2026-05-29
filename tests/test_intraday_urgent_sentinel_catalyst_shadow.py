@@ -4,8 +4,12 @@
 from __future__ import annotations
 
 import os
+import sys
 import unittest
 from pathlib import Path
+
+ROOT = Path(__file__).parent.parent
+sys.path.insert(0, str(ROOT))
 
 import pandas as pd
 
@@ -95,6 +99,154 @@ class TestIntradayUrgentSentinelCatalystShadow(unittest.TestCase):
         self.assertEqual(early_repeat["human_track"], "继续观察")
         self.assertEqual(late_repeat["human_track"], "放弃观察")
 
+    def test_merge_candidates_enriches_hold_with_live_gemini_context(self) -> None:
+        rows = [
+            {
+                "ts_code": "600487.SH",
+                "name": "亨通光电",
+                "role": "hold",
+                "source_family": "manual_position_snapshot",
+                "target": 72.0,
+                "gemini": {"source_path": "brief_20260528.json", "target": 72.0},
+            },
+            {
+                "ts_code": "600487.SH",
+                "name": "亨通光电",
+                "role": "gemini",
+                "source_family": "gemini_scenario",
+                "support_low": 65.62,
+                "abort_price": 66.31,
+                "gemini": {"most_likely_path": "A", "phase": "t1105", "scenario": "B", "scenario_label": "剧本未确认"},
+            },
+        ]
+        merged = mod.merge_candidates(rows)
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(merged[0]["role"], "hold")
+        self.assertEqual(merged[0]["gemini"]["most_likely_path"], "A")
+        self.assertEqual(merged[0]["support_low"], 65.62)
+        self.assertEqual(merged[0]["abort_price"], 66.31)
+
+    def test_detect_events_emits_hold_realization_confirmation(self) -> None:
+        candidate = {
+            "ts_code": "300265.SZ",
+            "name": "通光线缆",
+            "role": "hold",
+            "source_family": "manual_position_snapshot",
+            "entry_zone_low": None,
+            "entry_zone_high": None,
+            "stop_loss": 19.85,
+            "support_low": 19.9,
+            "abort_price": 20.0,
+            "target": 19.28,
+            "gemini": {
+                "most_likely_path": "A",
+                "phase": "t1005",
+                "scenario": "A",
+                "scenario_label": "剧本兑现",
+                "resistance_high": 21.0,
+            },
+        }
+        rows = []
+        for minute in range(8):
+            rows.append({
+                "ts_code": "300265.SZ",
+                "time": f"2026-05-29 10:{10 + minute:02d}:00",
+                "open": 22.0,
+                "high": 22.2,
+                "low": 21.9,
+                "close": 22.1,
+                "vol": 100.0,
+                "amount": 2210.0,
+            })
+        rows[-1]["open"] = 22.2
+        rows[-1]["close"] = 22.85
+        rows[-1]["high"] = 22.85
+        rows[-1]["vol"] = 240.0
+        rows[-1]["amount"] = 5484.0
+        redball = {"health_band": "strong", "health_score": 78, "trend_direction": "inflow"}
+        bars = pd.DataFrame(rows)
+        bars["time"] = pd.to_datetime(bars["time"])
+        events = mod.detect_events(candidate, bars, pd.Timestamp("2026-05-29 10:17:30"), redball)
+        self.assertIn("gemini_realization_confirmed", [event["event_type"] for event in events])
+
+    def test_realization_event_uses_strength_cooldown(self) -> None:
+        self.assertEqual(mod.event_cooldown_minutes("gemini_realization_confirmed"), 60)
+
+    def test_detect_latest_snapshot_emits_hold_realization_confirmation(self) -> None:
+        candidate = {
+            "ts_code": "300265.SZ",
+            "name": "通光线缆",
+            "role": "hold",
+            "source_family": "positions",
+            "stop_loss": 17.81,
+            "target": 19.28,
+            "gemini": {
+                "most_likely_path": "A",
+                "phase": "t1105",
+                "scenario": "B",
+                "scenario_label": "剧本未确认",
+                "resistance_high": 21.0,
+            },
+        }
+        latest = pd.Series({
+            "ts_code": "300265.SZ",
+            "time": "2026-05-29 11:05:00",
+            "open": 22.2,
+            "high": 22.85,
+            "low": 22.2,
+            "close": 22.85,
+            "vol": 370800.0,
+            "amount": 8448178.0,
+        })
+        redball = {"health_band": "strong", "health_score": 78, "trend_direction": "inflow"}
+        events = mod.detect_latest_risk_events(candidate, latest, redball)
+        self.assertIn("gemini_realization_confirmed", [event["event_type"] for event in events])
+        self.assertEqual(events[0]["bar_mode"], "latest_snapshot")
+
+    def test_latest_snapshot_does_not_forge_vwap_confirmation(self) -> None:
+        candidate = {
+            "ts_code": "300265.SZ",
+            "name": "通光线缆",
+            "role": "hold",
+            "source_family": "positions",
+            "target": 19.28,
+            "gemini": {},
+        }
+        latest = pd.Series({
+            "ts_code": "300265.SZ",
+            "time": "2026-05-29 11:05:00",
+            "open": 22.2,
+            "high": 22.85,
+            "low": 22.2,
+            "close": 22.85,
+            "vol": 370800.0,
+            "amount": 8448178.0,
+        })
+        events = mod.detect_latest_risk_events(candidate, latest, {})
+        self.assertNotIn("gemini_realization_confirmed", [event["event_type"] for event in events])
+
+    def test_hold_realization_allows_gemini_a_context_when_redball_missing(self) -> None:
+        candidate = {
+            "ts_code": "600487.SH",
+            "name": "亨通光电",
+            "role": "hold",
+            "source_family": "manual_position_snapshot",
+            "target": 72.0,
+            "gemini": {"most_likely_path": "A", "phase": "t1105"},
+        }
+        latest = pd.Series({
+            "ts_code": "600487.SH",
+            "time": "2026-05-29 11:05:00",
+            "open": 70.0,
+            "high": 72.5,
+            "low": 70.0,
+            "close": 72.3,
+            "vol": 100000.0,
+            "amount": 7230000.0,
+        })
+        events = mod.detect_latest_risk_events(candidate, latest, {})
+        self.assertIn("gemini_realization_confirmed", [event["event_type"] for event in events])
+
     def test_detect_events_populates_vol_burst_ratio_for_shadow_breakout(self) -> None:
         candidate = {
             "ts_code": "300827.SZ",
@@ -131,5 +283,112 @@ class TestIntradayUrgentSentinelCatalystShadow(unittest.TestCase):
         self.assertEqual(breakout[0]["vol_burst_ratio"], 3.1)
 
 
-if __name__ == "__main__":
-    unittest.main()
+class TestIntradayUrgentSentinelAlertStateMachine(unittest.TestCase):
+    """V2 state machine sharing between sentinel and opening scenario validator."""
+
+    def realization_event(self) -> dict:
+        return {
+            "ts_code": "300265.SZ",
+            "name": "通光线缆",
+            "source_family": "manual_position_snapshot",
+            "role": "hold",
+            "event_type": "gemini_realization_confirmed",
+            "severity": "strength",
+            "detail": "持仓剧本兑现确认",
+            "fire_time": "2026-05-29 10:17:00",
+            "close_at_fire": 22.85,
+            "vol_burst_ratio": 2.4,
+            "redball_band": "strong",
+            "redball_score": 78,
+            "redball_trend": "inflow",
+            "bar_mode": "minute_window",
+        }
+
+    def acceleration_event(self) -> dict:
+        event = self.realization_event()
+        event["event_type"] = "gemini_acceleration_watch"
+        event["detail"] = "盘中加速确认"
+        event["fire_time"] = "2026-05-29 10:35:00"
+        return event
+
+    def risk_event(self) -> dict:
+        event = self.realization_event()
+        event["event_type"] = "break_gemini_abort"
+        event["severity"] = "risk"
+        event["detail"] = "跌破 Gemini 剧本防守位"
+        event["fire_time"] = "2026-05-29 14:05:00"
+        return event
+
+    def mark_pushed(self, state: dict, events: list[dict]) -> None:
+        import yoga_alert_state as alert_state
+        for event in events:
+            decision = event["alert_state"]
+            alert_state.mark_transition_pushed(state, event["ts_code"], decision["state"])
+
+    def test_realization_pushes_once_then_dedupes(self) -> None:
+        import yoga_alert_state as alert_state
+        state = alert_state._empty_state("20260529")
+        kept = mod.apply_alert_state_filter([self.realization_event()], state)
+        self.assertEqual([event["event_type"] for event in kept], ["gemini_realization_confirmed"])
+        self.mark_pushed(state, kept)
+        # Same event again -> dedupe (suppress_push gets set).
+        repeat = self.realization_event()
+        repeat["fire_time"] = "2026-05-29 10:25:00"
+        kept2 = mod.apply_alert_state_filter([repeat], state)
+        self.assertEqual(kept2, [])
+        self.assertTrue(repeat.get("suppress_push"))
+        self.assertEqual(repeat["alert_state"]["reason"], "duplicate_state_already_pushed")
+
+    def test_acceleration_upgrade_after_realization_repushes(self) -> None:
+        import yoga_alert_state as alert_state
+        state = alert_state._empty_state("20260529")
+        first = mod.apply_alert_state_filter([self.realization_event()], state)
+        self.mark_pushed(state, first)
+        kept = mod.apply_alert_state_filter([self.acceleration_event()], state)
+        self.assertEqual([event["alert_state"]["state"] for event in kept], [alert_state.STATE_ACCELERATION_WATCH])
+
+    def test_risk_confirmed_breaks_cooldown(self) -> None:
+        import yoga_alert_state as alert_state
+        state = alert_state._empty_state("20260529")
+        first = mod.apply_alert_state_filter([self.realization_event()], state)
+        self.mark_pushed(state, first)
+        second = mod.apply_alert_state_filter([self.acceleration_event()], state)
+        self.mark_pushed(state, second)
+        kept = mod.apply_alert_state_filter([self.risk_event()], state)
+        self.assertEqual([event["alert_state"]["state"] for event in kept], [alert_state.STATE_RISK_CONFIRMED])
+
+    def test_shared_state_dedupes_across_modules(self) -> None:
+        """如果 Gemini 前瞻已推过 realization_confirmed, 盘中哨兵不能重复推同一状态."""
+        import yoga_alert_state as alert_state
+        import yoga_opening_scenario_validator as validator
+        state = alert_state._empty_state("20260529")
+        validator_row = {
+            "ts_code": "300265.SZ",
+            "name": "通光线缆",
+            "scenario": "A",
+            "score_A": 0.9,
+            "evidence": [{"type": "price_above_resistance"}, {"type": "above_vwap"}],
+            "forward_forecast": {
+                "most_likely_path": "A",
+                "heuristic_probabilities": {"A": 0.66, "B": 0.30, "C": 0.04},
+                "reasons": ["latest_above_vwap_supports_A"],
+            },
+            "kpl_redball": {"health_score": 75, "health_band": "strong", "ready": True},
+            "latest_bar": {"close": 22.85},
+            "trigger_spec": {"support_low": 19.9, "abort_price": 20.0},
+            "vwap": 21.89,
+        }
+        kept_validator = validator.apply_state_machine_filter([validator_row], state)
+        self.assertEqual(len(kept_validator), 1)
+        self.mark_pushed(state, kept_validator)
+        # Now the sentinel sees the same symbol entering realization_confirmed.
+        kept_sentinel = mod.apply_alert_state_filter([self.realization_event()], state)
+        self.assertEqual(kept_sentinel, [])
+
+    def test_state_file_round_trip_in_track_alert_state(self) -> None:
+        """State path must live under track/alert_state/strong_alert_state_YYYYMMDD.json."""
+        import yoga_alert_state as alert_state
+        path = alert_state.alert_state_path("20260529")
+        self.assertEqual(path.parent.name, "alert_state")
+        self.assertEqual(path.parent.parent.name, "track")
+        self.assertEqual(path.name, "strong_alert_state_20260529.json")
