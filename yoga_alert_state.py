@@ -18,6 +18,7 @@ module only answers "is the current state worth pushing?".
 from __future__ import annotations
 
 import datetime as dt
+import inspect
 import json
 import os
 from pathlib import Path
@@ -27,6 +28,11 @@ from typing import Any, Iterable, Mapping
 BASE_PATH = Path(os.environ.get("YOGA_BASE_PATH", Path(__file__).resolve().parent))
 ALERT_STATE_DIR = BASE_PATH / "track" / "alert_state"
 SCHEMA_VERSION = "alert_state_v2"
+ALERT_STATE_WRITER_MODULES: dict[str, str] = {
+    "opening_scenario_validator": "yoga_opening_scenario_validator",
+    "intraday_urgent_sentinel": "yoga_intraday_urgent_sentinel",
+}
+ALERT_STATE_WRITERS: frozenset[str] = frozenset(ALERT_STATE_WRITER_MODULES)
 
 # ----- state ranking ---------------------------------------------------------
 
@@ -45,7 +51,8 @@ STATE_PRIORITY: dict[str, int] = {
     STATE_REPAIR_CONFIRMED: 2,
     STATE_REALIZATION_CONFIRMED: 3,
     STATE_ACCELERATION_WATCH: 4,
-    STATE_EXHAUSTION_WATCH: 2,  # softer than realization, harder than watch_repair
+    # Review-only pullback state; it is deliberately not pushable on first entry.
+    STATE_EXHAUSTION_WATCH: 2,
     STATE_RISK_WARNING: 5,
     STATE_RISK_CONFIRMED: 6,
 }
@@ -146,7 +153,35 @@ def load_alert_state(trade_date: str) -> dict[str, Any]:
     return data
 
 
-def save_alert_state(state: Mapping[str, Any]) -> None:
+def _calling_module_identity() -> tuple[str, str]:
+    frame = inspect.currentframe()
+    if frame is None or frame.f_back is None or frame.f_back.f_back is None:
+        return "", ""
+    caller = frame.f_back.f_back
+    return (
+        str(caller.f_globals.get("__name__") or ""),
+        Path(str(caller.f_code.co_filename or "")).stem,
+    )
+
+
+def assert_alert_state_writer(writer: str, caller_module: str, caller_file_stem: str) -> None:
+    expected_module = ALERT_STATE_WRITER_MODULES.get(writer)
+    if expected_module is None:
+        raise PermissionError(
+            "strong_alert_state writer is not allowed: "
+            f"writer={writer!r}, allowed={sorted(ALERT_STATE_WRITERS)!r}"
+        )
+    if caller_module != expected_module and caller_file_stem != expected_module:
+        raise PermissionError(
+            "strong_alert_state caller does not match writer: "
+            f"writer={writer!r}, caller={caller_module!r}, "
+            f"caller_file={caller_file_stem!r}, expected={expected_module!r}"
+        )
+
+
+def save_alert_state(state: Mapping[str, Any], *, writer: str) -> None:
+    caller_module, caller_file_stem = _calling_module_identity()
+    assert_alert_state_writer(writer, caller_module, caller_file_stem)
     trade_date = str(state.get("date") or "")
     if not trade_date:
         raise ValueError("alert_state missing 'date'")
@@ -557,7 +592,10 @@ def mark_transition_pushed(
 
 __all__ = [
     "ALERT_STATE_DIR",
+    "ALERT_STATE_WRITER_MODULES",
+    "ALERT_STATE_WRITERS",
     "alert_state_path",
+    "assert_alert_state_writer",
     "load_alert_state",
     "save_alert_state",
     "score_validator_row",

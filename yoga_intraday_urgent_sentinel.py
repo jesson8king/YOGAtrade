@@ -65,6 +65,11 @@ CATALYST_TRANSLATOR_ENV = "CATALYST_SHADOW_ACTION_TRANSLATOR_ENABLED"
 TRANSLATOR_AUDIT_LOG = BASE_PATH / "logs" / "catalyst_shadow_action_translator.jsonl"
 
 
+def unmapped_alert_state_audit_path(trade_date: str) -> Path:
+    suffix = str(trade_date or "unknown")
+    return URGENT_DIR / f"unmapped_alert_state_events_{suffix}.jsonl"
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Read-only intraday urgent sentinel.")
     parser.add_argument("command", choices=("run",))
@@ -636,7 +641,9 @@ def apply_alert_state_filter(
     events: list[dict[str, Any]],
     state: dict[str, Any],
     *,
-    source: str = "intraday_urgent_sentinel",
+    source: str,
+    trade_date: str,
+    audit_unmapped: bool,
 ) -> list[dict[str, Any]]:
     """Drop events whose alert state was already pushed today.
 
@@ -651,7 +658,19 @@ def apply_alert_state_filter(
             continue
         next_state = alert_state.classify_sentinel_next_state(event)
         if next_state == alert_state.STATE_NONE:
-            # Unknown event types fall back to the existing cooldown gate.
+            if audit_unmapped:
+                append_jsonl(unmapped_alert_state_audit_path(trade_date), {
+                    "ts": now_iso(),
+                    "source": source,
+                    "trade_date": str(trade_date or ""),
+                    "ts_code": ts_code,
+                    "name": str(event.get("name") or ""),
+                    "event_type": str(event.get("event_type") or ""),
+                    "severity": str(event.get("severity") or ""),
+                    "fire_time": str(event.get("fire_time") or ""),
+                    "action": "kept_by_legacy_cooldown",
+                    "reason": "event_type_not_mapped_to_alert_state",
+                })
             kept.append(event)
             continue
         score, band = alert_state.score_sentinel_event(event)
@@ -1148,7 +1167,12 @@ def run_once(args: argparse.Namespace) -> dict[str, Any]:
         ready_events = apply_cooldown(all_events, state)
         push_events_selected = select_push_events(ready_events)
         alert_state_payload = alert_state.load_alert_state(trade_date)
-        push_events_selected = apply_alert_state_filter(push_events_selected, alert_state_payload)
+        push_events_selected = apply_alert_state_filter(
+            push_events_selected,
+            alert_state_payload,
+            trade_date=trade_date,
+            audit_unmapped=bool(args.write) or bool(args.push),
+        )
         heartbeat["push_candidate_count"] = len(push_events_selected)
         accepted_assist_ids: set[str] = set()
         if bool(args.write) or bool(args.push):
@@ -1161,7 +1185,7 @@ def run_once(args: argparse.Namespace) -> dict[str, Any]:
             ]
             heartbeat["pushed_count"] = push_events(routed_events, state, alert_state_payload)
         if bool(args.write) or bool(args.push):
-            alert_state.save_alert_state(alert_state_payload)
+            alert_state.save_alert_state(alert_state_payload, writer="intraday_urgent_sentinel")
         for event in push_events_selected:
             event["selected_for_push"] = True
     except Exception as exc:

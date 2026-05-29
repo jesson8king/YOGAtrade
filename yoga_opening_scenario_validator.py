@@ -1435,7 +1435,7 @@ def push_report(report: dict[str, Any], outputs: dict[str, str], push_policy: st
     filtered = apply_state_machine_filter(rows, state)
     if not filtered:
         if trade_date:
-            alert_state.save_alert_state(state)
+            alert_state.save_alert_state(state, writer="opening_scenario_validator")
         return {
             "attempted": False,
             "ok": True,
@@ -1484,9 +1484,9 @@ def push_report(report: dict[str, Any], outputs: dict[str, str], push_policy: st
                 str(row.get("ts_code") or ""),
                 str(decision.get("state") or ""),
             )
-        alert_state.save_alert_state(state)
+        alert_state.save_alert_state(state, writer="opening_scenario_validator")
     elif trade_date:
-        alert_state.save_alert_state(state)
+        alert_state.save_alert_state(state, writer="opening_scenario_validator")
     return {
         "attempted": True,
         "ok": ok,

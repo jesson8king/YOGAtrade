@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -328,13 +329,25 @@ class TestIntradayUrgentSentinelAlertStateMachine(unittest.TestCase):
     def test_realization_pushes_once_then_dedupes(self) -> None:
         import yoga_alert_state as alert_state
         state = alert_state._empty_state("20260529")
-        kept = mod.apply_alert_state_filter([self.realization_event()], state)
+        kept = mod.apply_alert_state_filter(
+            [self.realization_event()],
+            state,
+            source="intraday_urgent_sentinel",
+            trade_date="20260529",
+            audit_unmapped=False,
+        )
         self.assertEqual([event["event_type"] for event in kept], ["gemini_realization_confirmed"])
         self.mark_pushed(state, kept)
         # Same event again -> dedupe (suppress_push gets set).
         repeat = self.realization_event()
         repeat["fire_time"] = "2026-05-29 10:25:00"
-        kept2 = mod.apply_alert_state_filter([repeat], state)
+        kept2 = mod.apply_alert_state_filter(
+            [repeat],
+            state,
+            source="intraday_urgent_sentinel",
+            trade_date="20260529",
+            audit_unmapped=False,
+        )
         self.assertEqual(kept2, [])
         self.assertTrue(repeat.get("suppress_push"))
         self.assertEqual(repeat["alert_state"]["reason"], "duplicate_state_already_pushed")
@@ -342,19 +355,49 @@ class TestIntradayUrgentSentinelAlertStateMachine(unittest.TestCase):
     def test_acceleration_upgrade_after_realization_repushes(self) -> None:
         import yoga_alert_state as alert_state
         state = alert_state._empty_state("20260529")
-        first = mod.apply_alert_state_filter([self.realization_event()], state)
+        first = mod.apply_alert_state_filter(
+            [self.realization_event()],
+            state,
+            source="intraday_urgent_sentinel",
+            trade_date="20260529",
+            audit_unmapped=False,
+        )
         self.mark_pushed(state, first)
-        kept = mod.apply_alert_state_filter([self.acceleration_event()], state)
+        kept = mod.apply_alert_state_filter(
+            [self.acceleration_event()],
+            state,
+            source="intraday_urgent_sentinel",
+            trade_date="20260529",
+            audit_unmapped=False,
+        )
         self.assertEqual([event["alert_state"]["state"] for event in kept], [alert_state.STATE_ACCELERATION_WATCH])
 
     def test_risk_confirmed_breaks_cooldown(self) -> None:
         import yoga_alert_state as alert_state
         state = alert_state._empty_state("20260529")
-        first = mod.apply_alert_state_filter([self.realization_event()], state)
+        first = mod.apply_alert_state_filter(
+            [self.realization_event()],
+            state,
+            source="intraday_urgent_sentinel",
+            trade_date="20260529",
+            audit_unmapped=False,
+        )
         self.mark_pushed(state, first)
-        second = mod.apply_alert_state_filter([self.acceleration_event()], state)
+        second = mod.apply_alert_state_filter(
+            [self.acceleration_event()],
+            state,
+            source="intraday_urgent_sentinel",
+            trade_date="20260529",
+            audit_unmapped=False,
+        )
         self.mark_pushed(state, second)
-        kept = mod.apply_alert_state_filter([self.risk_event()], state)
+        kept = mod.apply_alert_state_filter(
+            [self.risk_event()],
+            state,
+            source="intraday_urgent_sentinel",
+            trade_date="20260529",
+            audit_unmapped=False,
+        )
         self.assertEqual([event["alert_state"]["state"] for event in kept], [alert_state.STATE_RISK_CONFIRMED])
 
     def test_shared_state_dedupes_across_modules(self) -> None:
@@ -382,7 +425,13 @@ class TestIntradayUrgentSentinelAlertStateMachine(unittest.TestCase):
         self.assertEqual(len(kept_validator), 1)
         self.mark_pushed(state, kept_validator)
         # Now the sentinel sees the same symbol entering realization_confirmed.
-        kept_sentinel = mod.apply_alert_state_filter([self.realization_event()], state)
+        kept_sentinel = mod.apply_alert_state_filter(
+            [self.realization_event()],
+            state,
+            source="intraday_urgent_sentinel",
+            trade_date="20260529",
+            audit_unmapped=False,
+        )
         self.assertEqual(kept_sentinel, [])
 
     def test_state_file_round_trip_in_track_alert_state(self) -> None:
@@ -392,3 +441,50 @@ class TestIntradayUrgentSentinelAlertStateMachine(unittest.TestCase):
         self.assertEqual(path.parent.name, "alert_state")
         self.assertEqual(path.parent.parent.name, "track")
         self.assertEqual(path.name, "strong_alert_state_20260529.json")
+
+    def test_unmapped_event_type_is_audited_but_kept(self) -> None:
+        import yoga_alert_state as alert_state
+        state = alert_state._empty_state("20260529")
+        event = self.realization_event()
+        event["event_type"] = "new_unmapped_strength_event"
+        original_urgent_dir = mod.URGENT_DIR
+        with tempfile.TemporaryDirectory() as temp_dir:
+            mod.URGENT_DIR = Path(temp_dir)
+            try:
+                kept = mod.apply_alert_state_filter(
+                    [event],
+                    state,
+                    source="intraday_urgent_sentinel",
+                    trade_date="20260529",
+                    audit_unmapped=True,
+                )
+            finally:
+                mod.URGENT_DIR = original_urgent_dir
+            self.assertEqual(kept, [event])
+            audit_path = Path(temp_dir) / "unmapped_alert_state_events_20260529.jsonl"
+            self.assertTrue(audit_path.exists())
+            audit_line = audit_path.read_text(encoding="utf-8")
+            self.assertIn("new_unmapped_strength_event", audit_line)
+            self.assertIn("event_type_not_mapped_to_alert_state", audit_line)
+
+    def test_unmapped_event_type_dry_run_does_not_write_audit(self) -> None:
+        import yoga_alert_state as alert_state
+        state = alert_state._empty_state("20260529")
+        event = self.realization_event()
+        event["event_type"] = "new_unmapped_strength_event"
+        original_urgent_dir = mod.URGENT_DIR
+        with tempfile.TemporaryDirectory() as temp_dir:
+            mod.URGENT_DIR = Path(temp_dir)
+            try:
+                kept = mod.apply_alert_state_filter(
+                    [event],
+                    state,
+                    source="intraday_urgent_sentinel",
+                    trade_date="20260529",
+                    audit_unmapped=False,
+                )
+            finally:
+                mod.URGENT_DIR = original_urgent_dir
+            self.assertEqual(kept, [event])
+            audit_path = Path(temp_dir) / "unmapped_alert_state_events_20260529.jsonl"
+            self.assertFalse(audit_path.exists())

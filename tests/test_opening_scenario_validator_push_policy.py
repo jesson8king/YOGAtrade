@@ -160,6 +160,11 @@ class TestOpeningScenarioStateMachine(unittest.TestCase):
         again["latest_bar"] = {"close": 23.10}
         self.assertEqual(mod.apply_state_machine_filter([again], state), [])
 
+    def test_strong_alert_state_rejects_unapproved_writer(self) -> None:
+        state = alert_state._empty_state("20260529")
+        with self.assertRaises(PermissionError):
+            alert_state.save_alert_state(state, writer="catalyst_shadow")
+
 
 if __name__ == "__main__":
     unittest.main()

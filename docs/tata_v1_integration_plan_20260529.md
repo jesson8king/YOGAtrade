@@ -32,7 +32,7 @@ Corrected from the planning draft:
 
 - `yoga_profile_manager.py` exists, but it is not currently a scheduler task-visibility engine. Phase 1 must inspect and adapt the existing structure before assuming a `tata_v1.task_visibility` config exists.
 - Midday Data Harbor review and midday AI pushes have already been removed from scheduler scope. The scripts may remain in the repo, but they are not current TATA scheduled modules.
-- `track/alert_state/strong_alert_state_YYYYMMDD.json` has code/test ownership conventions, not filesystem ACL enforcement.
+- `track/alert_state/strong_alert_state_YYYYMMDD.json` is write-guarded in code by the Gemini validator and intraday sentinel writer contract.
 - KPL, catalyst, and position sidecar states are not a completed uniform contract. The first runtime view should aggregate existing artifacts read-only instead of requiring new sidecar state files.
 - Supporting modules such as `yoga_gemini_truth_logger.py` and `yoga_position_analyst.py` should be treated as supporting/watch unless they are explicitly wired into the TATA runtime view.
 
@@ -135,6 +135,7 @@ Rules:
 - Do not create new push routes.
 - Do not write to `strong_alert_state_YYYYMMDD.json`.
 - Do not require KPL/catalyst/position sidecar state standardization yet.
+- Treat the Phase 2 generator as a single read-only process first; do not add it to scheduler until the design is reviewed.
 
 Acceptance:
 
@@ -142,6 +143,8 @@ Acceptance:
 - Gemini and sentinel state transitions appear once per symbol/state.
 - Position, KPL, and catalyst sections are visually separated.
 - Excluded modules do not appear.
+- Unknown sentinel `event_type` rows are visible through the unmapped alert-state audit file.
+- Dense morning scheduler windows include latency drift in the view.
 
 ### Phase 3: Five-Day Shadow Acceptance
 

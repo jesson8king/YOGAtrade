@@ -1,3 +1,10 @@
+---
+schema_version: tata_v1_scope_registry_v1
+trade_date: 2026-05-29
+source: yoga_scheduler.py
+status: documentation_only
+---
+
 # TATA V1 Scope Registry
 
 ## Purpose
@@ -99,13 +106,13 @@ These tasks are research or validation lines. They may appear in TATA review vie
 |---|---|---|---|
 | 09:33 | 三主线证据包(早) | `yoga_three_line_evidence_builder.py build --trigger-time 09:33 --write` | trial evidence |
 | 09:34 | 三主线AI裁决(早shadow) | `yoga_three_line_adjudicator.py run --trigger-time 09:33 --write` | shadow |
-| 09:35 | 三主线方糖闸门(早shadow) | `yoga_three_line_fangtang_guard.py run --trigger-time 09:33 --allow-push --write` | trial push boundary |
+| 09:35 | 三主线方糖闸门(早shadow) | `yoga_three_line_fangtang_guard.py run --trigger-time 09:33 --allow-push --write` | shadow channel only; never TATA main push |
 | 09:37 | 三主线证据包(执行) | `yoga_three_line_evidence_builder.py build --trigger-time 09:37 --write` | trial evidence |
 | 09:38 | 三主线AI裁决(执行shadow) | `yoga_three_line_adjudicator.py run --trigger-time 09:37 --write` | shadow |
-| 09:39 | 三主线方糖闸门(执行shadow) | `yoga_three_line_fangtang_guard.py run --trigger-time 09:37 --allow-push --write` | trial push boundary |
+| 09:39 | 三主线方糖闸门(执行shadow) | `yoga_three_line_fangtang_guard.py run --trigger-time 09:37 --allow-push --write` | shadow channel only; never TATA main push |
 | 09:45 | 三主线证据包(收束) | `yoga_three_line_evidence_builder.py build --trigger-time 09:45 --write` | trial evidence |
 | 09:46 | 三主线AI裁决(收束shadow) | `yoga_three_line_adjudicator.py run --trigger-time 09:45 --write` | shadow |
-| 09:48 | 三主线方糖闸门(收束shadow) | `yoga_three_line_fangtang_guard.py run --trigger-time 09:45 --allow-push --write` | trial push boundary |
+| 09:48 | 三主线方糖闸门(收束shadow) | `yoga_three_line_fangtang_guard.py run --trigger-time 09:45 --allow-push --write` | shadow channel only; never TATA main push |
 | 10:20 | hunter-cycle | `intel.hunter-cycle` | research |
 | 10:50 | hunter-cycle | `intel.hunter-cycle` | research |
 | 13:20 | hunter-cycle | `intel.hunter-cycle` | research |
@@ -113,7 +120,7 @@ These tasks are research or validation lines. They may appear in TATA review vie
 | 14:20 | hunter-cycle | `intel.hunter-cycle` | research |
 | 15:10 | hunter-review | `intel.hunter-review` | research |
 | 17:31 | 催化T1T2回放 | `intel.catalyst-t1t2-replay` | catalyst validation |
-| 17:33 | 催化前向验收 | `intel.catalyst-walk-forward` | catalyst validation |
+| 17:33 | 催化前向验收 | `intel.catalyst-walk-forward` | validation gate for catalyst promotion; not a catalyst signal |
 | 19:58 | S7催化剂猎手 | `select.s7-catalyst` | catalyst raw source, shadow only |
 | 20:01 | 催化影子扫描 | `intel.catalyst-shadow` | catalyst shadow |
 | 20:37 | 三主线统一真值账本 | `yoga_truth_ledger.py build --write` | trial validation |
@@ -174,3 +181,4 @@ The first `track/tata_v1/` runtime view should:
 - never send push notifications
 - watermark all `shadow` rows
 - state that KPL, position, and catalyst observations do not upgrade Gemini alert-state directly
+- record scheduler latency drift for dense morning windows before any push-profile decision

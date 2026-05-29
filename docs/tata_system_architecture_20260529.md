@@ -73,6 +73,8 @@ Current states:
 State file:
 
 - `track/alert_state/strong_alert_state_YYYYMMDD.json`
+- writer guard: only `yoga_opening_scenario_validator.py` and `yoga_intraday_urgent_sentinel.py`
+  may write this file
 
 Push rule:
 
@@ -80,6 +82,20 @@ Push rule:
 - state upgrades can push
 - risk states pre-empt normal cooldowns
 - `last_pushed_state` is written only after confirmed push delivery
+- `exhaustion_watch` is review-only in V1; it is not a first-entry push state
+
+Priority table:
+
+| State | Priority | Push level | First-entry push |
+|---|---:|---|---|
+| `none` | 0 | `INFO` | no |
+| `watch_repair` | 1 | `INFO` | no |
+| `repair_confirmed` | 2 | `WATCH` | yes |
+| `exhaustion_watch` | 2 | `REVIEW` | no |
+| `realization_confirmed` | 3 | `WATCH` | yes |
+| `acceleration_watch` | 4 | `URGENT` | yes |
+| `risk_warning` | 5 | `URGENT` | yes |
+| `risk_confirmed` | 6 | `URGENT` | yes |
 
 ### 4. Observation Lines
 
