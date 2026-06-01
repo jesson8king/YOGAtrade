@@ -501,6 +501,9 @@ def build_evidence_digest(payload: dict[str, Any]) -> EvidenceDigest:
             close_summary.append(f"新闻收评强势方向: {', '.join(leading[:5])}")
         if lagging:
             close_summary.append(f"新闻收评承压方向: {', '.join(lagging[:4])}")
+    for text in normalize_string_list(payload.get("market_intel_highlights", []))[:2]:
+        if text not in close_summary:
+            close_summary.append(text)
 
     diffusion_focus: list[str] = []
     for raw in payload.get("diffusion", [])[:3]:
@@ -527,15 +530,23 @@ def build_evidence_digest(payload: dict[str, Any]) -> EvidenceDigest:
             minute_rhythm.append(
                 f"{label} {start_time}-{end_time} 涨跌={return_pct or '未知'} 量能={amount_total or '未知'} 判断={interpretation or '证据不足'}"
             )
+    market_intel_payload = normalize_object_like(payload.get("market_intel", {}))
+    for raw in normalize_object_list(market_intel_payload.get("minute_kline_digest", []))[:2]:
+        summary = str(raw.get("summary", "")).strip()
+        if summary:
+            minute_rhythm.append(summary)
 
     position_context = build_position_context_lines(payload)
     data_health = [str(item) for item in payload.get("data_health_lines", [])[:3]]
+    for text in normalize_string_list(payload.get("market_intel_highlights", []))[:2]:
+        if text not in data_health:
+            data_health.append(f"market_intel: {text}")
     return {
         "close_summary": close_summary[:3],
         "diffusion_focus": diffusion_focus[:3],
-        "minute_rhythm": minute_rhythm[:3],
+        "minute_rhythm": minute_rhythm[:4],
         "position_context": position_context[:5],
-        "data_health": data_health,
+        "data_health": data_health[:4],
     }
 
 

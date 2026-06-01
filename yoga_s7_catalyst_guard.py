@@ -70,7 +70,10 @@ def run_s7_catalyst(date_key: str, push_enabled: bool) -> subprocess.CompletedPr
     env = os.environ.copy()
     env["YOGA_BASE_PATH"] = str(BASE_PATH)
     env["PYTHONUNBUFFERED"] = "1"
-    command = [PYTHON, "strategy_s7_catalyst.py", "--date", date_key, "--backfill"]
+    if date_key == today_key():
+        command = [PYTHON, "strategy_s7_catalyst.py"]
+    else:
+        command = [PYTHON, "strategy_s7_catalyst.py", "--date", date_key, "--backfill"]
     if push_enabled:
         command.append("--push")
     return subprocess.run(
@@ -101,6 +104,25 @@ def write_guard_event(decision: GuardDecision, stdout_tail: str, stderr_tail: st
     }
     with LOG_PATH.open("a", encoding="utf-8") as file_obj:
         file_obj.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def push_guard_status(decision: GuardDecision) -> bool:
+    from jaeger_core import urgent_push_wechat
+
+    title = f"S7催化状态 | {decision.date_key} | {decision.status}"
+    body = "\n".join(
+        [
+            "S7 catalyst_hunter 状态通知，不自动下单。",
+            f"日期：{decision.date_key}",
+            f"状态：{decision.status}",
+            f"原因：{decision.reason}",
+            f"候选数：{decision.candidate_count if decision.candidate_count is not None else 'unknown'}",
+            "边界：观察诊断；不接 BUY / AUTO_PASS / AI Gate / 自动交易。",
+            f"产物：{decision.output_path}",
+            f"日志：{LOG_PATH}",
+        ]
+    )
+    return bool(urgent_push_wechat(title, body, module="S7CatalystHunter"))
 
 
 def build_decision(date_key: str, backfill_missing: bool, backfill_empty: bool, push_enabled: bool) -> GuardDecision:
@@ -161,6 +183,11 @@ def main(argv: list[str]) -> int:
     args = parse_args(argv)
     date_key = str(args.date or today_key())
     decision = build_decision(date_key, bool(args.backfill_missing), bool(args.backfill_empty), bool(args.push))
+    push_ok: bool | None = None
+    if bool(args.push) and decision.status in {"data_stale", "empty_candidates", "missing"}:
+        push_ok = push_guard_status(decision)
+        if not push_ok:
+            raise RuntimeError(f"S7CatalystHunter status push failed: {decision.status}")
     write_guard_event(decision, "", "")
     print(
         json.dumps(
@@ -169,6 +196,7 @@ def main(argv: list[str]) -> int:
                 "status": decision.status,
                 "candidate_count": decision.candidate_count,
                 "rerun_attempted": decision.rerun_attempted,
+                "status_push_ok": push_ok,
                 "output_path": str(decision.output_path),
                 "guard_log": str(LOG_PATH),
             },

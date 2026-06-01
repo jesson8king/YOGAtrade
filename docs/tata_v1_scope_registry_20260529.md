@@ -89,6 +89,8 @@ These tasks are visible to TATA V1 but should be labeled as supporting or conser
 | 09:51 | KPL锁王确认补提醒 | `kpl_lock_king_live_guard.py run --phase LOCK_CONFIRMED --write` | manual-only KPL execution watch |
 | 09:52 | KPL全量接口探针(上午开盘) | `yoga_kpl_interface_deep_review.py probe --window morning_open --write` | data health |
 | 09:58 | 关注股消息证据层 | `yoga_focus_news_context.py build --date today --session morning --write --gateway` | context |
+| 09:47 | Gemini剧本先验对比(09:45) | `yoga_opening_scenario_validator.py run --date today --phase t0945 --fetch-live --write --compare-prior-context` | prior-context validation support |
+| 10:07 | Gemini剧本先验对比(10:05) | `yoga_opening_scenario_validator.py run --date today --phase t1005 --fetch-live --write --compare-prior-context` | prior-context validation support |
 | 10:33 | Tushare分钟价量确认 | `yoga_data_port_adapters_tushare_rt.py build --from-accelerated-watch-set --freq 1MIN` | data health |
 | 11:28 | KPL HTTP午间探针 | `kpl_http_realtime_smoke.py` | data health |
 | 11:29 | KPL HTTP午间探针(复验) | `kpl_http_realtime_smoke.py` | data health |
@@ -97,7 +99,9 @@ These tasks are visible to TATA V1 but should be labeled as supporting or conser
 | 11:46 | 关注股消息证据层(午间) | `yoga_focus_news_context.py build --date today --session midday --write --gateway` | context |
 | 13:05 | KPL全量接口探针(下午开盘) | `yoga_kpl_interface_deep_review.py probe --window afternoon_open --write` | data health |
 | 14:33 | Tushare分钟价量确认 | `yoga_data_port_adapters_tushare_rt.py build --from-accelerated-watch-set --freq 1MIN` | data health |
+| 14:52 | Gemini剧本先验对比(14:50) | `yoga_opening_scenario_validator.py run --date today --phase t1450 --fetch-live --write --compare-prior-context` | prior-context validation support |
 | 15:02 | Tushare分钟价量确认 | `yoga_data_port_adapters_tushare_rt.py build --from-accelerated-watch-set --freq 1MIN` | data health |
+| 15:06 | Gemini剧本先验汇总(5日) | `yoga_opening_scenario_prior_compare_summary.py build --date today --lookback-days 5 --write` | prior-context validation support |
 | 15:05 | KPL采集汇总 | `intel.kpl-collector-stop` | KPL data collection |
 | 15:10 | 盘后复盘(V27) | `kpl_post_review.py` | KPL review |
 | 15:10 | 每日状态快照 | `intel.state-snapshot` | state/position context |
@@ -115,9 +119,11 @@ These tasks are visible to TATA V1 but should be labeled as supporting or conser
 | 19:12 | 新闻情绪评分(P6) | `intel.finbert` | news sentiment context |
 | 19:14 | 关注股消息证据层(盘后) | `yoga_focus_news_context.py build --date today --session postclose --write --gateway` | context |
 | 19:18 | 市场叙事推演 | `intel.narrative` | market narrative context |
+| 19:26 | 数据港市场情报(首版) | `yoga_data_harbor_market_intel.py build --stage first --write` | Data Harbor market intel support |
 | 19:27 | 资金合力检测(P12) | `intel.capital-convergence` | context |
 | 20:10 | 收盘巡检 | `intel.doctor` | runtime/data health |
 | 20:19 | 数据契约校验(P0) | `intel.schema-guard` | data contract health |
+| 20:26 | 数据港市场情报(刷新) | `yoga_data_harbor_market_intel.py build --stage refresh --write` | Data Harbor market intel support |
 | 20:32 | 加速进化影子账本 | `yoga_accelerated_evolution.py build --write` | review support |
 | 20:34 | 加速进化验收看板 | `yoga_accelerated_evolution_dashboard.py build --write` | review support |
 | 20:36 | KPL锁王执行线账本 | `kpl_lock_king_execution_ledger.py build --write` | KPL review |

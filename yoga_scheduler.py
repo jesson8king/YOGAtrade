@@ -154,6 +154,7 @@ SCHEDULE = [
     ("09:45", "三主线证据包(收束)", "direct", "yoga_three_line_evidence_builder.py build --trigger-time 09:45 --write"),
     ("09:46", "KPL观察验收(分时)", "direct", "kpl_observation_acceptance.py confirm --stage minute --write"),
     ("09:46", "Gemini剧本校验汇总", "direct", "yoga_opening_scenario_validator.py run --date today --phase t0945 --fetch-live --write --push --push-policy summary"),
+    ("09:47", "Gemini剧本先验对比(09:45)", "direct", "yoga_opening_scenario_validator.py run --date today --phase t0945 --fetch-live --write --compare-prior-context"),
     ("09:46", "三主线AI裁决(收束shadow)", "direct", "yoga_three_line_adjudicator.py run --trigger-time 09:45 --write"),
     ("09:47", "KPL锁王确认提醒", "direct", "kpl_lock_king_live_guard.py run --phase LOCK_CONFIRMED --write"),
     ("09:48", "三主线方糖闸门(收束shadow)", "direct", "yoga_three_line_fangtang_guard.py run --trigger-time 09:45 --allow-push --write"),
@@ -165,6 +166,7 @@ SCHEDULE = [
     # [V23.1精简] 龙头扫描: 14次→7次 (30min间隔足够)
     ("10:00", "龙头扫描",        "intel",  "leader-scan"),
     ("10:06", "Gemini剧本前瞻(10:05)", "direct", "yoga_opening_scenario_validator.py run --date today --phase t1005 --fetch-live --write --push --push-policy balanced"),
+    ("10:07", "Gemini剧本先验对比(10:05)", "direct", "yoga_opening_scenario_validator.py run --date today --phase t1005 --fetch-live --write --compare-prior-context"),
     ("10:17", "盘中紧急事件哨兵", "direct", "yoga_intraday_urgent_sentinel.py run --date today --write --push"),
     ("10:23", "盘中紧急事件哨兵", "direct", "yoga_intraday_urgent_sentinel.py run --date today --write --push"),
     ("10:30", "龙头扫描",        "intel",  "leader-scan"),
@@ -195,8 +197,10 @@ SCHEDULE = [
     ("14:06", "Gemini剧本前瞻(14:05)", "direct", "yoga_opening_scenario_validator.py run --date today --phase t1405 --fetch-live --write --push --push-policy balanced"),
     ("14:50", "持仓盘中监控(尾盘)","direct", "factor_backtest/intraday_watch.py --date today --auto-pro-review"),
     ("14:51", "Gemini剧本前瞻(14:50)", "direct", "yoga_opening_scenario_validator.py run --date today --phase t1450 --fetch-live --write --push --push-policy balanced"),
+    ("14:52", "Gemini剧本先验对比(14:50)", "direct", "yoga_opening_scenario_validator.py run --date today --phase t1450 --fetch-live --write --compare-prior-context"),
     ("15:03", "盘中异动真值回填", "direct", "factor_backtest/intraday_truth_loop.py --date today"),
     ("15:04", "Gemini剧本准确性追踪", "direct", "yoga_gemini_scenario_accuracy_tracker.py build --date today --fetch-live --write"),
+    ("15:06", "Gemini剧本先验汇总(5日)", "direct", "yoga_opening_scenario_prior_compare_summary.py build --date today --lookback-days 5 --write"),
 
     # [V23.2修复] 盘中体检: 原tick串行调用monitor+resonance+watchdog导致超时(18次/天)
     # 拆分为3个独立任务并行调度，各自超时互不影响
@@ -273,9 +277,11 @@ SCHEDULE = [
     ("20:12", "持仓回测(V20.2)",  "intel",  "position-backtest"),  # V20.2: 持仓周期回测
     ("20:17", "回测聚合(V20.2)",  "intel",  "backtest-hub"),        # V20.2: 统一聚合+策略权重
     ("20:19", "数据契约校验(P0)",  "intel",  "schema-guard"),        # P0: track schema contract guard
+    ("19:26", "数据港市场情报(首版)", "direct", "yoga_data_harbor_market_intel.py build --stage first --write"),
     ("19:30", "数据港每日复盘",    "direct", "yoga_data_harbor_daily_review.py build --stage first --write --push"),  # 准时首版；允许缺少后续晚到证据
     # ("20:20", "晚间战报(V17.2)",  "intel",  "evening-report"),  # 停用: 用户要求关闭 20:20 evening-report
     ("20:22", "SBVB影子扫描",     "intel",  "sbvb-shadow"),       # SBVB: after sector_rotation is available
+    ("20:26", "数据港市场情报(刷新)", "direct", "yoga_data_harbor_market_intel.py build --stage refresh --write"),
     ("20:30", "数据港每日复盘(刷新)", "direct", "yoga_data_harbor_daily_review.py build --stage refresh --write --push"),  # 晚到证据补齐后覆盖同日复盘
     ("20:32", "加速进化影子账本",  "direct", "yoga_accelerated_evolution.py build --write"),  # 数据港样本 → T+1/T+2 影子收益闭环
     ("20:34", "加速进化验收看板",  "direct", "yoga_accelerated_evolution_dashboard.py build --write"),  # 多日汇总胜率/回撤/来源有效性
@@ -487,6 +493,8 @@ TASK_TIMEOUT = {
     "kpl_intraday_tracker.py verify": 120,  # V26 共振雷达验证 2min
     "yoga_data_harbor_daily_review.py build --stage first --write --push": 120,
     "yoga_data_harbor_daily_review.py build --stage refresh --write --push": 120,
+    "yoga_data_harbor_market_intel.py build --stage first --write": 180,
+    "yoga_data_harbor_market_intel.py build --stage refresh --write": 180,
     "kpl_http_realtime_smoke.py": 90,
     "yoga_kpl_interface_deep_review.py probe --window morning_open --write": 1200,
     "yoga_kpl_interface_deep_review.py probe --window afternoon_open --write": 1200,
@@ -504,18 +512,22 @@ TASK_TIMEOUT = {
     "yoga_data_port_adapters_tushare_rt.py build --from-accelerated-watch-set --freq 1MIN": 90,
     "factor_backtest/intraday_truth_loop.py --date today": 120,
     "yoga_gemini_scenario_accuracy_tracker.py build --date today --fetch-live --write": 120,
+    "yoga_opening_scenario_prior_compare_summary.py build --date today --lookback-days 5 --write": 60,
     "yoga_opening_manual_advice_guard.py run --phase auction --write": 120,
     "yoga_opening_manual_advice_guard.py run --phase opening --write": 1080,
     "yoga_opening_manual_advice_guard.py run --phase opening --write --once": 120,
     "yoga_opening_scenario_validator.py run --date today --phase t0925 --write": 90,
     "yoga_opening_scenario_validator.py run --date today --phase t0935 --fetch-live --write --push --push-policy critical": 120,
     "yoga_opening_scenario_validator.py run --date today --phase t0945 --fetch-live --write --push --push-policy summary": 120,
+    "yoga_opening_scenario_validator.py run --date today --phase t0945 --fetch-live --write --compare-prior-context": 120,
     "yoga_opening_scenario_validator.py run --date today --phase t1005 --fetch-live --write --push --push-policy balanced": 120,
+    "yoga_opening_scenario_validator.py run --date today --phase t1005 --fetch-live --write --compare-prior-context": 120,
     "yoga_opening_scenario_validator.py run --date today --phase t1035 --fetch-live --write --push --push-policy balanced": 120,
     "yoga_opening_scenario_validator.py run --date today --phase t1105 --fetch-live --write --push --push-policy balanced": 120,
     "yoga_opening_scenario_validator.py run --date today --phase t1335 --fetch-live --write --push --push-policy balanced": 120,
     "yoga_opening_scenario_validator.py run --date today --phase t1405 --fetch-live --write --push --push-policy balanced": 120,
     "yoga_opening_scenario_validator.py run --date today --phase t1450 --fetch-live --write --push --push-policy balanced": 120,
+    "yoga_opening_scenario_validator.py run --date today --phase t1450 --fetch-live --write --compare-prior-context": 120,
     "yoga_three_line_evidence_builder.py build --trigger-time 09:33 --write": 90,
     "yoga_three_line_adjudicator.py run --trigger-time 09:33 --write": 90,
     "yoga_three_line_fangtang_guard.py run --trigger-time 09:33 --allow-push --write": 60,
@@ -553,7 +565,7 @@ TASK_DEPS = {
     "opus-brain": "pipeline",      # V22.1: 晚场终审 依赖 管线
     "confluence": "pipeline",      # V22: 汇合引擎 依赖 管线(河流3)
     "distill-correct": "brain-eve",  # V23: 纠偏依赖晚场决策完成
-    "yoga_accelerated_evolution.py build --write": "yoga_data_harbor_daily_review.py build --stage refresh --write",
+    "yoga_accelerated_evolution.py build --write": "yoga_data_harbor_daily_review.py build --stage refresh --write --push",
     "yoga_data_harbor_55_analysis.py build --write --push": "yoga_data_harbor_daily_review.py build --stage refresh --write --push",
     "yoga_kpl_interface_deep_review.py build --write --push --lookback-trade-days 2 --push-min-trade-days 2": "yoga_kpl_interface_deep_review.py probe --window post_close --write",
     "yoga_accelerated_evolution_dashboard.py build --write": "yoga_accelerated_evolution.py build --write",
@@ -566,6 +578,7 @@ TASK_DEPS = {
     "yoga_three_line_adjudicator.py run --trigger-time 09:45 --write": "yoga_three_line_evidence_builder.py build --trigger-time 09:45 --write",
     "yoga_three_line_fangtang_guard.py run --trigger-time 09:45 --allow-push --write": "yoga_three_line_adjudicator.py run --trigger-time 09:45 --write",
     "yoga_three_line_adjudication_backtest.py build --write": "yoga_truth_ledger.py build --write",
+    "yoga_opening_scenario_prior_compare_summary.py build --date today --lookback-days 5 --write": "yoga_opening_scenario_validator.py run --date today --phase t1450 --fetch-live --write --compare-prior-context",
 }
 
 TASK_DEP_ARTIFACTS = {
@@ -577,7 +590,11 @@ TASK_DEP_ARTIFACTS = {
     "jaeger_intraday_radar.py --no-push": ["track/intraday_alert_{date}.json"],
     "kaipanla_collector.py sector_auction": ["track/kaipanla/sector_auction_{date}.json"],
     "yoga_data_harbor_daily_review.py build --stage refresh --write --push": ["track/data_harbor_daily_review_{date}.json"],
+    "yoga_data_harbor_market_intel.py build --stage first --write": ["track/data_harbor_market_intel_{date}.json"],
+    "yoga_data_harbor_market_intel.py build --stage refresh --write": ["track/data_harbor_market_intel_{date}.json"],
     "yoga_data_harbor_55_analysis.py build --write --push": ["track/data_harbor_55_analysis_{date}.json"],
+    "yoga_opening_scenario_validator.py run --date today --phase t1450 --fetch-live --write --compare-prior-context": ["track/opening_scenario/opening_scenario_compare_{date}_t1450.json"],
+    "yoga_opening_scenario_prior_compare_summary.py build --date today --lookback-days 5 --write": ["track/opening_scenario/opening_scenario_prior_compare_summary_{date}.json"],
     "yoga_focus_news_context.py build --date today --session morning --write --gateway": ["track/focus_news_context_{date}_morning.json"],
     "yoga_focus_news_context.py build --date today --session midday --write --gateway": ["track/focus_news_context_{date}_midday.json"],
     "yoga_focus_news_context.py build --date today --session postclose --write --gateway": ["track/focus_news_context_{date}_postclose.json"],
@@ -663,6 +680,8 @@ NEEDS_MARKET_DATA = {
     'yoga_kpl_interface_deep_review.py probe --window post_close --write',
     'yoga_kpl_interface_deep_review.py build --write --push --lookback-trade-days 2 --push-min-trade-days 2',
     'yoga_data_harbor_55_analysis.py build --write --push',
+    'yoga_data_harbor_market_intel.py build --stage first --write',
+    'yoga_data_harbor_market_intel.py build --stage refresh --write',
     'yoga_data_harbor_daily_review.py build --stage first --write --push',
     'yoga_data_harbor_daily_review.py build --stage refresh --write --push',
     'kpl_observation_acceptance.py build-watchlist --write',
@@ -682,12 +701,15 @@ NEEDS_MARKET_DATA = {
     'yoga_opening_scenario_validator.py run --date today --phase t0925 --write',
     'yoga_opening_scenario_validator.py run --date today --phase t0935 --fetch-live --write --push --push-policy critical',
     'yoga_opening_scenario_validator.py run --date today --phase t0945 --fetch-live --write --push --push-policy summary',
+    'yoga_opening_scenario_validator.py run --date today --phase t0945 --fetch-live --write --compare-prior-context',
     'yoga_opening_scenario_validator.py run --date today --phase t1005 --fetch-live --write --push --push-policy balanced',
+    'yoga_opening_scenario_validator.py run --date today --phase t1005 --fetch-live --write --compare-prior-context',
     'yoga_opening_scenario_validator.py run --date today --phase t1035 --fetch-live --write --push --push-policy balanced',
     'yoga_opening_scenario_validator.py run --date today --phase t1105 --fetch-live --write --push --push-policy balanced',
     'yoga_opening_scenario_validator.py run --date today --phase t1335 --fetch-live --write --push --push-policy balanced',
     'yoga_opening_scenario_validator.py run --date today --phase t1405 --fetch-live --write --push --push-policy balanced',
     'yoga_opening_scenario_validator.py run --date today --phase t1450 --fetch-live --write --push --push-policy balanced',
+    'yoga_opening_scenario_validator.py run --date today --phase t1450 --fetch-live --write --compare-prior-context',
     'yoga_gemini_scenario_accuracy_tracker.py build --date today --fetch-live --write',
     'yoga_three_line_evidence_builder.py build --trigger-time 09:33 --write',
     'yoga_three_line_adjudicator.py run --trigger-time 09:33 --write',
