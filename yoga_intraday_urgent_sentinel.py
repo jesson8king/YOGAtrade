@@ -283,7 +283,8 @@ def redball_label(summary: dict[str, Any]) -> str:
 def gemini_line(context: dict[str, Any]) -> str:
     if not context:
         return "—"
-    return f"{context.get('scenario_label') or context.get('scenario')} / 下一段 {context.get('most_likely_path') or '-'} / {context.get('phase') or '-'}"
+    semantic = context.get("semantic_action") or context.get("trade_mode") or "-"
+    return f"{context.get('scenario_label') or context.get('scenario')} / 下一段 {context.get('most_likely_path') or '-'} / {context.get('phase') or '-'} / 语义 {semantic}"
 
 
 def gemini_context_path(context: dict[str, Any]) -> str:
@@ -292,6 +293,43 @@ def gemini_context_path(context: dict[str, Any]) -> str:
 
 def gemini_context_resistance_high(context: dict[str, Any]) -> float | None:
     return numeric(context.get("resistance_high") or context.get("trigger_spec", {}).get("resistance_high") if isinstance(context.get("trigger_spec"), dict) else context.get("resistance_high"))
+
+
+def gemini_semantics_blocks_strength(context: dict[str, Any]) -> bool:
+    semantic_action = str(context.get("semantic_action") or "").upper()
+    position_state = context.get("position_state") if isinstance(context.get("position_state"), dict) else {}
+    return semantic_action in {"WATCH_FLAT", "REDUCE_EXIT"} or bool(position_state.get("is_flat"))
+
+
+def qualifies_gemini_observe_surge(
+    candidate: dict[str, Any],
+    latest: pd.Series,
+    previous: pd.Series | None,
+    vwap: float | None,
+    redball: dict[str, Any],
+    vol_burst_ratio: float | None,
+) -> tuple[bool, float | None, str]:
+    if str(candidate.get("source_family") or "") != "gemini_scenario":
+        return False, None, ""
+    gemini = candidate.get("gemini") if isinstance(candidate.get("gemini"), dict) else {}
+    if not gemini_semantics_blocks_strength(gemini):
+        return False, None, ""
+    close = numeric(latest.get("close"))
+    open_price = numeric(latest.get("open"))
+    if close is None or open_price is None or open_price <= 0:
+        return False, None, ""
+    pct_from_open = (close - open_price) / open_price * 100.0
+    pct_chg_intra = 0.0
+    if previous is not None:
+        previous_close = numeric(previous.get("close"))
+        if previous_close is not None and previous_close > 0:
+            pct_chg_intra = (close - previous_close) / previous_close * 100.0
+    redball_ok = redball_supports_strength(redball) or str(redball.get("trend_direction") or "") == "inflow"
+    volume_ok = vol_burst_ratio is not None and vol_burst_ratio >= 1.8
+    price_ok = pct_from_open >= 3.0 or pct_chg_intra >= 1.0 or (vwap is not None and close > vwap and pct_from_open >= 1.5)
+    if not (price_ok and (volume_ok or redball_ok)):
+        return False, None, ""
+    return True, close, "Gemini空仓/退出票异常拉升观察"
 
 
 def redball_supports_strength(redball: dict[str, Any]) -> bool:
@@ -310,6 +348,8 @@ def qualifies_realization(candidate: dict[str, Any], latest: pd.Series, previous
         return False, None, ""
     role = str(candidate.get("role") or "watch")
     gemini = candidate.get("gemini") if isinstance(candidate.get("gemini"), dict) else {}
+    if gemini_semantics_blocks_strength(gemini):
+        return False, None, ""
     target = numeric(candidate.get("target"))
     resistance_high = gemini_context_resistance_high(gemini)
     path = gemini_context_path(gemini)
@@ -337,6 +377,8 @@ def qualifies_latest_realization(candidate: dict[str, Any], latest: pd.Series, r
     pct_from_open = (close - open_price) / open_price * 100.0
     role = str(candidate.get("role") or "watch")
     gemini = candidate.get("gemini") if isinstance(candidate.get("gemini"), dict) else {}
+    if gemini_semantics_blocks_strength(gemini):
+        return False, None, ""
     path = gemini_context_path(gemini)
     target = numeric(candidate.get("target"))
     resistance_high = gemini_context_resistance_high(gemini)
@@ -364,6 +406,8 @@ def qualifies_acceleration(candidate: dict[str, Any], latest: pd.Series, previou
     if (vol_burst_ratio or 0.0) < 1.8 or pct_chg_intra < 1.0 or str(redball.get("trend_direction") or "") != "inflow":
         return False, None, ""
     gemini = candidate.get("gemini") if isinstance(candidate.get("gemini"), dict) else {}
+    if gemini_semantics_blocks_strength(gemini):
+        return False, None, ""
     target = numeric(candidate.get("target"))
     entry_high = numeric(candidate.get("entry_zone_high"))
     path = gemini_context_path(gemini)
@@ -452,15 +496,20 @@ def detect_events(candidate: dict[str, Any], bars: pd.DataFrame, cutoff: pd.Time
     last_vol = numeric(latest.get("vol")) or 0.0
     vol_burst_ratio = last_vol / vol_ma if vol_ma > 0 else None
     vol_burst = vol_burst_ratio is not None and vol_burst_ratio >= VOL_BURST_RATIO
+    gemini = candidate.get("gemini") if isinstance(candidate.get("gemini"), dict) else {}
+    gemini_blocks_position_risk = source == "gemini_scenario" and gemini_semantics_blocks_strength(gemini)
 
-    if stop_loss is not None and close <= stop_loss and role in {"hold", "gemini", "watch"}:
+    if stop_loss is not None and close <= stop_loss and role in {"hold", "gemini", "watch"} and not gemini_blocks_position_risk:
         events.append(make_event(candidate, "break_stop_loss", "risk", latest, previous, stop_loss, vol_burst_ratio, vwap, redball, "跌破止损/失效位", "minute_window"))
-    if abort_price is not None and close <= abort_price and source == "gemini_scenario":
+    if abort_price is not None and close <= abort_price and source == "gemini_scenario" and not gemini_blocks_position_risk:
         events.append(make_event(candidate, "break_gemini_abort", "risk", latest, previous, abort_price, vol_burst_ratio, vwap, redball, "跌破 Gemini 剧本防守位", "minute_window"))
-    if support_low is not None and len(selected) >= 2 and source == "gemini_scenario":
+    if support_low is not None and len(selected) >= 2 and source == "gemini_scenario" and not gemini_blocks_position_risk:
         prev2_close = numeric(selected.iloc[-2].get("close"))
         if prev2_close is not None and close < support_low and prev2_close < support_low:
             events.append(make_event(candidate, "break_support_two_bars", "risk", latest, previous, support_low, vol_burst_ratio, vwap, redball, "连续两根收在支撑下方", "minute_window"))
+    observe_ok, observe_ref, observe_detail = qualifies_gemini_observe_surge(candidate, latest, previous, vwap, redball, vol_burst_ratio)
+    if observe_ok:
+        events.append(make_event(candidate, "gemini_watch_flat_abnormal_surge", "observe", latest, previous, observe_ref, vol_burst_ratio, vwap, redball, observe_detail, "minute_window"))
 
     pct_chg = (close - prev_close) / prev_close * 100.0 if prev_close > 0 else 0.0
     if entry_high is not None and close > entry_high and vol_burst and pct_chg > 0 and role == "watch":
@@ -541,12 +590,17 @@ def detect_latest_risk_events(candidate: dict[str, Any], latest: pd.Series, redb
     stop_loss = numeric(candidate.get("stop_loss"))
     abort_price = numeric(candidate.get("abort_price"))
     support_low = numeric(candidate.get("support_low"))
-    if stop_loss is not None and close <= stop_loss:
+    gemini = candidate.get("gemini") if isinstance(candidate.get("gemini"), dict) else {}
+    gemini_blocks_position_risk = source == "gemini_scenario" and gemini_semantics_blocks_strength(gemini)
+    if stop_loss is not None and close <= stop_loss and not gemini_blocks_position_risk:
         events.append(make_event(candidate, "break_stop_loss", "risk", latest, None, stop_loss, None, None, redball, "跌破止损/失效位", "latest_snapshot"))
-    if abort_price is not None and close <= abort_price and source == "gemini_scenario":
+    if abort_price is not None and close <= abort_price and source == "gemini_scenario" and not gemini_blocks_position_risk:
         events.append(make_event(candidate, "break_gemini_abort", "risk", latest, None, abort_price, None, None, redball, "跌破 Gemini 剧本防守位", "latest_snapshot"))
-    if support_low is not None and close < support_low and source == "gemini_scenario":
+    if support_low is not None and close < support_low and source == "gemini_scenario" and not gemini_blocks_position_risk:
         events.append(make_event(candidate, "break_support_latest", "risk", latest, None, support_low, None, None, redball, "最新快照跌破 Gemini 支撑位", "latest_snapshot"))
+    observe_ok, observe_ref, observe_detail = qualifies_gemini_observe_surge(candidate, latest, None, None, redball, None)
+    if observe_ok:
+        events.append(make_event(candidate, "gemini_watch_flat_abnormal_surge", "observe", latest, None, observe_ref, None, None, redball, observe_detail, "latest_snapshot"))
     realization_ok, realization_ref, realization_detail = qualifies_latest_realization(candidate, latest, redball)
     if realization_ok:
         events.append(make_event(candidate, "gemini_realization_confirmed", "strength", latest, None, realization_ref, None, None, redball, realization_detail, "latest_snapshot"))
@@ -592,7 +646,7 @@ def apply_cooldown(events: list[dict[str, Any]], state: dict[str, str]) -> list[
 
 
 def select_push_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    severity_rank = {"risk": 3, "strength": 2, "breakout": 1}
+    severity_rank = {"risk": 4, "strength": 3, "observe": 2, "breakout": 1}
     type_rank = {
         "break_stop_loss": 7,
         "break_gemini_abort": 7,
@@ -600,6 +654,7 @@ def select_push_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         "break_support_latest": 5,
         "gemini_realization_confirmed": 4,
         "gemini_acceleration_watch": 3,
+        "gemini_watch_flat_abnormal_surge": 3,
         "breakout_entry_zone_high": 2,
         "break_entry_zone_low": 2,
     }
@@ -628,6 +683,8 @@ def select_push_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         elif event["severity"] == "strength":
             if strength_count >= MAX_STRENGTH_PUSH_PER_RUN:
                 continue
+            strength_count += 1
+        elif event["severity"] == "observe":
             strength_count += 1
         elif event["severity"] == "breakout":
             if breakout_count >= MAX_BREAKOUT_PUSH_PER_RUN:
@@ -708,6 +765,7 @@ def event_title(event: dict[str, Any]) -> str:
         "break_support_latest": "失守支撑",
         "gemini_realization_confirmed": "剧本兑现",
         "gemini_acceleration_watch": "盘中加速",
+        "gemini_watch_flat_abnormal_surge": "空仓异动",
         "breakout_entry_zone_high": "催化突破",
         "break_entry_zone_low": "催化失效",
     }.get(str(event["event_type"]), "紧急")
@@ -1170,6 +1228,7 @@ def run_once(args: argparse.Namespace) -> dict[str, Any]:
         push_events_selected = apply_alert_state_filter(
             push_events_selected,
             alert_state_payload,
+            source="intraday_urgent_sentinel",
             trade_date=trade_date,
             audit_unmapped=bool(args.write) or bool(args.push),
         )

@@ -1509,6 +1509,7 @@ def load_opening_scenario_context(trade_date: str) -> dict[str, dict[str, Any]]:
         forecast = row.get("forward_forecast")
         if not isinstance(forecast, dict):
             forecast = {}
+        trigger_spec = row.get("trigger_spec") if isinstance(row.get("trigger_spec"), dict) else {}
         result[ts_code] = {
             "date": report.get("date"),
             "phase": report.get("phase"),
@@ -1518,6 +1519,14 @@ def load_opening_scenario_context(trade_date: str) -> dict[str, dict[str, Any]]:
             "most_likely_path": forecast.get("most_likely_path") or row.get("scenario"),
             "reason": row.get("reason"),
             "probabilities": forecast.get("heuristic_probabilities") if isinstance(forecast.get("heuristic_probabilities"), dict) else {},
+            "semantic_action": row.get("semantic_action"),
+            "trade_mode": row.get("trade_mode"),
+            "position_state": row.get("position_state") if isinstance(row.get("position_state"), dict) else {},
+            "execution_rules": row.get("execution_rules") if isinstance(row.get("execution_rules"), dict) else {},
+            "forbidden_actions": row.get("forbidden_actions") if isinstance(row.get("forbidden_actions"), list) else [],
+            "report_semantics": row.get("report_semantics") if isinstance(row.get("report_semantics"), dict) else {},
+            "trigger_spec": trigger_spec,
+            "resistance_high": trigger_spec.get("resistance_high"),
         }
     return result
 
@@ -1562,6 +1571,14 @@ def push_alert_if_high_signal(
     flash_diag = record.get("flash_diagnosis") or {}
     pro_diag = record.get("pro_review") or {}
     opening_scenario = record.get("opening_scenario") if isinstance(record.get("opening_scenario"), dict) else {}
+    opening_position_state = opening_scenario.get("position_state") if isinstance(opening_scenario.get("position_state"), dict) else {}
+    opening_semantic_action = str(opening_scenario.get("semantic_action") or "").upper()
+    if (
+        opening_semantic_action in {"WATCH_FLAT", "REDUCE_EXIT"}
+        or bool(opening_position_state.get("is_flat"))
+    ) and action in {"add", "enter"}:
+        record["opening_scenario_semantic_suppressed"] = True
+        return False
     # 去重 key:同一只票同一类异动同一日只推一次
     push_key = alert_push_key(record)
     if push_key in state:

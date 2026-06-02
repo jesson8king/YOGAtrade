@@ -29,7 +29,7 @@ sys.path.insert(0, str(BASE_PATH))
 
 from jaeger_core import get_tushare_pro, push_wechat, urgent_push_wechat
 from yoga_runtime import write_task_status
-from yoga_watch_universe import load_manual_position_universe, load_market_watch_universe
+from yoga_watch_universe import load_manual_position_universe, load_market_watch_universe, load_market_intel_prior_context
 import yoga_alert_state as alert_state
 
 
@@ -142,6 +142,8 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--push", action="store_true")
     parser.add_argument("--push-policy", choices=("critical", "summary", "balanced"), default="summary")
+    parser.add_argument("--prior-context-mode", choices=("with_prior", "without_prior"), default="with_prior")
+    parser.add_argument("--compare-prior-context", action="store_true")
     return parser.parse_args(list(argv))
 
 
@@ -252,7 +254,7 @@ def text_price(value: Any) -> float | None:
     if not text:
         return None
     contextual = re.findall(
-        r"(\d+(?:\.\d+)?)\s*(?:元|价|位|收盘|颈线|关口|低点|高点|上影线|防线|铁顶)",
+        r"(\d+(?:\.\d+)?)\s*(?:元|价|位|收盘|颈线|关口|低点|高点|上影线|防线|铁顶|压力区|支撑区)",
         text,
     )
     if contextual:
@@ -263,6 +265,25 @@ def text_price(value: Any) -> float | None:
     )
     if suffix_context:
         return float(suffix_context[-1])
+    any_number = re.findall(r"(\d+(?:\.\d+)?)", text)
+    if len(any_number) == 1:
+        return float(any_number[0])
+    return None
+
+
+def abort_text_price(value: Any) -> float | None:
+    text = re.sub(r"\s*\\?\[cite:\s*\d+(?:\s*,\s*\d+)*\]", "", str(value or "")).strip()
+    if not text:
+        return None
+    contextual = re.findall(
+        r"(?:击穿|跌破|失守|开在)\s*(\d+(?:\.\d+)?)",
+        text,
+    )
+    if contextual:
+        return float(contextual[0])
+    any_number = re.findall(r"(\d+(?:\.\d+)?)", text)
+    if len(any_number) == 1:
+        return float(any_number[0])
     return None
 
 
@@ -296,7 +317,7 @@ def build_trigger_spec(tactic: Mapping[str, Any]) -> TriggerSpec:
         "resistance_high": resistance_high,
         "stop_loss": stop_loss,
         "attack_price": text_price(attack_trigger),
-        "abort_price": text_price(abort_trigger),
+        "abort_price": abort_text_price(abort_trigger),
         "atr_14": atr_14,
         "watching_trigger": watching_trigger,
         "attack_trigger": attack_trigger,
@@ -817,37 +838,62 @@ def evaluate_one(
     trade_date: str,
     phase: str,
     redball_summary: Mapping[str, Any],
+    prior_context: Mapping[str, Any],
 ) -> dict[str, Any]:
     spec = build_trigger_spec(tactic)
+    runtime_boundary = prior_context.get("runtime_boundary") if isinstance(prior_context.get("runtime_boundary"), dict) else {}
+    prior_boundary_evidence: list[dict[str, Any]] = []
+    effective_prior_context = prior_context
+    if prior_context and runtime_boundary.get("trigger_allowed") is not False:
+        prior_boundary_evidence.append({"type": "prior_context_boundary_violation", "ts_code": ts_code})
+        effective_prior_context = {}
+    report_semantics = tactic.get("report_semantics") if isinstance(tactic.get("report_semantics"), dict) else {}
+    position_state = tactic.get("position_state") if isinstance(tactic.get("position_state"), dict) else {}
+    execution_rules = tactic.get("execution_rules") if isinstance(tactic.get("execution_rules"), dict) else {}
+    forbidden_actions = tactic.get("forbidden_actions") if isinstance(tactic.get("forbidden_actions"), list) else []
     if phase == "t0925":
         return {
             "ts_code": ts_code,
             "name": str(tactic.get("name") or ""),
+            "semantic_action": tactic.get("semantic_action"),
+            "trade_mode": tactic.get("trade_mode"),
+            "position_state": position_state,
+            "execution_rules": execution_rules,
+            "forbidden_actions": forbidden_actions,
+            "report_semantics": report_semantics,
             "scenario": "BASELINE",
             "label": SCENARIO_LABELS["BASELINE"],
             "score_A": 0.0,
             "score_C": 0.0,
             "reason": "phase_t0925_builds_baseline_only",
             "trigger_spec": spec,
-            "evidence": [],
+            "evidence": prior_boundary_evidence,
             "data_rows": len(bars),
             "kpl_redball": redball_summary,
+            "market_intel_prior_context": dict(effective_prior_context),
         }
     selected, dropped_bars = bars_until_phase(bars, trade_date, phase)
     if not selected:
         return {
             "ts_code": ts_code,
             "name": str(tactic.get("name") or ""),
+            "semantic_action": tactic.get("semantic_action"),
+            "trade_mode": tactic.get("trade_mode"),
+            "position_state": position_state,
+            "execution_rules": execution_rules,
+            "forbidden_actions": forbidden_actions,
+            "report_semantics": report_semantics,
             "scenario": "DATA_FETCH_FAIL",
             "label": SCENARIO_LABELS["DATA_FETCH_FAIL"],
             "score_A": 0.0,
             "score_C": 0.0,
             "reason": "minute_bar_time_parse_failed" if dropped_bars else "no_minute_bars_before_phase_cutoff",
             "trigger_spec": spec,
-            "evidence": [],
+            "evidence": prior_boundary_evidence,
             "data_rows": 0,
             "dropped_bar_count": dropped_bars,
             "kpl_redball": redball_summary,
+            "market_intel_prior_context": dict(effective_prior_context),
         }
     latest = selected[-1]
     latest_close = latest["close"]
@@ -855,15 +901,22 @@ def evaluate_one(
         return {
             "ts_code": ts_code,
             "name": str(tactic.get("name") or ""),
+            "semantic_action": tactic.get("semantic_action"),
+            "trade_mode": tactic.get("trade_mode"),
+            "position_state": position_state,
+            "execution_rules": execution_rules,
+            "forbidden_actions": forbidden_actions,
+            "report_semantics": report_semantics,
             "scenario": "INSUFFICIENT_BRIEF",
             "label": SCENARIO_LABELS["INSUFFICIENT_BRIEF"],
             "score_A": 0.0,
             "score_C": 0.0,
             "reason": "brief_trigger_fields_empty",
             "trigger_spec": spec,
-            "evidence": [{"type": "brief_missing", "missing_fields": spec["missing_fields"]}],
+            "evidence": prior_boundary_evidence + [{"type": "brief_missing", "missing_fields": spec["missing_fields"]}],
             "data_rows": len(selected),
             "kpl_redball": redball_summary,
+            "market_intel_prior_context": dict(effective_prior_context),
         }
 
     window_vwap = vwap(selected)
@@ -934,10 +987,28 @@ def evaluate_one(
             reason = str(prior_confirmation.get("reason") or "t0935_same_direction_missing")
 
     forecast = forward_forecast(selected, spec, score_a, score_c, window_vwap, has_volume, phase, redball_summary)
+    evidence = prior_boundary_evidence + evidence
+    prior_reasons: list[str] = []
+    if str(effective_prior_context.get("late_structure_prior") or "") == "late_acceleration":
+        prior_reasons.append("prior_late_acceleration_supports_ranking_only")
+    if float(effective_prior_context.get("dragon_tiger_strength") or 0.0) > 0:
+        prior_reasons.append("prior_dragon_tiger_positive_supports_ranking_only")
+    ranking_bonus = 0.0
+    if str(effective_prior_context.get("late_structure_prior") or "") == "late_acceleration":
+        ranking_bonus += 0.03
+    if float(effective_prior_context.get("dragon_tiger_strength") or 0.0) > 0:
+        ranking_bonus += 0.02
+    ranking_bonus = round(ranking_bonus, 4)
 
     return {
         "ts_code": ts_code,
         "name": str(tactic.get("name") or ""),
+        "semantic_action": tactic.get("semantic_action"),
+        "trade_mode": tactic.get("trade_mode"),
+        "position_state": position_state,
+        "execution_rules": execution_rules,
+        "forbidden_actions": forbidden_actions,
+        "report_semantics": report_semantics,
         "scenario": scenario,
         "label": SCENARIO_LABELS[scenario],
         "score_A": score_a,
@@ -953,6 +1024,9 @@ def evaluate_one(
         "latest_bar": latest,
         "vwap": None if window_vwap is None else round(window_vwap, 4),
         "kpl_redball": redball_summary,
+        "market_intel_prior_context": dict(effective_prior_context),
+        "ranking_bonus": ranking_bonus,
+        "ranking_reasons": prior_reasons,
     }
 
 
@@ -1004,6 +1078,11 @@ def render_markdown(report: dict[str, Any]) -> str:
     for row in report["rows"]:
         lines.append(f"### {row['ts_code']} {row.get('name') or ''}".strip())
         lines.append(f"- 场景：`{row['scenario']}` {row['label']}")
+        if row.get("semantic_action") or row.get("trade_mode"):
+            lines.append(
+                f"- Gemini语义：semantic_action=`{row.get('semantic_action') or '-'}` "
+                f"trade_mode=`{row.get('trade_mode') or '-'}`"
+            )
         lines.append(f"- 分数：A=`{row['score_A']}` C=`{row['score_C']}`")
         forecast = row.get("forward_forecast") if isinstance(row.get("forward_forecast"), dict) else {}
         if forecast:
@@ -1036,6 +1115,17 @@ def render_markdown(report: dict[str, Any]) -> str:
                 f"health=`{redball.get('health_score')}` net_wan=`{redball.get('net_amount_wan')}` "
                 f"buy_pressure=`{redball.get('buy_pressure_pct')}` last=`{redball.get('last_time')}`"
             )
+        prior_context = row.get("market_intel_prior_context") if isinstance(row.get("market_intel_prior_context"), dict) else {}
+        if prior_context:
+            lines.append(
+                f"- MarketIntel先验：trust=`{prior_context.get('trust_level')}` "
+                f"age=`{prior_context.get('prior_age_days')}` "
+                f"late=`{prior_context.get('late_structure_prior') or '-'}` "
+                f"dragon_tiger=`{prior_context.get('dragon_tiger_strength') or 0.0:.0f}` "
+                f"ranking_bonus=`{row.get('ranking_bonus') or 0.0}`"
+            )
+            if row.get("ranking_reasons"):
+                lines.append(f"- 先验说明：{'；'.join(str(item) for item in row['ranking_reasons'])}")
         if row.get("latest_bar"):
             bar = row["latest_bar"]
             lines.append(f"- 最新分钟：`{bar['time']}` close=`{bar['close']}` vwap=`{row.get('vwap')}`")
@@ -1058,17 +1148,25 @@ def build_report(args: argparse.Namespace) -> dict[str, Any]:
         raise RuntimeError(f"phase run is too early for {trade_date} {args.phase}")
     brief_path = latest_brief_path(trade_date, str(args.brief_date or ""))
     brief = read_json(brief_path)
-    tactics = brief.get("tactics", {}).get("position_tactics", {})
+    tactics_payload = brief.get("tactics") if isinstance(brief.get("tactics"), dict) else {}
+    position_tactics = tactics_payload.get("position_tactics") if isinstance(tactics_payload.get("position_tactics"), dict) else {}
+    new_stock_tactics = tactics_payload.get("new_stock_tactics") if isinstance(tactics_payload.get("new_stock_tactics"), dict) else {}
+    tactics = dict(position_tactics)
+    tactics.update({code: tactic for code, tactic in new_stock_tactics.items() if code not in tactics})
     if not isinstance(tactics, dict) or not tactics:
-        raise ValueError(f"brief has no tactics.position_tactics: {brief_path}")
+        raise ValueError(f"brief has no tactics for opening scenario: {brief_path}")
 
     rows: list[dict[str, Any]] = []
     data_sources: dict[str, dict[str, Any]] = {}
     manual_items = load_manual_position_universe(BASE_PATH, trade_date)
     market_items = load_market_watch_universe(BASE_PATH, trade_date)
+    market_intel_prior = load_market_intel_prior_context(BASE_PATH, trade_date) if str(args.prior_context_mode) == "with_prior" else {}
     manual_codes = {str(item.get("ts_code") or "") for item in manual_items}
-    tactic_codes = {normalize_ts_code(code) for code in tactics}
-    for raw_code, tactic in sorted(tactics.items()):
+    selected_tactics = tactics
+    selected_tactic_codes = {normalize_ts_code(code) for code in selected_tactics}
+    manual_only_tactic_codes = selected_tactic_codes & manual_codes
+    tactic_codes = {normalize_ts_code(code) for code in selected_tactics}
+    for raw_code, tactic in sorted(selected_tactics.items()):
         if not isinstance(tactic, dict):
             continue
         ts_code = normalize_ts_code(raw_code)
@@ -1085,7 +1183,15 @@ def build_report(args: argparse.Namespace) -> dict[str, Any]:
             str(args.phase),
             bool(args.fetch_live) and trade_date == today,
         )
-        row = evaluate_one(ts_code, enriched_tactic, bars, trade_date, str(args.phase), redball_summary)
+        row = evaluate_one(
+            ts_code,
+            enriched_tactic,
+            bars,
+            trade_date,
+            str(args.phase),
+            redball_summary,
+            market_intel_prior.get(ts_code, {}),
+        )
         data_sources[ts_code] = {
             "source": source if bars else "missing",
             "raw_bar_count": len(bars),
@@ -1113,7 +1219,15 @@ def build_report(args: argparse.Namespace) -> dict[str, Any]:
             str(args.phase),
             bool(args.fetch_live) and trade_date == today,
         )
-        row = evaluate_one(ts_code, enriched_tactic, bars, trade_date, str(args.phase), redball_summary)
+        row = evaluate_one(
+            ts_code,
+            enriched_tactic,
+            bars,
+            trade_date,
+            str(args.phase),
+            redball_summary,
+            market_intel_prior.get(ts_code, {}),
+        )
         row["manual_position_snapshot_missing_script"] = True
         row["source_family"] = "manual_position_snapshot"
         row["source_path"] = str(item.get("source_path") or "")
@@ -1149,9 +1263,11 @@ def build_report(args: argparse.Namespace) -> dict[str, Any]:
             "read_only": True,
             "manual_decision_only": True,
             "count": len(manual_items),
-            "covered_count": len(manual_codes & tactic_codes),
-            "uncovered_count": len(manual_codes - tactic_codes),
+            "covered_count": len(manual_only_tactic_codes),
+            "uncovered_count": len(manual_codes - selected_tactic_codes),
             "uncovered_codes": sorted(manual_codes - tactic_codes),
+            "scope": "all_gemini_tactics",
+            "non_manual_tactic_count": len(selected_tactic_codes - manual_codes),
         },
         "market_watch_coverage": {
             "read_only": True,
@@ -1165,7 +1281,17 @@ def build_report(args: argparse.Namespace) -> dict[str, Any]:
             },
         },
         "data_sources": data_sources,
-        "rows": rows,
+        "market_intel_prior_context_enabled": str(args.prior_context_mode) == "with_prior",
+        "prior_context_mode": str(args.prior_context_mode),
+        "rows": sorted(
+            rows,
+            key=lambda row: (
+                float(row.get("ranking_bonus") or 0.0),
+                float(row.get("score_A") or 0.0),
+                -float(row.get("score_C") or 0.0),
+            ),
+            reverse=True,
+        ),
     }
     validate_no_forbidden_values(report)
     return report
@@ -1180,13 +1306,67 @@ def output_paths(trade_date: str, phase: str) -> dict[str, Path]:
     }
 
 
+def mode_output_paths(trade_date: str, phase: str, prior_context_mode: str) -> dict[str, Path]:
+    suffix = f"{phase}_{prior_context_mode}"
+    return {
+        "json": TRACK_PATH / "opening_scenario" / f"opening_scenario_{trade_date}_{suffix}.json",
+        "snapshot": TRACK_PATH / "opening_scenario" / trade_date / f"snapshot_{suffix}.json",
+        "md": OUTPUT_PATH / "opening_scenario" / f"opening_scenario_{trade_date}_{suffix}.md",
+    }
+
+
 def write_outputs(report: dict[str, Any]) -> dict[str, str]:
-    paths = output_paths(str(report["date"]), str(report["phase"]))
+    prior_context_mode = str(report.get("prior_context_mode") or "with_prior")
+    if prior_context_mode == "with_prior":
+        paths = output_paths(str(report["date"]), str(report["phase"]))
+    else:
+        paths = mode_output_paths(str(report["date"]), str(report["phase"]), prior_context_mode)
     write_json(paths["json"], report)
-    write_json(paths["latest"], report)
+    if "latest" in paths:
+        write_json(paths["latest"], report)
     write_json(paths["snapshot"], report)
     atomic_write_text(paths["md"], render_markdown(report))
     return {key: str(path) for key, path in paths.items()}
+
+
+def compare_output_path(trade_date: str, phase: str) -> Path:
+    return TRACK_PATH / "opening_scenario" / f"opening_scenario_compare_{trade_date}_{phase}.json"
+
+
+def build_compare_payload(with_prior: dict[str, Any], without_prior: dict[str, Any], outputs: dict[str, str]) -> dict[str, Any]:
+    with_rows = {str(row.get("ts_code") or ""): row for row in with_prior.get("rows", []) if isinstance(row, dict)}
+    without_rows = {str(row.get("ts_code") or ""): row for row in without_prior.get("rows", []) if isinstance(row, dict)}
+    compared_rows: list[dict[str, Any]] = []
+    for ts_code in sorted(set(with_rows) | set(without_rows)):
+        with_row = with_rows.get(ts_code, {})
+        without_row = without_rows.get(ts_code, {})
+        compared_rows.append(
+            {
+                "ts_code": ts_code,
+                "name": with_row.get("name") or without_row.get("name") or "",
+                "with_prior_ranking_bonus": with_row.get("ranking_bonus"),
+                "without_prior_ranking_bonus": without_row.get("ranking_bonus"),
+                "with_prior_ranking_reasons": with_row.get("ranking_reasons"),
+                "without_prior_ranking_reasons": without_row.get("ranking_reasons"),
+                "with_prior_scenario": with_row.get("scenario"),
+                "without_prior_scenario": without_row.get("scenario"),
+                "with_prior_score_A": with_row.get("score_A"),
+                "without_prior_score_A": without_row.get("score_A"),
+                "with_prior_score_C": with_row.get("score_C"),
+                "without_prior_score_C": without_row.get("score_C"),
+            }
+        )
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "generated_at": now_iso(),
+        "date": with_prior.get("date") or without_prior.get("date"),
+        "phase": with_prior.get("phase") or without_prior.get("phase"),
+        "mode": "prior_context_compare",
+        "comparison_scope": "ranking_and_explanation_only",
+        "with_prior_path": outputs.get("with_prior_json", ""),
+        "without_prior_path": outputs.get("without_prior_json", ""),
+        "rows": compared_rows,
+    }
 
 
 def display_date(value: Any) -> str:
@@ -1501,6 +1681,28 @@ def push_report(report: dict[str, Any], outputs: dict[str, str], push_policy: st
 def main(argv: Sequence[str]) -> int:
     args = parse_args(argv)
     try:
+        if bool(args.compare_prior_context):
+            compare_args_with = argparse.Namespace(**{**vars(args), "compare_prior_context": False, "prior_context_mode": "with_prior"})
+            compare_args_without = argparse.Namespace(**{**vars(args), "compare_prior_context": False, "prior_context_mode": "without_prior"})
+            with_prior_report = build_report(compare_args_with)
+            without_prior_report = build_report(compare_args_without)
+            outputs: dict[str, str] = {}
+            if bool(args.write):
+                outputs["with_prior_json"] = write_outputs(with_prior_report)["json"]
+                outputs["without_prior_json"] = write_outputs(without_prior_report)["json"]
+                compare_payload = build_compare_payload(with_prior_report, without_prior_report, outputs)
+                compare_path = compare_output_path(str(compare_payload["date"]), str(compare_payload["phase"]))
+                write_json(compare_path, compare_payload)
+                outputs["compare_json"] = str(compare_path)
+            print(json.dumps({"ok": True, "rows": len(with_prior_report["rows"]), "outputs": outputs}, ensure_ascii=False, sort_keys=True))
+            write_task_status(
+                "success",
+                f"built opening scenario compare report for {with_prior_report['date']} {with_prior_report['phase']}",
+                date=str(with_prior_report["date"]),
+                phase=str(with_prior_report["phase"]),
+                prior_compare=True,
+            )
+            return 0
         report = build_report(args)
         outputs: dict[str, str] = {}
         if bool(args.write):
