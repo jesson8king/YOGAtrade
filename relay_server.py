@@ -1761,7 +1761,38 @@ def kpl_limit_up_pool():
 
 
 # ============================================================
-# 路由 6: 引擎状态 GET /api/kpl/status
+# 路由 6: 个股 F10 概念题材 GET /api/kpl/stock_f10_concepts?code=300308
+#         也支持 POST 批量: {"codes": ["300308", "300502"]}
+# ============================================================
+@app.route("/api/kpl/stock_f10_concepts", methods=["GET", "POST"])
+def kpl_stock_f10_concepts():
+    if not check_auth():
+        return jsonify({"ok": False, "reason": "unauthorized"}), 401
+    if _kpl_engine is None:
+        return jsonify({"ok": False, "reason": "kpl_engine_not_ready"}), 503
+    try:
+        if request.method == "POST":
+            payload = request.get_json(silent=True) or {}
+            codes = payload.get("codes") or []
+            if not isinstance(codes, list):
+                return jsonify({"ok": False, "reason": "codes_must_be_list"}), 400
+            clean_codes = [str(code).split(".")[0].strip() for code in codes if str(code).strip()]
+            if not clean_codes:
+                return jsonify({"ok": False, "reason": "missing_codes"}), 400
+            data = {code: _kpl_engine.stock_f10_concepts(code) for code in clean_codes[:80]}
+            return jsonify({"ok": True, "count": len(data), "data": data})
+
+        code = (request.args.get("code") or "").strip()
+        if not code:
+            return jsonify({"ok": False, "reason": "missing_code"}), 400
+        return jsonify(_kpl_engine.stock_f10_concepts(code))
+    except Exception as e:
+        app.logger.exception("kpl_stock_f10_concepts 异常")
+        return jsonify({"ok": False, "reason": f"server_error: {e}"}), 500
+
+
+# ============================================================
+# 路由 7: 引擎状态 GET /api/kpl/status
 # ============================================================
 @app.route("/api/kpl/status", methods=["GET"])
 def kpl_status():

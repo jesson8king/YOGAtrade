@@ -754,8 +754,14 @@ def _fallback_parse(fname: str, content: str, codes: list[str]) -> dict:
 
     # ── 判断持仓状态 ──
     position_state_text = _extract_bullet_value(position_block, '当前持仓状态')
+    shares = _extract_int(position_state_text)
     flat_position = bool(re.search(r'(?<!\d)0\s*股|已清仓|空仓|无持仓|清空|清仓|归零|0\s*%', position_state_text))
-    is_position = bool(re.search(r'持仓状态|持仓应对|加仓|回补|HOLD|ADD', content)) and not flat_position and not gemini_watch_report_style
+    if shares is not None and shares > 0:
+        flat_position = False
+    is_position = (
+        bool(re.search(r'持仓状态|持仓应对|加仓|回补|HOLD|ADD', content))
+        or (shares is not None and shares > 0)
+    ) and not flat_position and not gemini_watch_report_style
     action = 'HOLD' if is_position else 'WATCH'
     action_text = (
         _extract_bullet_value(decision_block, '当前最佳操作方向')
@@ -782,14 +788,18 @@ def _fallback_parse(fname: str, content: str, codes: list[str]) -> dict:
     position_advice = _extract_bullet_value(decision_block, '仓位建议')
     continue_overnight = _extract_bullet_value(decision_block, '是否适合隔夜继续持有')
     semantic_action = action
-    if flat_position or re.search(r'(?<!\d)0\s*股|已清仓|空仓|无持仓|清空|清仓|归零|0\s*%|不参与|不出手', ' '.join([position_state_text, action_text, current_mode, entry_advice])):
+    flat_or_no_participation = re.search(
+        r'(?<!\d)0\s*股|已清仓|空仓|无持仓|清空|清仓|归零|0\s*%|不参与|不出手',
+        ' '.join([position_state_text, entry_advice]),
+    )
+    if flat_position or (not is_position and flat_or_no_participation):
         semantic_action = 'WATCH_FLAT'
-    elif not is_position and entry_advice:
-        semantic_action = 'WATCH_ENTRY'
-    elif re.search(r'动态止盈|保护.*利润|利润保护|减仓|防守|退出|保守', ' '.join([current_mode, action_text, position_zone, need_reduce, need_exit, position_advice])):
-        semantic_action = 'PROTECT_PROFIT'
     elif action == 'REDUCE/EXIT':
         semantic_action = 'REDUCE_EXIT'
+    elif re.search(r'动态止盈|保护.*利润|利润保护|减仓|防守|退出|保守', ' '.join([current_mode, action_text, position_zone, need_reduce, need_exit, position_advice])):
+        semantic_action = 'PROTECT_PROFIT'
+    elif not is_position and entry_advice:
+        semantic_action = 'WATCH_ENTRY'
 
     execution_rules = {
         'high_open': _extract_bullet_value(position_block, '若高开应对'),
@@ -804,8 +814,8 @@ def _fallback_parse(fname: str, content: str, codes: list[str]) -> dict:
         'raw': position_state_text,
         'has_position': bool(is_position),
         'is_flat': bool(flat_position),
-        'shares': _extract_int(position_state_text),
-        'available_shares': _extract_int(position_state_text),
+        'shares': shares,
+        'available_shares': shares,
         'cost': _first_price(position_state_text.split('成本', 1)[1]) if '成本' in position_state_text else None,
         'risk_evaluation': _extract_bullet_value(position_block, '当前仓位风险评价'),
         'zone': position_zone,

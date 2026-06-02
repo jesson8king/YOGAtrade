@@ -283,6 +283,109 @@ class TestIntradayUrgentSentinelCatalystShadow(unittest.TestCase):
         self.assertEqual(len(breakout), 1)
         self.assertEqual(breakout[0]["vol_burst_ratio"], 3.1)
 
+    def test_gemini_flat_abnormal_surge_emits_observe_event(self) -> None:
+        candidate = {
+            "ts_code": "300265.SZ",
+            "name": "通光线缆",
+            "role": "gemini",
+            "source_family": "gemini_scenario",
+            "entry_zone_low": None,
+            "entry_zone_high": None,
+            "stop_loss": 21.6,
+            "support_low": 23.04,
+            "abort_price": None,
+            "target": None,
+            "gemini": {
+                "semantic_action": "WATCH_FLAT",
+                "trade_mode": "不出手",
+                "position_state": {"is_flat": True},
+            },
+        }
+        rows = []
+        for minute in range(8):
+            rows.append({
+                "ts_code": "300265.SZ",
+                "time": f"2026-06-02 11:{minute:02d}:00",
+                "open": 22.8,
+                "high": 22.9,
+                "low": 22.7,
+                "close": 22.8,
+                "vol": 100.0,
+                "amount": 2280.0,
+            })
+        rows[-1]["open"] = 22.9
+        rows[-1]["close"] = 23.74
+        rows[-1]["high"] = 23.74
+        rows[-1]["vol"] = 310.0
+        rows[-1]["amount"] = 7359.4
+        redball = {"health_band": "mixed", "health_score": 45, "trend_direction": "inflow"}
+        bars = pd.DataFrame(rows)
+        bars["time"] = pd.to_datetime(bars["time"])
+        events = mod.detect_events(candidate, bars, pd.Timestamp("2026-06-02 11:07:30"), redball)
+        observe = [event for event in events if event["event_type"] == "gemini_watch_flat_abnormal_surge"]
+        self.assertEqual(len(observe), 1)
+        self.assertEqual(observe[0]["severity"], "observe")
+        self.assertEqual(observe[0]["detail"], "Gemini空仓/退出票异常拉升观察")
+
+    def test_latest_gemini_flat_abnormal_surge_emits_observe_event(self) -> None:
+        candidate = {
+            "ts_code": "300265.SZ",
+            "name": "通光线缆",
+            "role": "gemini",
+            "source_family": "gemini_scenario",
+            "support_low": 23.04,
+            "gemini": {
+                "semantic_action": "WATCH_FLAT",
+                "position_state": {"is_flat": True},
+            },
+        }
+        latest = pd.Series({
+            "ts_code": "300265.SZ",
+            "time": "2026-06-02 11:07:00",
+            "open": 22.9,
+            "high": 23.74,
+            "low": 22.9,
+            "close": 23.74,
+            "vol": 310000.0,
+            "amount": 7359400.0,
+        })
+        redball = {"health_band": "mixed", "health_score": 45, "trend_direction": "inflow"}
+        events = mod.detect_latest_risk_events(candidate, latest, redball)
+        observe = [event for event in events if event["event_type"] == "gemini_watch_flat_abnormal_surge"]
+        self.assertEqual(len(observe), 1)
+        self.assertEqual(observe[0]["bar_mode"], "latest_snapshot")
+
+    def test_gemini_held_exit_context_still_emits_risk_events(self) -> None:
+        candidate = {
+            "ts_code": "300136.SZ",
+            "name": "信维通信",
+            "role": "gemini",
+            "source_family": "gemini_scenario",
+            "stop_loss": 88.0,
+            "support_low": 91.44,
+            "abort_price": 88.0,
+            "gemini": {
+                "semantic_action": "REDUCE_EXIT",
+                "position_state": {"has_position": True, "is_flat": False, "shares": 800},
+            },
+        }
+        latest = pd.Series({
+            "ts_code": "300136.SZ",
+            "time": "2026-06-03 09:35:00",
+            "open": 91.0,
+            "high": 91.0,
+            "low": 87.8,
+            "close": 87.9,
+            "vol": 1000.0,
+            "amount": 87900.0,
+        })
+        redball = {"health_band": "weak", "health_score": 20, "trend_direction": "outflow"}
+        events = mod.detect_latest_risk_events(candidate, latest, redball)
+        event_types = {event["event_type"] for event in events}
+        self.assertIn("break_stop_loss", event_types)
+        self.assertIn("break_gemini_abort", event_types)
+        self.assertIn("break_support_latest", event_types)
+
 
 class TestIntradayUrgentSentinelAlertStateMachine(unittest.TestCase):
     """V2 state machine sharing between sentinel and opening scenario validator."""

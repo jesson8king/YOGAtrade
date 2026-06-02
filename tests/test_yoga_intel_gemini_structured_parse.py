@@ -238,6 +238,36 @@ class GeminiStructuredParseTest(unittest.TestCase):
         self.assertIsNone(parsed["resistance"])
         self.assertNotIn("cite", str(parsed["battle_summary"]))
 
+    def test_held_exit_report_does_not_compile_as_flat_watch(self) -> None:
+        held_exit_report = GEMINI_STRUCTURED_REPORT.replace(
+            "- 当前持仓状态：6100 股（可用 6100 股），成本 20.707。",
+            "- 当前持仓状态：800 股，持仓成本 90.613 元，账面微幅浮盈 1.50%。",
+        ).replace(
+            "- 当前最佳操作方向：观望 / 等待确认并保护现有利润",
+            "- 当前最佳操作方向：逢高减仓 / 破位全面清仓退出",
+        ).replace(
+            "- 推荐方式：动态止盈",
+            "- 推荐方式：利用分时反抽启动利润保护程序全面退出",
+        ).replace(
+            "- 关键观察价位：22.34",
+            "- 关键观察价位：91.44",
+        ).replace(
+            "- 关键防守价位：21.30",
+            "- 关键防守价位：88.00",
+        )
+        parsed = intel._fallback_parse(
+            "300136_Gemini_持仓战术_20260602.md",
+            held_exit_report,
+            [],
+        )
+
+        self.assertTrue(bool(parsed["is_position"]))
+        self.assertEqual(parsed["action"], "REDUCE/EXIT")
+        self.assertEqual(parsed["semantic_action"], "REDUCE_EXIT")
+        self.assertTrue(bool(parsed["position_state"]["has_position"]))
+        self.assertFalse(bool(parsed["position_state"]["is_flat"]))
+        self.assertEqual(parsed["position_state"]["shares"], 800)
+
     def test_parse_tactics_with_ai_preserves_report_semantics_for_downstream(self) -> None:
         old_call_ai = intel.call_ai
         try:
