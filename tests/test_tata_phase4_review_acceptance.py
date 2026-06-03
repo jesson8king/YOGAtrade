@@ -16,7 +16,7 @@ ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT))
 
 
-def write_review_view(path: Path, trade_date: str, include_forbidden: bool) -> None:
+def write_review_view(path: Path, trade_date: str, include_forbidden_markdown: bool, include_forbidden_json: bool) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "schema_version": "tata_review_view_v1",
@@ -52,10 +52,12 @@ def write_review_view(path: Path, trade_date: str, include_forbidden: bool) -> N
             "catalyst_t1t2_replay": {"shadow_watermark": "SHADOW_ONLY_NOT_TATA_MAIN"},
         },
     }
+    if include_forbidden_json:
+        payload["shadow_review"]["catalyst_walk_forward"]["next_action"] = "BUY not allowed"
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     md_path = path.with_suffix(".md")
     text = "# review\n"
-    if include_forbidden:
+    if include_forbidden_markdown:
         text += "BUY\n"
     md_path.write_text(text, encoding="utf-8")
 
@@ -70,8 +72,8 @@ class TestTataPhase4ReviewAcceptance(unittest.TestCase):
         import tata_phase4_review_acceptance as mod
 
         base_path = self.make_base_path()
-        write_review_view(base_path / "track" / "tata_v1" / "tata_review_view_20260529.json", "20260529", False)
-        write_review_view(base_path / "track" / "tata_v1" / "tata_review_view_20260601.json", "20260601", False)
+        write_review_view(base_path / "track" / "tata_v1" / "tata_review_view_20260529.json", "20260529", False, False)
+        write_review_view(base_path / "track" / "tata_v1" / "tata_review_view_20260601.json", "20260601", False, False)
 
         acceptance = mod.build_acceptance(base_path, ["20260529", "20260601"], "20260602")
 
@@ -82,7 +84,7 @@ class TestTataPhase4ReviewAcceptance(unittest.TestCase):
         import tata_phase4_review_acceptance as mod
 
         base_path = self.make_base_path()
-        write_review_view(base_path / "track" / "tata_v1" / "tata_review_view_20260601.json", "20260601", True)
+        write_review_view(base_path / "track" / "tata_v1" / "tata_review_view_20260601.json", "20260601", True, False)
 
         acceptance = mod.build_acceptance(base_path, ["20260601"], "20260602")
 
@@ -91,9 +93,22 @@ class TestTataPhase4ReviewAcceptance(unittest.TestCase):
         failed = {row["name"]: row for row in checks if not row["passed"]}
         self.assertIn("forbidden_execution_tokens_absent", failed)
 
+    def test_build_acceptance_fails_when_json_contains_forbidden_execution_token(self) -> None:
+        import tata_phase4_review_acceptance as mod
+
+        base_path = self.make_base_path()
+        write_review_view(base_path / "track" / "tata_v1" / "tata_review_view_20260601.json", "20260601", False, True)
+
+        acceptance = mod.build_acceptance(base_path, ["20260601"], "20260602")
+
+        self.assertEqual("FAIL", acceptance["overall_status"])
+        checks = acceptance["days"][0]["checks"]
+        failed = {row["name"]: row for row in checks if not row["passed"]}
+        self.assertIn("forbidden_execution_tokens_absent_json", failed)
+
     def test_cli_build_write_emits_json_and_markdown(self) -> None:
         base_path = self.make_base_path()
-        write_review_view(base_path / "track" / "tata_v1" / "tata_review_view_20260529.json", "20260529", False)
+        write_review_view(base_path / "track" / "tata_v1" / "tata_review_view_20260529.json", "20260529", False, False)
 
         proc = subprocess.run(
             [

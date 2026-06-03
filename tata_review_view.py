@@ -159,11 +159,15 @@ def summarize_evening_analysis(payload: dict[str, Any]) -> dict[str, Any]:
 def summarize_accuracy_report(payload: dict[str, Any], trade_date: str) -> dict[str, Any]:
     midday_rows = payload.get("midday_rows", [])
     evening_rows = payload.get("evening_rows", [])
+    midday_row = find_accuracy_row(midday_rows, trade_date) if isinstance(midday_rows, list) else None
+    evening_row = find_accuracy_row(evening_rows, trade_date) if isinstance(evening_rows, list) else None
     return {
         "midday_summary": payload.get("midday_summary", {}),
         "evening_summary": payload.get("evening_summary", {}),
-        "midday_row": find_accuracy_row(midday_rows, trade_date) if isinstance(midday_rows, list) else None,
-        "evening_row": find_accuracy_row(evening_rows, trade_date) if isinstance(evening_rows, list) else None,
+        "midday_row": midday_row,
+        "evening_row": evening_row,
+        "midday_row_present_for_today": midday_row is not None,
+        "evening_row_present_for_today": evening_row is not None,
     }
 
 
@@ -452,6 +456,8 @@ def render_review_view_markdown(view: dict[str, Any]) -> str:
             f"- Midday abstain correct rate: {accuracy_report['midday_summary'].get('abstain_correct_rate', 0.0)}",
             f"- Evening average score: {accuracy_report['evening_summary'].get('average_score', 0.0)}",
             f"- Evening theme hit rate: {accuracy_report['evening_summary'].get('theme_hit_rate', 0.0)}",
+            f"- Midday row present for today: {accuracy_report['midday_row_present_for_today']}",
+            f"- Evening row present for today: {accuracy_report['evening_row_present_for_today']}",
         ]
     )
     if accuracy_report["evening_row"] is not None:

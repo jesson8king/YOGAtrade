@@ -174,6 +174,25 @@ def forbidden_execution_tokens_absent(markdown_text: str) -> tuple[bool, str]:
     return len(hits) == 0, f"hits={hits}"
 
 
+def collect_forbidden_json_hits(payload: Any, path: str) -> list[str]:
+    hits: list[str] = []
+    if isinstance(payload, dict):
+        for key, value in payload.items():
+            key_path = f"{path}.{key}" if path else str(key)
+            hits.extend(collect_forbidden_json_hits(value, key_path))
+        return hits
+    if isinstance(payload, list):
+        for index, value in enumerate(payload):
+            item_path = f"{path}[{index}]"
+            hits.extend(collect_forbidden_json_hits(value, item_path))
+        return hits
+    if isinstance(payload, str):
+        for token in FORBIDDEN_EXECUTION_TOKENS:
+            if token in payload:
+                hits.append(f"{path}:{token}")
+    return hits
+
+
 def validate_review_view(base_path: Path, trade_date: str) -> DayResult:
     json_path, md_path = review_view_paths(base_path, trade_date)
     checks: list[CheckResult] = []
@@ -207,6 +226,13 @@ def validate_review_view(base_path: Path, trade_date: str) -> DayResult:
     append_check(checks, "core_sections_present", core_ok, core_detail)
     shadow_ok, shadow_detail = shadow_rows_watermarked(view)
     append_check(checks, "shadow_rows_watermarked", shadow_ok, shadow_detail)
+    json_execution_hits = collect_forbidden_json_hits(view, "")
+    append_check(
+        checks,
+        "forbidden_execution_tokens_absent_json",
+        len(json_execution_hits) == 0,
+        f"hits={json_execution_hits[:10]}",
+    )
     markdown_text = read_text(md_path) if md_path.exists() else ""
     execution_ok, execution_detail = forbidden_execution_tokens_absent(markdown_text)
     append_check(checks, "forbidden_execution_tokens_absent", execution_ok, execution_detail)

@@ -156,6 +156,8 @@ class TestTataReviewView(unittest.TestCase):
         self.assertEqual(10, view["watch_review"]["kpl_execution_ledger"]["total_candidates"])
         self.assertEqual("SHADOW_ONLY_NOT_TATA_MAIN", view["shadow_review"]["catalyst_walk_forward"]["shadow_watermark"])
         self.assertEqual(0, view["summary"]["missing_source_warning_count"])
+        self.assertTrue(view["core_review"]["data_harbor_ai_accuracy_report"]["midday_row_present_for_today"])
+        self.assertTrue(view["core_review"]["data_harbor_ai_accuracy_report"]["evening_row_present_for_today"])
 
     def test_build_review_view_reports_optional_missing_sources(self) -> None:
         import tata_review_view
@@ -169,6 +171,26 @@ class TestTataReviewView(unittest.TestCase):
         self.assertIsNone(view["core_review"]["gemini_scenario_accuracy"])
         self.assertEqual(1, view["summary"]["missing_source_warning_count"])
         self.assertEqual("gemini_scenario_accuracy", view["audits"]["missing_source_warnings"][0]["name"])
+
+    def test_build_review_view_flags_missing_accuracy_row_for_today(self) -> None:
+        import tata_review_view
+
+        base_path = self.make_base_path()
+        self.write_sources(base_path)
+        write_json(
+            base_path / "track" / "data_harbor_ai_accuracy_report_latest.json",
+            {
+                "midday_summary": {"abstain_correct_rate": 1.0},
+                "evening_summary": {"average_score": 12.5, "theme_hit_rate": 0.5},
+                "midday_rows": [{"date": "20260531", "analysis_status": "success"}],
+                "evening_rows": [{"date": "20260531", "analysis_status": "usable_for_observation"}],
+            },
+        )
+
+        view = tata_review_view.build_review_view(base_path, "20260601")
+
+        self.assertFalse(view["core_review"]["data_harbor_ai_accuracy_report"]["midday_row_present_for_today"])
+        self.assertFalse(view["core_review"]["data_harbor_ai_accuracy_report"]["evening_row_present_for_today"])
 
     def test_cli_build_write_emits_json_and_markdown(self) -> None:
         base_path = self.make_base_path()
