@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Build the read-only TATA manual review board daily chain."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Sequence
+
+
+BASE_PATH = Path(os.environ.get("YOGA_BASE_PATH", Path(__file__).resolve().parent))
+REQUIRED_PHASE3_DATES = 3
+DAILY_REVIEW_PATTERN = re.compile(r"data_harbor_daily_review_(\d{8})\.json$")
+
+
+class TATAManualReviewBoardDailyError(RuntimeError):
+    """Raised when the daily read-only chain cannot be built safely."""
+
+
+def normalize_date(value: str) -> str:
+    if value == "today":
+        return dt.datetime.now().strftime("%Y%m%d")
+    if re.fullmatch(r"\d{8}", value):
+        return value
+    raise ValueError(f"date must be YYYYMMDD or today: value={value!r}")
+
+
+def resolve_base_path(value: str | None) -> Path:
+    if value:
+        return Path(value).resolve()
+    return BASE_PATH.resolve()
+
+
+def extract_daily_review_dates(base_path: Path, target_date: str) -> list[str]:
+    track_path = base_path / "track"
+    dates: list[str] = []
+    for path in sorted(track_path.glob("data_harbor_daily_review_*.json")):
+        match = DAILY_REVIEW_PATTERN.fullmatch(path.name)
+        if match is None:
+            continue
+        trade_date = match.group(1)
+        if trade_date <= target_date:
+            dates.append(trade_date)
+    return dates
+
+
+def recent_phase3_dates(base_path: Path, target_date: str) -> list[str]:
+    dates = extract_daily_review_dates(base_path, target_date)
+    if target_date not in dates:
+        raise TATAManualReviewBoardDailyError(
+            f"target daily review missing after refresh build: date={target_date}"
+        )
+    unique_dates = sorted(set(dates))
+    if len(unique_dates) < REQUIRED_PHASE3_DATES:
+        raise TATAManualReviewBoardDailyError(
+            f"insufficient daily review history for Phase 3: required={REQUIRED_PHASE3_DATES}, dates={unique_dates}"
+        )
+    return unique_dates[-REQUIRED_PHASE3_DATES:]
+
+
+def run_step(base_path: Path, label: str, argv: Sequence[str]) -> None:
+    result = subprocess.run(
+        list(argv),
+        cwd=str(base_path),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode == 0:
+        return
+    stdout = result.stdout.strip()
+    stderr = result.stderr.strip()
+    raise TATAManualReviewBoardDailyError(
+        f"{label} failed: exit_code={result.returncode}, stdout={stdout!r}, stderr={stderr!r}"
+    )
+
+
+def build_chain(base_path: Path, target_date: str) -> dict[str, object]:
+    python = sys.executable
+
+    run_step(
+        base_path,
+        "data_harbor_daily_review_refresh",
+        (
+            python,
+            "yoga_data_harbor_daily_review.py",
+            "build",
+            "--date",
+            target_date,
+            "--stage",
+            "refresh",
+            "--write",
+        ),
+    )
+
+    phase3_dates = recent_phase3_dates(base_path, target_date)
+
+    for trade_date in phase3_dates:
+        run_step(
+            base_path,
+            f"tata_runtime_view_{trade_date}",
+            (python, "tata_runtime_view.py", "build", "--date", trade_date, "--write"),
+        )
+
+    run_step(
+        base_path,
+        "data_harbor_55_analysis",
+        (python, "yoga_data_harbor_55_analysis.py", "build", "--date", target_date, "--write"),
+    )
+    run_step(
+        base_path,
+        "data_harbor_ai_accuracy_report",
+        (python, "yoga_data_harbor_ai_accuracy_report.py", "build", "--write"),
+    )
+    run_step(
+        base_path,
+        "tata_review_view",
+        (python, "tata_review_view.py", "build", "--date", target_date, "--write"),
+    )
+    run_step(
+        base_path,
+        "tata_phase3_acceptance",
+        (
+            python,
+            "tata_phase3_shadow_acceptance.py",
+            "build",
+            "--dates",
+            ",".join(phase3_dates),
+            "--as-of",
+            target_date,
+            "--base-path",
+            str(base_path),
+            "--write",
+        ),
+    )
+    run_step(
+        base_path,
+        "tata_phase4_acceptance",
+        (
+            python,
+            "tata_phase4_review_acceptance.py",
+            "build",
+            "--dates",
+            target_date,
+            "--as-of",
+            target_date,
+            "--write",
+        ),
+    )
+
+    phase_commands: tuple[tuple[str, str], ...] = (
+        ("tata_phase5_push_profile", "tata_phase5_push_profile.py"),
+        ("tata_phase5_push_profile_acceptance", "tata_phase5_push_profile_acceptance.py"),
+        ("tata_phase6_dispatch_intent", "tata_phase6_dispatch_intent.py"),
+        ("tata_phase6_dispatch_acceptance", "tata_phase6_dispatch_acceptance.py"),
+        ("tata_phase7_dispatcher_contract", "tata_phase7_dispatcher_contract.py"),
+        ("tata_phase7_dispatcher_acceptance", "tata_phase7_dispatcher_acceptance.py"),
+        ("tata_phase8_routing_contract", "tata_phase8_routing_contract.py"),
+        ("tata_phase8_routing_acceptance", "tata_phase8_routing_acceptance.py"),
+        ("tata_phase9_delivery_discovery", "tata_phase9_delivery_discovery.py"),
+        ("tata_phase9_delivery_discovery_acceptance", "tata_phase9_delivery_discovery_acceptance.py"),
+        ("tata_phase11_manual_review_board", "tata_phase11_manual_review_board.py"),
+        ("tata_phase11_manual_review_board_acceptance", "tata_phase11_manual_review_board_acceptance.py"),
+        ("tata_phase11_manual_review_board_view", "tata_phase11_manual_review_board_view.py"),
+        ("tata_phase11_manual_review_report_export", "tata_phase11_manual_review_report_export.py"),
+    )
+    for label, script_name in phase_commands:
+        run_step(
+            base_path,
+            label,
+            (python, script_name, "build", "--date", target_date, "--write"),
+        )
+
+    track_path = base_path / "track" / "tata_v1"
+    acceptance = json.loads(
+        (track_path / f"tata_phase11_manual_review_board_acceptance_{target_date}.json").read_text(encoding="utf-8")
+    )
+    board = json.loads(
+        (track_path / f"tata_phase11_manual_review_board_{target_date}.json").read_text(encoding="utf-8")
+    )
+    report = json.loads(
+        (track_path / f"tata_phase11_manual_review_report_export_{target_date}.json").read_text(encoding="utf-8")
+    )
+
+    checks = acceptance.get("day", {}).get("checks", [])
+    checks_all_pass = isinstance(checks, list) and all(
+        isinstance(item, dict) and item.get("passed") is True for item in checks
+    )
+    return {
+        "date": target_date,
+        "phase3_dates": phase3_dates,
+        "phase11_acceptance_overall": acceptance.get("overall_status", ""),
+        "phase11_acceptance_checks_all_pass": checks_all_pass,
+        "board_summary": board.get("summary", {}),
+        "report_row_count": len(report.get("flat_rows", [])),
+        "board_json": str(track_path / f"tata_phase11_manual_review_board_{target_date}.json"),
+        "board_acceptance_json": str(track_path / f"tata_phase11_manual_review_board_acceptance_{target_date}.json"),
+        "board_view_html": str(track_path / f"tata_phase11_manual_review_board_view_{target_date}.html"),
+        "report_export_json": str(track_path / f"tata_phase11_manual_review_report_export_{target_date}.json"),
+        "report_export_md": str(track_path / f"tata_phase11_manual_review_report_export_{target_date}.md"),
+        "report_export_csv": str(track_path / f"tata_phase11_manual_review_report_export_{target_date}.csv"),
+    }
+
+
+def parse_args(argv: Sequence[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Build the read-only TATA manual review board daily chain.")
+    parser.add_argument("command", choices=("build",))
+    parser.add_argument("--date", required=True)
+    parser.add_argument("--base-path", required=False)
+    parser.add_argument("--write", action="store_true")
+    return parser.parse_args(list(argv))
+
+
+def main(argv: Sequence[str]) -> int:
+    args = parse_args(argv)
+    if not args.write:
+        raise SystemExit(
+            "usage: tata_phase11_manual_review_board_daily.py build --date YYYYMMDD|today [--base-path PATH] --write"
+        )
+    target_date = normalize_date(str(args.date))
+    base_path = resolve_base_path(args.base_path)
+    payload = build_chain(base_path, target_date)
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

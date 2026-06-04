@@ -37,6 +37,7 @@ from yoga_assist_freshness_gate import FreshnessDecision
 from yoga_assist_signal_bus import accepted_signal_ids, build_signal_id, route_signals
 from yoga_catalyst_shadow_action import bool_env as catalyst_bool_env
 from yoga_catalyst_shadow_action import contains_soft_forbidden, decide as decide_catalyst_shadow_action
+from yoga_decision_push_gate import urgent_decision_verdict
 from intraday_watch import (
     fetch_redball_summary,
     load_opening_scenario_context,
@@ -58,7 +59,13 @@ STOP_COOLDOWN_MINUTES = 30
 BREAKOUT_COOLDOWN_MINUTES = 10
 REALIZATION_COOLDOWN_MINUTES = 60
 ACCELERATION_COOLDOWN_MINUTES = 45
-STRENGTH_EVENT_TYPES = ("gemini_realization_confirmed", "gemini_acceleration_watch")
+STRENGTH_EVENT_TYPES = (
+    "gemini_realization_confirmed",
+    "gemini_acceleration_watch",
+    "script_limit_up",
+    "script_limit_up_near",
+    "script_limit_up_broken",
+)
 FAILURE_ALERT_THRESHOLD = 3
 FORBIDDEN_OUTPUT_VALUES = ("BUY", "SELL", "AUTO_PASS", "AUTO_REJECT")
 CATALYST_TRANSLATOR_ENV = "CATALYST_SHADOW_ACTION_TRANSLATOR_ENABLED"
@@ -345,6 +352,80 @@ def redball_supports_strength(redball: dict[str, Any]) -> bool:
     return str(redball.get("health_band") or "") == "strong" or float(redball.get("health_score") or 0.0) >= 70.0
 
 
+PRE_CLOSE_CACHE: dict[tuple[str, str], float | None] = {}
+
+
+def stock_limit_pct(ts_code: str, name: str) -> float | None:
+    clean_name = str(name or "").strip().upper()
+    if clean_name.startswith(("N", "C")):
+        return None
+    if clean_name.startswith(("*ST", "ST")):
+        return 0.05
+    code = normalize_ts_code(ts_code)
+    digits = code.split(".")[0]
+    suffix = code.split(".")[-1] if "." in code else ""
+    if suffix == "BJ":
+        return 0.30
+    if digits.startswith(("300", "301", "688", "689")):
+        return 0.20
+    if suffix in {"SH", "SZ"}:
+        return 0.10
+    return None
+
+
+def fetch_pre_close(ts_code: str, trade_date: str) -> float | None:
+    key = (normalize_ts_code(ts_code), trade_date)
+    if key in PRE_CLOSE_CACHE:
+        return PRE_CLOSE_CACHE[key]
+    pro = get_tushare_pro()
+    start_date = (datetime.strptime(trade_date, "%Y%m%d") - timedelta(days=14)).strftime("%Y%m%d")
+    dataframe = pro.daily(
+        ts_code=key[0],
+        start_date=start_date,
+        end_date=trade_date,
+        fields="ts_code,trade_date,close,pre_close",
+    )
+    result = None
+    if dataframe is not None and not dataframe.empty:
+        rows = dataframe.copy()
+        rows["trade_date"] = rows["trade_date"].astype(str)
+        today_rows = rows[rows["trade_date"] == trade_date]
+        if not today_rows.empty:
+            result = numeric(today_rows.iloc[0].get("pre_close"))
+        if result is None:
+            previous_rows = rows[rows["trade_date"] < trade_date].sort_values("trade_date")
+            if not previous_rows.empty:
+                result = numeric(previous_rows.iloc[-1].get("close"))
+    PRE_CLOSE_CACHE[key] = result
+    return result
+
+
+def script_limit_up_ref(pre_close: float | None, limit_pct: float | None) -> float | None:
+    if pre_close is None or pre_close <= 0 or limit_pct is None or limit_pct <= 0:
+        return None
+    return round(pre_close * (1.0 + limit_pct), 2)
+
+
+def qualifies_script_limit_up(candidate: dict[str, Any], latest: pd.Series, pre_close: float | None, limit_pct: float | None) -> tuple[str, float | None, str]:
+    source = str(candidate.get("source_family") or "")
+    if source != "gemini_scenario":
+        return "", None, ""
+    gemini = candidate.get("gemini") if isinstance(candidate.get("gemini"), dict) else {}
+    if gemini_context_path(gemini) != "A":
+        return "", None, ""
+    close = numeric(latest.get("close"))
+    limit_price = script_limit_up_ref(pre_close, limit_pct)
+    if close is None or pre_close is None or pre_close <= 0 or limit_price is None:
+        return "", None, ""
+    pct_from_pre_close = (close - pre_close) / pre_close * 100.0
+    if close >= limit_price * 0.997:
+        return "script_limit_up", limit_price, "Gemini A剧本票触及涨停/封板"
+    near_threshold = max(limit_pct * 100.0 - 1.5, limit_pct * 100.0 * 0.85)
+    if pct_from_pre_close >= near_threshold:
+        return "script_limit_up_near", limit_price, "Gemini A剧本票临近涨停"
+    return "", None, ""
+
+
 def qualifies_realization(candidate: dict[str, Any], latest: pd.Series, previous: pd.Series, vwap: float | None, redball: dict[str, Any], vol_burst_ratio: float | None) -> tuple[bool, float | None, str]:
     close = numeric(latest.get("close"))
     prev_close = numeric(previous.get("close"))
@@ -507,6 +588,8 @@ def detect_events(candidate: dict[str, Any], bars: pd.DataFrame, cutoff: pd.Time
     vol_burst = vol_burst_ratio is not None and vol_burst_ratio >= VOL_BURST_RATIO
     gemini = candidate.get("gemini") if isinstance(candidate.get("gemini"), dict) else {}
     gemini_blocks_position_risk = source == "gemini_scenario" and gemini_context_is_flat(gemini)
+    pre_close = fetch_pre_close(str(candidate["ts_code"]), cutoff.strftime("%Y%m%d"))
+    limit_pct = stock_limit_pct(str(candidate["ts_code"]), str(candidate.get("name") or ""))
 
     if stop_loss is not None and close <= stop_loss and role in {"hold", "gemini", "watch"} and not gemini_blocks_position_risk:
         events.append(make_event(candidate, "break_stop_loss", "risk", latest, previous, stop_loss, vol_burst_ratio, vwap, redball, "跌破止损/失效位", "minute_window"))
@@ -520,6 +603,15 @@ def detect_events(candidate: dict[str, Any], bars: pd.DataFrame, cutoff: pd.Time
     if observe_ok:
         events.append(make_event(candidate, "gemini_watch_flat_abnormal_surge", "observe", latest, previous, observe_ref, vol_burst_ratio, vwap, redball, observe_detail, "minute_window"))
 
+    script_limit_event, script_limit_ref, script_limit_detail = qualifies_script_limit_up(candidate, latest, pre_close, limit_pct)
+    if script_limit_event:
+        event = make_event(candidate, script_limit_event, "strength", latest, previous, script_limit_ref, vol_burst_ratio, vwap, redball, script_limit_detail, "minute_window")
+        if pre_close is not None and pre_close > 0:
+            event["pct_from_open"] = round((close - pre_close) / pre_close * 100.0, 2)
+            event["pre_close"] = pre_close
+            event["limit_pct"] = limit_pct
+        events.append(event)
+
     pct_chg = (close - prev_close) / prev_close * 100.0 if prev_close > 0 else 0.0
     if entry_high is not None and close > entry_high and vol_burst and pct_chg > 0 and role == "watch":
         events.append(make_event(candidate, "breakout_entry_zone_high", "breakout", latest, previous, entry_high, vol_burst_ratio, vwap, redball, "放量突破观察区间上沿", "minute_window"))
@@ -532,6 +624,22 @@ def detect_events(candidate: dict[str, Any], bars: pd.DataFrame, cutoff: pd.Time
     acceleration_ok, acceleration_ref, acceleration_detail = qualifies_acceleration(candidate, latest, previous, vwap, redball, vol_burst_ratio)
     if acceleration_ok:
         events.append(make_event(candidate, "gemini_acceleration_watch", "strength", latest, previous, acceleration_ref, vol_burst_ratio, vwap, redball, acceleration_detail, "minute_window"))
+    if source == "gemini_scenario":
+        limit_price = script_limit_up_ref(pre_close, limit_pct)
+        if limit_price is not None:
+            prior_hit = False
+            for _, row in selected.iloc[:-1].iterrows():
+                row_close = numeric(row.get("close"))
+                if row_close is not None and row_close >= limit_price * 0.997:
+                    prior_hit = True
+                    break
+            if prior_hit and close < limit_price * 0.997:
+                event = make_event(candidate, "script_limit_up_broken", "risk", latest, previous, limit_price, vol_burst_ratio, vwap, redball, "Gemini A剧本票涨停打开/封板松动", "minute_window")
+                if pre_close is not None and pre_close > 0:
+                    event["pct_from_open"] = round((close - pre_close) / pre_close * 100.0, 2)
+                    event["pre_close"] = pre_close
+                    event["limit_pct"] = limit_pct
+                events.append(event)
     return events
 
 
@@ -572,6 +680,23 @@ def load_port_bars(ts_code: str, trade_date: str) -> pd.DataFrame:
         return pd.DataFrame()
     records = [row for row in daily_bars if isinstance(row, dict) and str(row.get("ts_code") or "").upper() == ts_code]
     return bars_from_records(records, ts_code)
+
+
+def fetch_live_daily_bars(ts_code: str, trade_date: str) -> pd.DataFrame:
+    if trade_date != datetime.now().strftime("%Y%m%d"):
+        return pd.DataFrame()
+    pro = get_tushare_pro()
+    dataframe = pro.rt_min_daily(ts_code=ts_code, freq="1MIN")
+    if dataframe is None or dataframe.empty:
+        return pd.DataFrame()
+    return bars_from_records(dataframe.to_dict(orient="records"), ts_code)
+
+
+def bars_are_stale(bars: pd.DataFrame, cutoff: pd.Timestamp, max_age_seconds: int) -> bool:
+    if bars.empty:
+        return True
+    last_time = pd.Timestamp(bars.iloc[-1]["time"])
+    return (cutoff - last_time).total_seconds() > max_age_seconds
 
 
 def fetch_latest_snapshots(ts_codes: list[str], trade_date: str) -> dict[str, pd.Series]:
@@ -619,9 +744,9 @@ def detect_latest_risk_events(candidate: dict[str, Any], latest: pd.Series, redb
 def event_cooldown_minutes(event_type: str) -> int:
     if event_type in {"break_stop_loss", "break_gemini_abort", "break_support_two_bars", "break_support_latest"}:
         return STOP_COOLDOWN_MINUTES
-    if event_type == "gemini_realization_confirmed":
+    if event_type in {"gemini_realization_confirmed", "script_limit_up", "script_limit_up_near"}:
         return REALIZATION_COOLDOWN_MINUTES
-    if event_type == "gemini_acceleration_watch":
+    if event_type in {"gemini_acceleration_watch", "script_limit_up_broken"}:
         return ACCELERATION_COOLDOWN_MINUTES
     return BREAKOUT_COOLDOWN_MINUTES
 
@@ -661,6 +786,9 @@ def select_push_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         "break_gemini_abort": 7,
         "break_support_two_bars": 6,
         "break_support_latest": 5,
+        "script_limit_up_broken": 6,
+        "script_limit_up": 6,
+        "script_limit_up_near": 5,
         "gemini_realization_confirmed": 4,
         "gemini_acceleration_watch": 3,
         "gemini_watch_flat_abnormal_surge": 3,
@@ -774,6 +902,9 @@ def event_title(event: dict[str, Any]) -> str:
         "break_support_latest": "失守支撑",
         "gemini_realization_confirmed": "剧本兑现",
         "gemini_acceleration_watch": "盘中加速",
+        "script_limit_up": "剧本涨停",
+        "script_limit_up_near": "临近涨停",
+        "script_limit_up_broken": "涨停打开",
         "gemini_watch_flat_abnormal_surge": "空仓异动",
         "breakout_entry_zone_high": "催化突破",
         "break_entry_zone_low": "催化失效",
@@ -785,6 +916,7 @@ def event_content(event: dict[str, Any]) -> str:
     gemini = event.get("gemini") if isinstance(event.get("gemini"), dict) else {}
     price_move_label = "开盘后" if event.get("bar_mode") == "minute_window" else "本分钟"
     assist_signal = event.get("assist_signal") if isinstance(event.get("assist_signal"), dict) else {}
+    decision_gate = event.get("decision_push_gate") if isinstance(event.get("decision_push_gate"), dict) else {}
     if event.get("source_family") == "s7_catalyst_shadow" and event.get("human_track"):
         gates_passed = event.get("gates_passed") if isinstance(event.get("gates_passed"), list) else []
         gates_failed = event.get("gates_failed") if isinstance(event.get("gates_failed"), list) else []
@@ -796,6 +928,7 @@ def event_content(event: dict[str, Any]) -> str:
             f"- 证据通过: {' / '.join(gates_passed) if gates_passed else '—'}",
             f"- 证据未过: {' / '.join(gates_failed) if gates_failed else '—'}",
             f"- 当前价: {event['close_at_fire']:.2f} ({price_move_label} {pct_text(event.get('pct_from_open'))}; 较上一根 {pct_text(event.get('pct_chg_intra'))})",
+            f"- 决策级预测: {decision_gate.get('summary', '—')}",
             f"- 关键位: 止损 {event.get('stop_loss') or '—'} | 区间 {event.get('entry_zone') or '—'} | VWAP {event.get('vwap_at_fire') or '—'}",
             f"- 池子归属: {event.get('role')} <- {event.get('source_family')} (shadow_only_observe 仍生效)",
             f"- 红球: {event.get('redball_band') or '—'}/{event.get('redball_trend') or '—'} (健康分 {event.get('redball_score') or '—'})",
@@ -808,6 +941,7 @@ def event_content(event: dict[str, Any]) -> str:
         render_assist_card_block(assist_signal),
         f"- 紧急事件: {event['detail']}",
         f"- 当前价: {event['close_at_fire']:.2f} ({price_move_label} {pct_text(event.get('pct_from_open'))}; 较上一根 {pct_text(event.get('pct_chg_intra'))})",
+        f"- 决策级预测: {decision_gate.get('summary', '—')}",
         f"- 数据模式: {event.get('bar_mode')}",
         f"- 关键位: 止损 {event.get('stop_loss') or '—'} | 防守 {event.get('support_low') or event.get('abort_price') or '—'} | 区间 {event.get('entry_zone') or '—'} | VWAP {event.get('vwap_at_fire') or '—'}",
         f"- 池子: {event.get('role')} <- {event.get('source_family')}",
@@ -934,6 +1068,13 @@ def push_events(events: list[dict[str, Any]], state: dict[str, str], alert_state
     for event in events:
         if event.get("suppress_push"):
             continue
+        confidence = numeric(event.get("confidence_override"))
+        if confidence is None:
+            confidence = confidence_for_event(event)
+        verdict = urgent_decision_verdict(event, confidence)
+        event["decision_push_gate"] = verdict
+        if not bool(verdict["allow"]):
+            continue
         title = event_title(event)
         content = event_content(event)
         validate_no_forbidden({"title": title, "content": content})
@@ -1031,9 +1172,11 @@ def source_chain_for_event(event: dict[str, Any]) -> list[str]:
 def confidence_for_event(event: dict[str, Any]) -> float:
     if event.get("event_type") in {"break_stop_loss", "break_gemini_abort"}:
         return 0.8
+    if event.get("event_type") in {"script_limit_up", "script_limit_up_broken"}:
+        return 0.78
     if event.get("event_type") in {"break_support_two_bars", "break_support_latest"}:
         return 0.72
-    if event.get("event_type") == "gemini_realization_confirmed":
+    if event.get("event_type") in {"gemini_realization_confirmed", "script_limit_up_near"}:
         return 0.7
     if event.get("event_type") == "gemini_acceleration_watch":
         return 0.66
@@ -1186,6 +1329,7 @@ def run_once(args: argparse.Namespace) -> dict[str, Any]:
         "missing_bar_count": 0,
         "latest_snapshot_count": 0,
         "degraded_latest_only_count": 0,
+        "stale_port_live_fallback_count": 0,
         "errors": [],
     }
     all_events: list[dict[str, Any]] = []
@@ -1202,6 +1346,13 @@ def run_once(args: argparse.Namespace) -> dict[str, Any]:
             try:
                 ts_code = str(candidate["ts_code"])
                 bars = load_port_bars(ts_code, trade_date)
+                if bars.empty:
+                    bars = fetch_live_daily_bars(ts_code, trade_date)
+                elif bars_are_stale(bars, cutoff, 90):
+                    live_bars = fetch_live_daily_bars(ts_code, trade_date)
+                    if not live_bars.empty:
+                        bars = live_bars
+                        heartbeat["stale_port_live_fallback_count"] += 1
                 selected = select_closed_bars(bars, cutoff)
                 if not selected.empty:
                     heartbeat["scanned_count"] += 1

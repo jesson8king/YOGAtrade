@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 CATALYST_SHADOW_MAX_AGE_DAYS = 5
+THS_SELF_SELECTED_PATH = "ths_self_selected_watchlist.json"
 
 
 class UniverseItem(TypedDict, total=False):
@@ -80,6 +81,10 @@ def read_json_object(path: Path) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise TypeError(f"json artifact must be object: {path}")
     return payload
+
+
+def ths_self_selected_path(base_path: Path) -> Path:
+    return base_path / "track" / THS_SELF_SELECTED_PATH
 
 
 def date_age_days(current_date: str, source_date: str) -> int | None:
@@ -477,11 +482,52 @@ def load_opening_anchor_diffusion_universe(base_path: Path, trade_date: str) -> 
     return items
 
 
+def ths_self_selected_item(row: dict[str, Any], source_path: Path, trade_date: str) -> UniverseItem | None:
+    ts_code = normalize_ts_code(row.get("ts_code") or row.get("code"))
+    if not ts_code:
+        return None
+    return {
+        "ts_code": ts_code,
+        "code": ts_code.split(".")[0],
+        "name": str(row.get("name") or ""),
+        "role": "market_watch",
+        "source_family": "ths_self_selected",
+        "source_path": str(source_path),
+        "source_trade_date": str(row.get("source_trade_date") or trade_date),
+        "trust_level": "L_MANUAL_WATCH",
+        "post_close_evaluation_only": False,
+        "manual_action_allowed": False,
+        "note": "ths_self_selected; TATA watch only; read_only; no_auto_trade",
+    }
+
+
+def load_ths_self_selected_universe(base_path: Path, trade_date: str) -> list[UniverseItem]:
+    path = ths_self_selected_path(base_path)
+    if not path.exists():
+        return []
+    payload = read_json_object(path)
+    rows = payload.get("items") if isinstance(payload.get("items"), list) else []
+    items: list[UniverseItem] = []
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        item = ths_self_selected_item(row, path, trade_date)
+        if item is None:
+            continue
+        ts_code = str(item.get("ts_code") or "")
+        if ts_code and ts_code not in seen:
+            seen.add(ts_code)
+            items.append(item)
+    return items
+
+
 def load_market_watch_universe(base_path: Path, trade_date: str) -> list[UniverseItem]:
     items: list[UniverseItem] = []
     seen: set[tuple[str, str, str]] = set()
     for row in (
-        load_catalyst_shadow_universe(base_path, trade_date)
+        load_ths_self_selected_universe(base_path, trade_date)
+        + load_catalyst_shadow_universe(base_path, trade_date)
         + load_kpl_lock_king_universe(base_path, trade_date, 2)
         + load_opening_anchor_diffusion_universe(base_path, trade_date)
     ):

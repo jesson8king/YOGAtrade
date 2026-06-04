@@ -29,7 +29,7 @@ import json
 import math
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +44,7 @@ if str(cfg.REPO_DIR) not in sys.path:
 from jaeger_core import get_config, get_tushare_pro, is_trading_day, push_wechat
 from yoga_assist_freshness_gate import FreshnessDecision
 from yoga_assist_signal_bus import accepted_signal_ids, build_signal_id, route_signals
+from yoga_decision_push_gate import intraday_decision_verdict
 from yoga_watch_universe import load_manual_position_universe, load_market_watch_universe
 
 KPL_TRACK_DIR = cfg.TRACK_DIR / "kaipanla"
@@ -75,6 +76,7 @@ KPL_REDBALL_FRESHNESS_SECONDS = 180
 KPL_REDBALL_RECENT_ROWS = 3
 KPL_REDBALL_STRONG_SCORE = 70
 KPL_REDBALL_WEAK_SCORE = 35
+PRICE_LIMIT_CACHE: dict[tuple[str, str], tuple[float | None, float | None]] = {}
 
 
 def parse_args() -> argparse.Namespace:
@@ -105,7 +107,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--cutoff-time", default=None, help="只取该时间之前的分钟,如 11:00 / 14:30")
     parser.add_argument("--push-min-conf", type=float, default=0.65,
-                        help="高信号推送门槛 confidence,默认 0.65")
+                        help="模型候选最低 confidence; 方糖推送另需决策级门禁,默认 0.65")
     parser.add_argument(
         "--push-watch-summary",
         action="store_true",
@@ -131,6 +133,11 @@ def normalize_date(text: str) -> str:
 def load_watch_list(trade_date: str) -> list[dict[str, Any]]:
     items = load_manual_position_watch_items(trade_date)
     seen = {str(item.get("ts_code") or "") for item in items}
+    for item in load_gemini_scenario_watch_items(trade_date):
+        ts_code = str(item.get("ts_code") or "")
+        if ts_code and ts_code not in seen:
+            seen.add(ts_code)
+            items.append(item)
     for item in load_market_watch_items(trade_date):
         ts_code = str(item.get("ts_code") or "")
         if ts_code and ts_code not in seen:
@@ -152,6 +159,62 @@ def normalize_ts_code(value: Any) -> str:
         return text
     suffix = "SH" if code.startswith(("5", "6", "9")) else "SZ"
     return f"{code}.{suffix}"
+
+
+def stock_limit_pct(ts_code: str, name: str) -> float | None:
+    clean_name = str(name or "").strip().upper()
+    if clean_name.startswith(("N", "C")):
+        return None
+    if clean_name.startswith(("*ST", "ST")):
+        return 0.05
+    code = normalize_ts_code(ts_code)
+    digits = code.split(".")[0]
+    suffix = code.split(".")[-1] if "." in code else ""
+    if suffix == "BJ":
+        return 0.30
+    if digits.startswith(("300", "301", "688", "689")):
+        return 0.20
+    if suffix in {"SH", "SZ"}:
+        return 0.10
+    return None
+
+
+def fetch_pre_close(ts_code: str, trade_date: str) -> float | None:
+    key = (normalize_ts_code(ts_code), trade_date)
+    if key in PRICE_LIMIT_CACHE:
+        return PRICE_LIMIT_CACHE[key][0]
+    pro = get_tushare_pro()
+    start_date = (datetime.strptime(trade_date, "%Y%m%d") - timedelta(days=14)).strftime("%Y%m%d")
+    dataframe = pro.daily(
+        ts_code=key[0],
+        start_date=start_date,
+        end_date=trade_date,
+        fields="ts_code,trade_date,close,pre_close",
+    )
+    result = None
+    if dataframe is not None and not dataframe.empty:
+        rows = dataframe.copy()
+        rows["trade_date"] = rows["trade_date"].astype(str)
+        today_rows = rows[rows["trade_date"] == trade_date]
+        if not today_rows.empty:
+            result = safe_float(today_rows.iloc[0].get("pre_close"))
+        if result is None:
+            previous_rows = rows[rows["trade_date"] < trade_date].sort_values("trade_date")
+            if not previous_rows.empty:
+                result = safe_float(previous_rows.iloc[-1].get("close"))
+    PRICE_LIMIT_CACHE[key] = (result, None)
+    return result
+
+
+def enrich_price_limit_context(watch_item: dict[str, Any], trade_date: str) -> dict[str, Any]:
+    item = dict(watch_item)
+    ts_code = str(item.get("ts_code") or "")
+    name = str(item.get("name") or "")
+    pre_close = fetch_pre_close(ts_code, trade_date)
+    limit_pct = stock_limit_pct(ts_code, name)
+    item["pre_close"] = pre_close
+    item["limit_pct"] = limit_pct
+    return item
 
 
 def read_json_object(path: Path) -> dict[str, Any]:
@@ -256,6 +319,51 @@ def market_watch_item(row: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def gemini_scenario_watch_item(row: dict[str, Any], context: dict[str, Any]) -> dict[str, Any] | None:
+    ts_code = normalize_ts_code(row.get("ts_code"))
+    if not ts_code:
+        return None
+    trigger_spec = row.get("trigger_spec") if isinstance(row.get("trigger_spec"), dict) else {}
+    return {
+        "ts_code": ts_code,
+        "name": str(row.get("name") or ""),
+        "role": "gemini_script_watch",
+        "buy_price": None,
+        "shares": None,
+        "stop_loss": trigger_spec.get("stop_loss"),
+        "target": trigger_spec.get("target") or trigger_spec.get("resistance_high"),
+        "entry_zone_low": trigger_spec.get("entry_zone_low"),
+        "entry_zone_high": trigger_spec.get("entry_zone_high") or trigger_spec.get("resistance_high"),
+        "source_family": "gemini_scenario",
+        "signal_date": str(context.get("brief_date") or context.get("date") or ""),
+        "note": f"opening_scenario:{context.get('phase') or '-'}; read_only; no_auto_trade",
+    }
+
+
+def load_gemini_scenario_watch_items(trade_date: str) -> list[dict[str, Any]]:
+    report = latest_opening_scenario_report(trade_date)
+    rows = report.get("rows")
+    if not isinstance(rows, list):
+        return []
+    context_by_code = load_opening_scenario_context(trade_date)
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        ts_code = normalize_ts_code(row.get("ts_code"))
+        context = context_by_code.get(ts_code, {})
+        item = gemini_scenario_watch_item(row, context)
+        if item is None:
+            continue
+        item = enrich_price_limit_context(item, trade_date)
+        code = str(item.get("ts_code") or "")
+        if code and code not in seen:
+            seen.add(code)
+            items.append(item)
+    return items
+
+
 def load_market_watch_items(trade_date: str) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -357,6 +465,7 @@ def load_catalyst_shadow_watch_items(trade_date: str) -> list[dict[str, Any]]:
         item = catalyst_shadow_watch_item(row, signal_date)
         if item is None:
             continue
+        item = enrich_price_limit_context(item, trade_date)
         ts_code = item["ts_code"]
         if ts_code in seen:
             continue
@@ -513,9 +622,11 @@ def detect_alerts_one(
     entry_high = watch_item.get("entry_zone_high")
     buy_price = watch_item.get("buy_price")
 
-    pre_close = float(bars.iloc[0]["open"])  # 用 09:30 第一根 open 作 pre_close 代理
-    limit_up_price = round(pre_close * 1.10, 2)
-    limit_down_price = round(pre_close * 0.90, 2)
+    pre_close = safe_float(watch_item.get("pre_close"))
+    limit_pct = safe_float(watch_item.get("limit_pct"))
+    has_price_limit_context = pre_close is not None and pre_close > 0 and limit_pct is not None
+    limit_up_price = None if not has_price_limit_context else round(pre_close * (1.0 + limit_pct), 2)
+    limit_down_price = None if not has_price_limit_context else round(pre_close * (1.0 - limit_pct), 2)
 
     bars["pct_chg_intra"] = (bars["close"] - bars["close"].shift(1)) / bars["close"].shift(1) * 100.0
     bars["vol_ma"] = bars["vol"].rolling(VOL_BURST_LOOKBACK, min_periods=5).mean().shift(1)
@@ -540,7 +651,7 @@ def detect_alerts_one(
             "low": float(row["low"]),
             "vol": float(row["vol"]),
             "pct_chg_intra": None if pd.isna(row["pct_chg_intra"]) else float(row["pct_chg_intra"]),
-            "pct_from_pre_close": float((row["close"] - pre_close) / pre_close * 100.0),
+            "pct_from_pre_close": None if pre_close is None or pre_close <= 0 else float((row["close"] - pre_close) / pre_close * 100.0),
         }
         if extra:
             alert.update(extra)
@@ -558,9 +669,9 @@ def detect_alerts_one(
         if role == "watch" and entry_low is not None and entry_high is not None and entry_high > 0:
             if entry_low <= close <= entry_high:
                 fire("price", "enter_zone", row, {"zone": [entry_low, entry_high]})
-        if close >= limit_up_price * (1 - PRICE_BAND_PCT):
+        if limit_up_price is not None and close >= limit_up_price * (1 - PRICE_BAND_PCT):
             fire("structure", "hit_limit_up", row, {"limit_price": limit_up_price})
-        if close <= limit_down_price * (1 + PRICE_BAND_PCT):
+        if limit_down_price is not None and close <= limit_down_price * (1 + PRICE_BAND_PCT):
             fire("structure", "hit_limit_down", row, {"limit_price": limit_down_price})
 
         # 量能事件
@@ -581,7 +692,7 @@ def detect_alerts_one(
     if hit_times:
         first_hit = hit_times[0]
         post = bars[bars["time"] > first_hit]
-        broke = post[post["close"] < limit_up_price * (1 - PRICE_BAND_PCT)]
+        broke = pd.DataFrame() if limit_up_price is None else post[post["close"] < limit_up_price * (1 - PRICE_BAND_PCT)]
         if not broke.empty:
             row = broke.iloc[0]
             fire("structure", "limit_up_broken", row, {"first_hit_time": first_hit.strftime("%H:%M")})
@@ -1212,15 +1323,20 @@ def should_push_signal(record: dict[str, Any], min_conf: float, state: dict[str,
     if alert_push_key(record) in state:
         return False
     diag = record.get("diagnosis") or {}
-    diagnosis_meta = record.get("diagnosis_meta") or {}
     action = str(diag.get("action") or "").lower()
-    confidence = diag.get("confidence")
-    actionable = {"exit", "reduce", "add", "enter", "drop", "hold", "watch"}
-    if diagnosis_meta.get("final_status") == "model_disagreement":
-        return True
-    if isinstance(confidence, (int, float)) and confidence >= min_conf and action in actionable:
-        return True
-    return redball_boosted_push(record)
+    if action not in {"exit", "reduce", "add", "enter", "drop", "hold", "watch"}:
+        record["decision_push_gate"] = {
+            "allow": False,
+            "reason": "non_actionable_model_action",
+        }
+        return False
+    verdict = intraday_decision_verdict(record, min_conf)
+    record["decision_push_gate"] = verdict
+    return bool(verdict["allow"])
+
+
+def should_skip_gemini_diagnosis(watch_item: dict[str, Any]) -> bool:
+    return str(watch_item.get("source_family") or "") == "gemini_scenario"
 
 
 def pro_review_gate(
@@ -1416,7 +1532,7 @@ def diagnose_alert(
         "2. 持仓者动作选项:hold(继续持有) / reduce(减仓) / exit(清仓) / add(加仓)。\n"
         "3. 观察者动作选项:enter(入场) / wait(继续等) / drop(放弃跟踪)。\n"
         "4. 输出严格 JSON,格式:{\"action\": \"...\", \"confidence\": 0.0~1.0, \"reason\": \"≤40字\", \"risk\": \"≤30字\"}。\n"
-        "5. confidence ≥ 0.65 才视为高信号。不确定就给 0.4~0.55,不要硬给高分。\n"
+        "5. confidence ≥ 0.65 只表示模型候选；方糖推送另需 ≥0.70 且价格边界清楚。不确定就给 0.4~0.55,不要硬给高分。\n"
         "6. 禁止使用'必涨''强烈推荐'等绝对化措辞。reason 必须引用具体证据字段。"
     )
     user_payload = {
@@ -1554,7 +1670,7 @@ def push_alert_if_high_signal(
     state: dict[str, str],
     dry_run: bool = False,
 ) -> bool:
-    """高信号 → 方糖推送。返回是否推送成功(或 dry-run 命中)。"""
+    """Decision-grade signal -> FangTang push. Returns whether push happened."""
     diag = record.get("diagnosis") or {}
     conf = diag.get("confidence")
     action = (diag.get("action") or "").lower()
@@ -1566,6 +1682,7 @@ def push_alert_if_high_signal(
 
     w = record["watch_item"]
     a = record["alert"]
+    is_gemini_scenario = str(w.get("source_family") or "") == "gemini_scenario"
     assist_signal = record.get("assist_signal") if isinstance(record.get("assist_signal"), dict) else {}
     redball = record.get("kpl_redball") or {}
     flash_diag = record.get("flash_diagnosis") or {}
@@ -1583,6 +1700,12 @@ def push_alert_if_high_signal(
     push_key = alert_push_key(record)
     if push_key in state:
         return False
+    decision_gate = record.get("decision_push_gate")
+    if not isinstance(decision_gate, dict):
+        decision_gate = intraday_decision_verdict(record, min_conf)
+        record["decision_push_gate"] = decision_gate
+    if not bool(decision_gate.get("allow")):
+        return False
 
     pct = a.get("pct_from_pre_close")
     pct_str = f"{pct:+.2f}%" if pct is not None else "n/a"
@@ -1596,14 +1719,18 @@ def push_alert_if_high_signal(
             f"({redball.get('health_band')}); 买压 {redball.get('buy_pressure_pct')}%; "
             f"净额 {redball.get('net_amount_wan')}万; 最近 {redball.get('trend_direction')}"
         )
-    confidence_line = f"- 最终 confidence: {conf:.2f}\n" if conf is not None else "- 最终 confidence: 未调用或未返回\n"
+    confidence_line = "- 最终 confidence: Gemini规则异动，未调用模型\n" if is_gemini_scenario else f"- 最终 confidence: {conf:.2f}\n" if conf is not None else "- 最终 confidence: 未调用或未返回\n"
     flash_line = ""
-    if isinstance(flash_diag, dict) and flash_diag:
+    if is_gemini_scenario:
+        flash_line = "- Flash复核: 已跳过；Gemini剧本票仅规则提示\n"
+    elif isinstance(flash_diag, dict) and flash_diag:
         flash_conf = flash_diag.get("confidence")
         flash_conf_text = f"{flash_conf:.2f}" if isinstance(flash_conf, (int, float)) else "n/a"
         flash_line = f"- Flash复核: confidence={flash_conf_text}；{flash_diag.get('reason', '')}\n"
     pro_line = ""
-    if isinstance(pro_diag, dict) and pro_diag:
+    if is_gemini_scenario:
+        pro_line = ""
+    elif isinstance(pro_diag, dict) and pro_diag:
         pro_conf = pro_diag.get("confidence")
         pro_conf_text = f"{pro_conf:.2f}" if isinstance(pro_conf, (int, float)) else "n/a"
         pro_line = f"- Pro复核: confidence={pro_conf_text}；{pro_diag.get('reason', '')}\n"
@@ -1620,6 +1747,7 @@ def push_alert_if_high_signal(
         f"- 当前价: {a['close']:.2f}  (今日 {pct_str})\n"
         f"- 观察来源: {w.get('note','')}\n"
         f"{redball_line}\n"
+        f"- 决策级预测: {decision_gate.get('summary', '')}\n"
         f"{opening_scenario_line(opening_scenario)}"
         f"\n"
         f"### 模型诊断\n"
@@ -1628,10 +1756,16 @@ def push_alert_if_high_signal(
         f"{flash_line}"
         f"{pro_line}"
     )
-    content += (
-        f"- 理由: {diag.get('reason','')}\n"
-        f"- 风险: {diag.get('risk','')}\n"
-    )
+    if is_gemini_scenario:
+        content += (
+            f"- 理由: Gemini剧本票规则异动: {a['category']} / {a['sub_event']}\n"
+            "- 风险: 仅人工复核提示，不引用模型买卖措辞\n"
+        )
+    else:
+        content += (
+            f"- 理由: {diag.get('reason','')}\n"
+            f"- 风险: {diag.get('risk','')}\n"
+        )
 
     if dry_run:
         print(f"[push-dry] {title}")
@@ -1696,7 +1830,16 @@ def build_intraday_assist_signal(record: dict[str, Any], trade_date: str, eviden
         action_class = "WATCH"
         severity = 1
         manual_required = False
-    reason = str(diagnosis.get("reason") or redball_signal_label(alert, record.get("kpl_redball") or {}))[:80]
+    source_family = str(watch_item.get("source_family") or "")
+    if source_family == "gemini_scenario":
+        action_class = "WATCH"
+        severity = 1
+        manual_required = False
+        reason = f"Gemini剧本票规则异动: {alert.get('category')}/{alert.get('sub_event')}"
+        confidence = 0.0
+    else:
+        reason = str(diagnosis.get("reason") or redball_signal_label(alert, record.get("kpl_redball") or {}))[:80]
+        confidence = float(diagnosis.get("confidence") or 0.0)
     signal = {
         "ts_event": iso_from_event_time(event_time),
         "ts_emit": datetime.now().isoformat(timespec="seconds"),
@@ -1709,7 +1852,7 @@ def build_intraday_assist_signal(record: dict[str, Any], trade_date: str, eviden
         "module": "intraday_watch",
         "action_class": action_class,
         "severity": severity,
-        "confidence": float(diagnosis.get("confidence") or 0.0),
+        "confidence": confidence,
         "reason_code": f"intraday_{alert.get('category')}_{alert.get('sub_event')}",
         "human_reason": reason or "盘中异动触发人工复核",
         "evidence": {
@@ -1818,7 +1961,7 @@ def session_phase_from_event_time(value: str) -> str:
 
 
 def render_markdown(records: list[dict[str, Any]], trade_date: str) -> str:
-    high_signal = [r for r in records if r.get("diagnosis") and (r["diagnosis"].get("confidence") or 0) >= 0.65]
+    model_candidates = [r for r in records if r.get("diagnosis") and (r["diagnosis"].get("confidence") or 0) >= 0.65]
     redball_boosted_count = sum(1 for r in records if redball_boosted_push(r))
     llm_budget_skipped = sum(1 for r in records if (r.get("diagnosis_meta") or {}).get("status") == "skipped_budget")
     sorted_records = sorted(records, key=lambda item: str((item.get("alert") or {}).get("time") or ""))
@@ -1826,18 +1969,18 @@ def render_markdown(records: list[dict[str, Any]], trade_date: str) -> str:
     lines.append(f"# 盘中异动监控简报 {trade_date}")
     lines.append("")
     lines.append(f"- 总异动数: {len(records)}")
-    lines.append(f"- 高信号 (conf ≥ 0.65): {len(high_signal)}")
+    lines.append(f"- 模型候选 (conf ≥ 0.65, 方糖另过决策级门禁): {len(model_candidates)}")
     lines.append(f"- 红球确认异动: {redball_boosted_count}")
     lines.append(f"- LLM 预算跳过数: {llm_budget_skipped}")
     lines.append(f"- 生成时间: {datetime.now().isoformat(timespec='seconds')}")
     lines.append("")
 
-    if high_signal:
-        lines.append("## 高信号 (conf ≥ 0.65)")
+    if model_candidates:
+        lines.append("## 模型候选 (conf ≥ 0.65, 非方糖推送承诺)")
         lines.append("")
         lines.append("时间 | 票 | 角色 | 异动 | 红球 | 动作 | conf | reason | risk")
         lines.append("--- | --- | --- | --- | --- | --- | ---: | --- | ---")
-        for r in high_signal:
+        for r in model_candidates:
             w = r["watch_item"]
             a = r["alert"]
             d = r["diagnosis"]
@@ -1941,7 +2084,12 @@ def main() -> None:
             flash_diagnosis = None
             pro_review = None
             diagnosis_meta: dict[str, Any] | None = None
-            if not args.no_llm:
+            if should_skip_gemini_diagnosis(item):
+                diagnosis_meta = {
+                    "status": "skipped_gemini_rule_only",
+                    "reason": "gemini_scenario_events_are_rule_only",
+                }
+            elif not args.no_llm:
                 elapsed = time.monotonic() - llm_budget_started_at
                 remaining = args.llm_budget_seconds - elapsed
                 if remaining < LLM_MIN_REMAINING_SECONDS:
@@ -2027,7 +2175,7 @@ def main() -> None:
     if pro_review_stats is not None:
         print(f"[done] pro_review_stats={pro_review_stats}")
 
-    # 高信号 → 方糖推送
+    # 决策级信号 → 方糖推送
     if not args.no_push:
         before = dict(push_state)
         accepted_assist_ids = prepare_intraday_assist_routes(
