@@ -104,6 +104,9 @@ EVIDENCE_BAND_HIGH = "high"
 SENTINEL_EVENT_TO_STATE: dict[str, str] = {
     "gemini_realization_confirmed": STATE_REALIZATION_CONFIRMED,
     "gemini_acceleration_watch": STATE_ACCELERATION_WATCH,
+    "script_limit_up": STATE_ACCELERATION_WATCH,
+    "script_limit_up_near": STATE_REALIZATION_CONFIRMED,
+    "script_limit_up_broken": STATE_RISK_WARNING,
     "breakout_entry_zone_high": STATE_REPAIR_CONFIRMED,
     "break_entry_zone_low": STATE_RISK_WARNING,
     "break_stop_loss": STATE_RISK_CONFIRMED,
@@ -324,7 +327,13 @@ def score_sentinel_event(event: Mapping[str, Any]) -> tuple[int, str]:
         score += HIGH_WEIGHT
     elif severity == "breakout":
         score += MEDIUM_WEIGHT
-    if event_type in {"gemini_realization_confirmed", "gemini_acceleration_watch"}:
+    if event_type in {
+        "gemini_realization_confirmed",
+        "gemini_acceleration_watch",
+        "script_limit_up",
+        "script_limit_up_near",
+        "script_limit_up_broken",
+    }:
         score += HIGH_WEIGHT
     try:
         vol_burst = float(event.get("vol_burst_ratio") or 0.0)
