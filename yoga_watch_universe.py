@@ -40,6 +40,18 @@ class UniverseItem(TypedDict, total=False):
     manual_action_allowed: bool
 
 
+class MarketIntelPriorContext(TypedDict, total=False):
+    ts_code: str
+    source_trade_date: str
+    prior_age_days: int
+    trust_level: str
+    runtime_boundary: dict[str, bool]
+    dragon_tiger_strength: float
+    late_structure_prior: str
+    late_return_pct: float
+    note: str
+
+
 def normalize_ts_code(value: Any) -> str:
     text = str(value or "").strip().upper()
     if not text:
@@ -120,15 +132,26 @@ def load_brief_position_context(base_path: Path, trade_date: str) -> dict[str, d
         if not ts_code:
             continue
         rich_row = rich_analysis.get(ts_code) if isinstance(rich_analysis.get(ts_code), dict) else {}
+        report_semantics = tactic.get("report_semantics") if isinstance(tactic.get("report_semantics"), dict) else {}
+        if not report_semantics and isinstance(rich_row.get("report_semantics"), dict):
+            report_semantics = rich_row["report_semantics"]
         context[ts_code] = {
             "source_path": str(path),
             "name": str(rich_row.get("stock_name") or tactic.get("stock_name") or tactic.get("name") or ts_code),
+            "action": str(tactic.get("action") or rich_row.get("action") or ""),
+            "semantic_action": str(tactic.get("semantic_action") or rich_row.get("semantic_action") or ""),
+            "trade_mode": str(tactic.get("trade_mode") or rich_row.get("trade_mode") or ""),
             "stop_loss": numeric(tactic.get("stop_loss")),
             "support_low": numeric(tactic.get("support") or tactic.get("support_low")),
             "abort_price": numeric(tactic.get("abort_price")),
             "entry_zone_low": None,
             "entry_zone_high": None,
             "target": numeric(tactic.get("target")),
+            "position_state": tactic.get("position_state") if isinstance(tactic.get("position_state"), dict) else rich_row.get("position_state") if isinstance(rich_row.get("position_state"), dict) else {},
+            "key_lines": tactic.get("key_lines") if isinstance(tactic.get("key_lines"), dict) else rich_row.get("key_lines") if isinstance(rich_row.get("key_lines"), dict) else {},
+            "execution_rules": tactic.get("execution_rules") if isinstance(tactic.get("execution_rules"), dict) else rich_row.get("execution_rules") if isinstance(rich_row.get("execution_rules"), dict) else {},
+            "forbidden_actions": tactic.get("forbidden_actions") if isinstance(tactic.get("forbidden_actions"), list) else rich_row.get("forbidden_actions") if isinstance(rich_row.get("forbidden_actions"), list) else [],
+            "report_semantics": report_semantics,
             "note": "Gemini script context only",
         }
     return context
@@ -342,6 +365,64 @@ def latest_daily_review_path(base_path: Path, trade_date: str) -> Path | None:
     if not candidates:
         return None
     return max(candidates, key=lambda item: (item[0], str(item[1])))[1]
+
+
+def load_market_intel_prior_context(base_path: Path, trade_date: str) -> dict[str, MarketIntelPriorContext]:
+    path = latest_daily_review_path(base_path, trade_date)
+    if path is None:
+        return {}
+    payload = read_json_object(path)
+    source_trade_date = str(payload.get("date") or "")
+    prior_age_days = date_age_days(trade_date, source_trade_date)
+    if prior_age_days is None or prior_age_days < 0 or prior_age_days > 1:
+        return {}
+    market_intel = payload.get("market_intel") if isinstance(payload.get("market_intel"), dict) else {}
+    dragon_tiger_rows = market_intel.get("dragon_tiger") if isinstance(market_intel.get("dragon_tiger"), list) else []
+    minute_rows = market_intel.get("minute_kline_digest") if isinstance(market_intel.get("minute_kline_digest"), list) else []
+    contexts: dict[str, MarketIntelPriorContext] = {}
+    for row in dragon_tiger_rows:
+        if not isinstance(row, dict):
+            continue
+        ts_code = normalize_ts_code(row.get("ts_code") or row.get("code"))
+        if not ts_code:
+            continue
+        contexts[ts_code] = {
+            "ts_code": ts_code,
+            "source_trade_date": source_trade_date,
+            "prior_age_days": prior_age_days,
+            "trust_level": "L_SHADOW",
+            "runtime_boundary": {
+                "trigger_allowed": False,
+                "ranking_allowed": True,
+                "explanation_allowed": True,
+            },
+            "dragon_tiger_strength": float(row.get("net_amount") or 0.0),
+            "note": "market_intel_prior_context; prior_only; non_trigger",
+        }
+    for row in minute_rows:
+        if not isinstance(row, dict):
+            continue
+        ts_code = normalize_ts_code(row.get("ts_code") or row.get("code"))
+        if not ts_code:
+            continue
+        context = contexts.setdefault(
+            ts_code,
+            {
+                "ts_code": ts_code,
+                "source_trade_date": source_trade_date,
+                "prior_age_days": prior_age_days,
+                "trust_level": "L_SHADOW",
+                "runtime_boundary": {
+                    "trigger_allowed": False,
+                    "ranking_allowed": True,
+                    "explanation_allowed": True,
+                },
+                "note": "market_intel_prior_context; prior_only; non_trigger",
+            },
+        )
+        context["late_structure_prior"] = str(row.get("trend") or "")
+        context["late_return_pct"] = float(row.get("late_return_pct") or 0.0)
+    return contexts
 
 
 def load_opening_anchor_diffusion_universe(base_path: Path, trade_date: str) -> list[UniverseItem]:

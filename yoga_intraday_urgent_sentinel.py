@@ -37,6 +37,13 @@ from yoga_assist_freshness_gate import FreshnessDecision
 from yoga_assist_signal_bus import accepted_signal_ids, build_signal_id, route_signals
 from yoga_catalyst_shadow_action import bool_env as catalyst_bool_env
 from yoga_catalyst_shadow_action import contains_soft_forbidden, decide as decide_catalyst_shadow_action
+from yoga_decision_push_gate import urgent_decision_verdict
+from yoga_relay_market_context import (
+    fetch_kpl_snapshot_batch,
+    fetch_relay_kline,
+    fetch_relay_snapshot_batch,
+    generated_ths_boundaries,
+)
 from intraday_watch import (
     fetch_redball_summary,
     load_opening_scenario_context,
@@ -283,7 +290,8 @@ def redball_label(summary: dict[str, Any]) -> str:
 def gemini_line(context: dict[str, Any]) -> str:
     if not context:
         return "—"
-    return f"{context.get('scenario_label') or context.get('scenario')} / 下一段 {context.get('most_likely_path') or '-'} / {context.get('phase') or '-'}"
+    semantic = context.get("semantic_action") or context.get("trade_mode") or "-"
+    return f"{context.get('scenario_label') or context.get('scenario')} / 下一段 {context.get('most_likely_path') or '-'} / {context.get('phase') or '-'} / 语义 {semantic}"
 
 
 def gemini_context_path(context: dict[str, Any]) -> str:
@@ -292,6 +300,52 @@ def gemini_context_path(context: dict[str, Any]) -> str:
 
 def gemini_context_resistance_high(context: dict[str, Any]) -> float | None:
     return numeric(context.get("resistance_high") or context.get("trigger_spec", {}).get("resistance_high") if isinstance(context.get("trigger_spec"), dict) else context.get("resistance_high"))
+
+
+def gemini_semantics_blocks_strength(context: dict[str, Any]) -> bool:
+    semantic_action = str(context.get("semantic_action") or "").upper()
+    position_state = context.get("position_state") if isinstance(context.get("position_state"), dict) else {}
+    return semantic_action in {"WATCH_FLAT", "REDUCE_EXIT"} or bool(position_state.get("is_flat"))
+
+
+def gemini_context_is_flat(context: dict[str, Any]) -> bool:
+    semantic_action = str(context.get("semantic_action") or "").upper()
+    position_state = context.get("position_state") if isinstance(context.get("position_state"), dict) else {}
+    shares = numeric(position_state.get("shares"))
+    if shares is not None and shares > 0:
+        return False
+    return semantic_action == "WATCH_FLAT" or bool(position_state.get("is_flat"))
+
+
+def qualifies_gemini_observe_surge(
+    candidate: dict[str, Any],
+    latest: pd.Series,
+    previous: pd.Series | None,
+    vwap: float | None,
+    redball: dict[str, Any],
+    vol_burst_ratio: float | None,
+) -> tuple[bool, float | None, str]:
+    if str(candidate.get("source_family") or "") != "gemini_scenario":
+        return False, None, ""
+    gemini = candidate.get("gemini") if isinstance(candidate.get("gemini"), dict) else {}
+    if not gemini_semantics_blocks_strength(gemini):
+        return False, None, ""
+    close = numeric(latest.get("close"))
+    open_price = numeric(latest.get("open"))
+    if close is None or open_price is None or open_price <= 0:
+        return False, None, ""
+    pct_from_open = (close - open_price) / open_price * 100.0
+    pct_chg_intra = 0.0
+    if previous is not None:
+        previous_close = numeric(previous.get("close"))
+        if previous_close is not None and previous_close > 0:
+            pct_chg_intra = (close - previous_close) / previous_close * 100.0
+    redball_ok = redball_supports_strength(redball) or str(redball.get("trend_direction") or "") == "inflow"
+    volume_ok = vol_burst_ratio is not None and vol_burst_ratio >= 1.8
+    price_ok = pct_from_open >= 3.0 or pct_chg_intra >= 1.0 or (vwap is not None and close > vwap and pct_from_open >= 1.5)
+    if not (price_ok and (volume_ok or redball_ok)):
+        return False, None, ""
+    return True, close, "Gemini空仓/退出票异常拉升观察"
 
 
 def redball_supports_strength(redball: dict[str, Any]) -> bool:
@@ -310,6 +364,8 @@ def qualifies_realization(candidate: dict[str, Any], latest: pd.Series, previous
         return False, None, ""
     role = str(candidate.get("role") or "watch")
     gemini = candidate.get("gemini") if isinstance(candidate.get("gemini"), dict) else {}
+    if gemini_semantics_blocks_strength(gemini):
+        return False, None, ""
     target = numeric(candidate.get("target"))
     resistance_high = gemini_context_resistance_high(gemini)
     path = gemini_context_path(gemini)
@@ -337,6 +393,8 @@ def qualifies_latest_realization(candidate: dict[str, Any], latest: pd.Series, r
     pct_from_open = (close - open_price) / open_price * 100.0
     role = str(candidate.get("role") or "watch")
     gemini = candidate.get("gemini") if isinstance(candidate.get("gemini"), dict) else {}
+    if gemini_semantics_blocks_strength(gemini):
+        return False, None, ""
     path = gemini_context_path(gemini)
     target = numeric(candidate.get("target"))
     resistance_high = gemini_context_resistance_high(gemini)
@@ -364,6 +422,8 @@ def qualifies_acceleration(candidate: dict[str, Any], latest: pd.Series, previou
     if (vol_burst_ratio or 0.0) < 1.8 or pct_chg_intra < 1.0 or str(redball.get("trend_direction") or "") != "inflow":
         return False, None, ""
     gemini = candidate.get("gemini") if isinstance(candidate.get("gemini"), dict) else {}
+    if gemini_semantics_blocks_strength(gemini):
+        return False, None, ""
     target = numeric(candidate.get("target"))
     entry_high = numeric(candidate.get("entry_zone_high"))
     path = gemini_context_path(gemini)
@@ -452,15 +512,20 @@ def detect_events(candidate: dict[str, Any], bars: pd.DataFrame, cutoff: pd.Time
     last_vol = numeric(latest.get("vol")) or 0.0
     vol_burst_ratio = last_vol / vol_ma if vol_ma > 0 else None
     vol_burst = vol_burst_ratio is not None and vol_burst_ratio >= VOL_BURST_RATIO
+    gemini = candidate.get("gemini") if isinstance(candidate.get("gemini"), dict) else {}
+    gemini_blocks_position_risk = source == "gemini_scenario" and gemini_context_is_flat(gemini)
 
-    if stop_loss is not None and close <= stop_loss and role in {"hold", "gemini", "watch"}:
+    if stop_loss is not None and close <= stop_loss and role in {"hold", "gemini", "watch"} and not gemini_blocks_position_risk:
         events.append(make_event(candidate, "break_stop_loss", "risk", latest, previous, stop_loss, vol_burst_ratio, vwap, redball, "跌破止损/失效位", "minute_window"))
-    if abort_price is not None and close <= abort_price and source == "gemini_scenario":
+    if abort_price is not None and close <= abort_price and source == "gemini_scenario" and not gemini_blocks_position_risk:
         events.append(make_event(candidate, "break_gemini_abort", "risk", latest, previous, abort_price, vol_burst_ratio, vwap, redball, "跌破 Gemini 剧本防守位", "minute_window"))
-    if support_low is not None and len(selected) >= 2 and source == "gemini_scenario":
+    if support_low is not None and len(selected) >= 2 and source == "gemini_scenario" and not gemini_blocks_position_risk:
         prev2_close = numeric(selected.iloc[-2].get("close"))
         if prev2_close is not None and close < support_low and prev2_close < support_low:
             events.append(make_event(candidate, "break_support_two_bars", "risk", latest, previous, support_low, vol_burst_ratio, vwap, redball, "连续两根收在支撑下方", "minute_window"))
+    observe_ok, observe_ref, observe_detail = qualifies_gemini_observe_surge(candidate, latest, previous, vwap, redball, vol_burst_ratio)
+    if observe_ok:
+        events.append(make_event(candidate, "gemini_watch_flat_abnormal_surge", "observe", latest, previous, observe_ref, vol_burst_ratio, vwap, redball, observe_detail, "minute_window"))
 
     pct_chg = (close - prev_close) / prev_close * 100.0 if prev_close > 0 else 0.0
     if entry_high is not None and close > entry_high and vol_burst and pct_chg > 0 and role == "watch":
@@ -541,12 +606,17 @@ def detect_latest_risk_events(candidate: dict[str, Any], latest: pd.Series, redb
     stop_loss = numeric(candidate.get("stop_loss"))
     abort_price = numeric(candidate.get("abort_price"))
     support_low = numeric(candidate.get("support_low"))
-    if stop_loss is not None and close <= stop_loss:
+    gemini = candidate.get("gemini") if isinstance(candidate.get("gemini"), dict) else {}
+    gemini_blocks_position_risk = source == "gemini_scenario" and gemini_context_is_flat(gemini)
+    if stop_loss is not None and close <= stop_loss and not gemini_blocks_position_risk:
         events.append(make_event(candidate, "break_stop_loss", "risk", latest, None, stop_loss, None, None, redball, "跌破止损/失效位", "latest_snapshot"))
-    if abort_price is not None and close <= abort_price and source == "gemini_scenario":
+    if abort_price is not None and close <= abort_price and source == "gemini_scenario" and not gemini_blocks_position_risk:
         events.append(make_event(candidate, "break_gemini_abort", "risk", latest, None, abort_price, None, None, redball, "跌破 Gemini 剧本防守位", "latest_snapshot"))
-    if support_low is not None and close < support_low and source == "gemini_scenario":
+    if support_low is not None and close < support_low and source == "gemini_scenario" and not gemini_blocks_position_risk:
         events.append(make_event(candidate, "break_support_latest", "risk", latest, None, support_low, None, None, redball, "最新快照跌破 Gemini 支撑位", "latest_snapshot"))
+    observe_ok, observe_ref, observe_detail = qualifies_gemini_observe_surge(candidate, latest, None, None, redball, None)
+    if observe_ok:
+        events.append(make_event(candidate, "gemini_watch_flat_abnormal_surge", "observe", latest, None, observe_ref, None, None, redball, observe_detail, "latest_snapshot"))
     realization_ok, realization_ref, realization_detail = qualifies_latest_realization(candidate, latest, redball)
     if realization_ok:
         events.append(make_event(candidate, "gemini_realization_confirmed", "strength", latest, None, realization_ref, None, None, redball, realization_detail, "latest_snapshot"))
@@ -592,7 +662,7 @@ def apply_cooldown(events: list[dict[str, Any]], state: dict[str, str]) -> list[
 
 
 def select_push_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    severity_rank = {"risk": 3, "strength": 2, "breakout": 1}
+    severity_rank = {"risk": 4, "strength": 3, "observe": 2, "breakout": 1}
     type_rank = {
         "break_stop_loss": 7,
         "break_gemini_abort": 7,
@@ -600,6 +670,7 @@ def select_push_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         "break_support_latest": 5,
         "gemini_realization_confirmed": 4,
         "gemini_acceleration_watch": 3,
+        "gemini_watch_flat_abnormal_surge": 3,
         "breakout_entry_zone_high": 2,
         "break_entry_zone_low": 2,
     }
@@ -628,6 +699,8 @@ def select_push_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         elif event["severity"] == "strength":
             if strength_count >= MAX_STRENGTH_PUSH_PER_RUN:
                 continue
+            strength_count += 1
+        elif event["severity"] == "observe":
             strength_count += 1
         elif event["severity"] == "breakout":
             if breakout_count >= MAX_BREAKOUT_PUSH_PER_RUN:
@@ -708,6 +781,7 @@ def event_title(event: dict[str, Any]) -> str:
         "break_support_latest": "失守支撑",
         "gemini_realization_confirmed": "剧本兑现",
         "gemini_acceleration_watch": "盘中加速",
+        "gemini_watch_flat_abnormal_surge": "空仓异动",
         "breakout_entry_zone_high": "催化突破",
         "break_entry_zone_low": "催化失效",
     }.get(str(event["event_type"]), "紧急")
@@ -724,7 +798,7 @@ def event_content(event: dict[str, Any]) -> str:
         return "\n".join([
             f"## {event.get('name') or ''} ({event['ts_code']})",
             f"- 时间: {event['fire_time']}",
-            f"- 人工动作: {event.get('human_track')}（仅人工参考，非买卖建议）",
+            f"- 人工动作: {event.get('human_track')}（仅人工参考，非交易建议）",
             f"- 触发: {event.get('human_reason')}",
             f"- 证据通过: {' / '.join(gates_passed) if gates_passed else '—'}",
             f"- 证据未过: {' / '.join(gates_failed) if gates_failed else '—'}",
@@ -747,7 +821,7 @@ def event_content(event: dict[str, Any]) -> str:
         f"- Gemini剧本: {gemini_line(gemini)}",
         f"- S7 shadow: {'有' if event.get('source_family') == 's7_catalyst_shadow' else '—'}",
         f"- 红球: {event.get('redball_band') or '—'}/{event.get('redball_trend') or '—'} (健康分 {event.get('redball_score') or '—'})",
-        "- 人工边界: 仅提示人工复核，不自动交易；不进入自动买卖或自动通过链路",
+        "- 人工边界: 仅提示人工复核，不自动交易；不进入自动交易或自动通过链路",
     ])
 
 
@@ -867,6 +941,14 @@ def push_events(events: list[dict[str, Any]], state: dict[str, str], alert_state
     for event in events:
         if event.get("suppress_push"):
             continue
+        confidence = float(event.get("confidence_override")) if event.get("confidence_override") is not None else confidence_for_event(event)
+        if source_allows_relay_generated_boundaries(event):
+            if not attach_relay_guardrails_for_urgent_event(event, confidence):
+                continue
+            verdict = urgent_decision_verdict(event, confidence)
+            event["decision_push_gate"] = verdict
+            if not verdict["allow"]:
+                continue
         title = event_title(event)
         content = event_content(event)
         validate_no_forbidden({"title": title, "content": content})
@@ -971,6 +1053,120 @@ def confidence_for_event(event: dict[str, Any]) -> float:
     if event.get("event_type") == "gemini_acceleration_watch":
         return 0.66
     return 0.62
+
+
+def source_allows_relay_generated_boundaries(event):
+    return str(event.get('source_family') or '') in {'ths_self_selected','tata_watch','market_watch'}
+
+
+def relay_generation_direction(event: dict[str, Any]) -> str:
+    event_type = str(event.get("event_type") or "")
+    if event_type in {"hit_limit_down", "break_stop_loss", "fast_drop", "limit_up_broken", "script_limit_up_broken", "break_gemini_abort", "break_support_two_bars", "break_support_latest", "break_entry_zone_low"}:
+        return "risk"
+    if event_type in {"hit_limit_up", "touch_target", "fast_rise", "script_limit_up", "script_limit_up_near", "gemini_realization_confirmed", "gemini_acceleration_watch", "breakout_entry_zone_high"}:
+        return "bullish"
+    if event.get("severity") == "risk":
+        return "risk"
+    if event.get("severity") in {"breakout", "strength"}:
+        return "bullish"
+    return "mixed"
+
+
+def first_context_row(result: Any, ts_code: str, kind: str) -> dict[str, Any]:
+    if not isinstance(result, dict):
+        return {"status": "missing", "reason": "fetch_invalid", "ts_code": ts_code}
+    rows = result.get("rows")
+    if not isinstance(rows, list):
+        return {"status": "missing", "reason": "rows_missing", "ts_code": ts_code}
+    normalized_ts_code = normalize_ts_code(ts_code)
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        row_ts_code = normalize_ts_code(row.get("ts_code") or row.get("code"))
+        if not row_ts_code or row_ts_code == normalized_ts_code:
+            return row
+    return {"status": "missing", "reason": "missing_row", "ts_code": ts_code, "kind": kind}
+
+
+def relay_redball_context_for_event(event: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "score": event.get("redball_score"),
+        "trend": event.get("redball_trend"),
+        "band": event.get("redball_band"),
+    }
+
+
+def attach_relay_guardrails_for_urgent_event(event: dict[str, Any], confidence: float) -> bool:
+    if not source_allows_relay_generated_boundaries(event):
+        return True
+    ts_code = normalize_ts_code(event.get("ts_code"))
+    if not ts_code:
+        event["decision_push_gate"] = urgent_decision_verdict(event, confidence)
+        event["decision_push_gate"].update({"allow": False, "reason": "missing_ts_code"})
+        return False
+    try:
+        snapshot_result = fetch_relay_snapshot_batch([ts_code])
+    except Exception as exc:
+        snapshot_result = {"status": "missing", "reason": "fetch_failed", "error": type(exc).__name__, "rows": []}
+    try:
+        kpl_result = fetch_kpl_snapshot_batch([ts_code])
+    except Exception as exc:
+        kpl_result = {"status": "missing", "reason": "fetch_failed", "error": type(exc).__name__, "rows": []}
+    try:
+        kline_5m = fetch_relay_kline(ts_code, klt=5, lmt=48)
+    except Exception as exc:
+        kline_5m = {"status": "missing", "reason": "fetch_failed", "error": type(exc).__name__, "rows": []}
+    kline_rows = kline_5m.get("rows") if isinstance(kline_5m, dict) and isinstance(kline_5m.get("rows"), list) else []
+    snapshot = first_context_row(snapshot_result, ts_code, "snapshot")
+    kpl = first_context_row(kpl_result, ts_code, "kpl_snapshot")
+    event["relay_context"] = {
+        "snapshot": snapshot,
+        "snapshot_fetch": snapshot_result,
+        "kline_5m": kline_5m,
+        "kpl": kpl,
+        "kpl_fetch": kpl_result,
+        "redball": relay_redball_context_for_event(event),
+    }
+    try:
+        generated = generated_ths_boundaries(
+            relay_generation_direction(event),
+            {"close": event.get("close_at_fire"), "sub_event": event.get("event_type")},
+            snapshot,
+            kline_rows,
+            kpl,
+        )
+    except Exception as exc:
+        generated = {
+            "allow": False,
+            "reason": "relay_generated_boundary_failed",
+            "error": type(exc).__name__,
+            "boundary_origin": None,
+            "trigger_price": None,
+            "support_price": None,
+            "stop_price": None,
+            "target_price": None,
+            "boundary_sources": [],
+            "boundary_count": 0,
+            "has_closed_5min_source": False,
+        }
+    event["generated_boundaries"] = generated
+    if generated.get("allow") is not True:
+        event["decision_push_gate"] = urgent_decision_verdict(event, confidence)
+        event["decision_push_gate"].update({"allow": False, "reason": str(generated.get("reason") or "relay_generated_boundary_blocked")})
+        return False
+    support_price = numeric(generated.get("support_price"))
+    trigger_price = numeric(generated.get("trigger_price"))
+    stop_price = numeric(generated.get("stop_price"))
+    target_price = numeric(generated.get("target_price"))
+    if support_price is not None and support_price > 0 and trigger_price is not None and trigger_price > 0:
+        event["entry_zone"] = [support_price, trigger_price]
+        event["support_low"] = support_price
+        event["ref_price"] = trigger_price
+    if stop_price is not None and stop_price > 0:
+        event["stop_loss"] = stop_price
+    if target_price is not None and target_price > 0:
+        event["target"] = target_price
+    return True
 
 
 def iso_from_fire_time(value: str) -> str:
@@ -1170,6 +1366,7 @@ def run_once(args: argparse.Namespace) -> dict[str, Any]:
         push_events_selected = apply_alert_state_filter(
             push_events_selected,
             alert_state_payload,
+            source="intraday_urgent_sentinel",
             trade_date=trade_date,
             audit_unmapped=bool(args.write) or bool(args.push),
         )

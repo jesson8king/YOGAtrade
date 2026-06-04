@@ -5,10 +5,95 @@ P0-2: 概念板块缓存与叙事映射增强
 - 写入 concept_cache.json
 - 被 narrative_tracker / news_predictor 调用
 """
-import json, os, time, sys
+import csv, json, os, time, sys
 
 BASE = '/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base'
 CACHE_FILE = os.path.join(BASE, 'concept_cache.json')
+KPL_CSV_CANDIDATES = [
+    os.path.join(BASE, 'data', 'kpl_concepts.csv'),
+    os.path.join(BASE, 'data', 'kpl_concepts 2.csv'),
+]
+
+
+def _ts_code_from_code(code):
+    code = str(code).strip()
+    if not code:
+        return ''
+    if '.' in code:
+        return code
+    if code.startswith(('6', '9')):
+        return code + '.SH'
+    if code.startswith(('0', '2', '3')):
+        return code + '.SZ'
+    if code.startswith(('4', '8')):
+        return code + '.BJ'
+    return code
+
+
+def _load_kpl_csv_path():
+    for path in KPL_CSV_CANDIDATES:
+        if os.path.exists(path):
+            return path
+    raise FileNotFoundError('KPL concept CSV not found: ' + ', '.join(KPL_CSV_CANDIDATES))
+
+
+def _build_cache_payload(concepts, stock_to_concepts, source):
+    return {
+        'update_date': time.strftime('%Y-%m-%d %H:%M'),
+        'source': source,
+        'concept_count': len(concepts),
+        'concepts': concepts,
+        'stock_to_concepts': stock_to_concepts,
+    }
+
+
+def build_concept_cache_from_kpl_csv():
+    csv_path = _load_kpl_csv_path()
+    concepts = {}
+    stock_to_concepts = {}
+    with open(csv_path, 'r', encoding='gbk') as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            code = _ts_code_from_code(row.get('股票代码', ''))
+            name = str(row.get('股票名称', '')).strip()
+            concept_text = str(row.get('完整概念', '')).strip()
+            if not code or not concept_text:
+                continue
+            stock_concepts = [c.strip() for c in concept_text.split('、') if c.strip()]
+            if not stock_concepts:
+                continue
+            stock_to_concepts[code] = stock_concepts
+            for concept_name in stock_concepts:
+                concept = concepts.setdefault(
+                    concept_name,
+                    {'id': 'kpl:' + concept_name, 'stocks': [], 'count': 0},
+                )
+                concept['stocks'].append({'ts_code': code, 'name': name})
+
+    for concept in concepts.values():
+        seen = set()
+        unique_stocks = []
+        for stock in concept['stocks']:
+            ts_code = stock['ts_code']
+            if ts_code in seen:
+                continue
+            seen.add(ts_code)
+            unique_stocks.append(stock)
+        concept['stocks'] = unique_stocks
+        concept['count'] = len(unique_stocks)
+
+    if not concepts or not stock_to_concepts:
+        raise RuntimeError('KPL concept CSV produced empty concept cache: ' + csv_path)
+
+    cache = _build_cache_payload(concepts, stock_to_concepts, 'kpl_static_csv')
+    with open(CACHE_FILE, 'w') as f:
+        json.dump(cache, f, ensure_ascii=False, indent=1)
+
+    total_stocks = sum(c['count'] for c in concepts.values())
+    unique_stocks = len(stock_to_concepts)
+    print(f"[concept] ✅ KPL缓存完成: {len(concepts)}板块, {total_stocks}成分股(去重{unique_stocks}), 写入 {CACHE_FILE}")
+    print(f"[concept] source={csv_path}")
+    return True
 
 def build_concept_cache():
     """构建概念板块缓存"""
@@ -18,7 +103,12 @@ def build_concept_cache():
     pro = ts.pro_api()
 
     # 1. 拉取概念板块列表
-    df = pro.concept()
+    try:
+        df = pro.concept()
+    except Exception as e:
+        print(f"[concept] ⚠️ Tushare concept() 不可用: {e}")
+        print("[concept] ↘️ 使用本地 KPL 静态概念 CSV 构建缓存")
+        return build_concept_cache_from_kpl_csv()
     if df is None or df.empty:
         print("[concept] \u2757 concept() \u8fd4\u56de\u7a7a")
         return False
@@ -78,12 +168,7 @@ def build_concept_cache():
             stock_to_concepts[code].append(cname)
 
     # 4. 写入缓存
-    cache = {
-        'update_date': time.strftime('%Y-%m-%d %H:%M'),
-        'concept_count': len(concepts),
-        'concepts': concepts,
-        'stock_to_concepts': stock_to_concepts,
-    }
+    cache = _build_cache_payload(concepts, stock_to_concepts, 'tushare_concept')
     with open(CACHE_FILE, 'w') as f:
         json.dump(cache, f, ensure_ascii=False, indent=1)
 

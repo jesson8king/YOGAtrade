@@ -16,7 +16,12 @@ sys.path.insert(0, str(ROOT / "factor_backtest"))
 
 import factor_backtest.intraday_watch as intraday_watch
 import yoga_intraday_urgent_sentinel as urgent_sentinel
-from yoga_watch_universe import load_manual_position_universe, load_market_watch_universe, manual_position_coverage
+from yoga_watch_universe import (
+    load_manual_position_universe,
+    load_market_watch_universe,
+    load_market_intel_prior_context,
+    manual_position_coverage,
+)
 
 
 def write_json(path: Path, payload: dict[str, object]) -> None:
@@ -195,6 +200,44 @@ class WatchUniverseTest(unittest.TestCase):
             self.assertIn("opening_anchor_post_close", families)
             self.assertIn("opening_anchor_diffusion_post_close", families)
             self.assertTrue(any(bool(row.get("post_close_evaluation_only")) for row in rows))
+
+    def test_market_intel_prior_context_requires_t1_and_lshadow_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            write_json(
+                root / "track" / "data_harbor_daily_review_20260526.json",
+                {
+                    "date": "20260526",
+                    "market_intel": {
+                        "dragon_tiger": [{"ts_code": "301205.SZ", "net_amount": 1066607867.81}],
+                        "minute_kline_digest": [{"ts_code": "301205.SZ", "trend": "late_acceleration", "late_return_pct": 2.1}],
+                    },
+                },
+            )
+
+            rows = load_market_intel_prior_context(root, "20260527")
+
+            self.assertIn("301205.SZ", rows)
+            self.assertEqual(rows["301205.SZ"]["trust_level"], "L_SHADOW")
+            self.assertEqual(rows["301205.SZ"]["prior_age_days"], 1)
+            self.assertFalse(rows["301205.SZ"]["runtime_boundary"]["trigger_allowed"])
+
+    def test_market_intel_prior_context_drops_older_than_t1(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            write_json(
+                root / "track" / "data_harbor_daily_review_20260524.json",
+                {
+                    "date": "20260524",
+                    "market_intel": {
+                        "dragon_tiger": [{"ts_code": "301205.SZ", "net_amount": 1.0}],
+                    },
+                },
+            )
+
+            rows = load_market_intel_prior_context(root, "20260527")
+
+            self.assertEqual(rows, {})
 
     def test_same_day_snapshot_is_not_used_for_intraday_universe(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

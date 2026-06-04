@@ -174,6 +174,135 @@ def get_cached(key, fetch_func, ttl=CACHE_TTL):
     return data
 
 
+def _relay_base_path() -> str:
+    return _os.environ.get("YOGA_BASE_PATH", _os.path.dirname(_os.path.abspath(__file__)))
+
+
+def _relay_track_path() -> str:
+    return _os.path.join(_relay_base_path(), "track")
+
+
+def _relative_relay_path(path: str) -> str:
+    try:
+        return _os.path.relpath(path, _relay_base_path())
+    except ValueError:
+        return path
+
+
+def _validate_yyyymmdd(raw_date: str) -> str:
+    date_key = str(raw_date).strip()
+    if not re.fullmatch(r"\d{8}", date_key):
+        raise ValueError("date must be YYYYMMDD")
+    return date_key
+
+
+_DATA_HARBOR_DATED_FILES = {
+    "market_intel": "data_harbor_market_intel_{date}.json",
+    "daily_review": "data_harbor_daily_review_{date}.json",
+    "analysis_55": "data_harbor_55_analysis_{date}.json",
+    "midday_review": "data_harbor_midday_review_{date}.json",
+    "midday_55": "data_harbor_midday_55_analysis_{date}.json",
+}
+
+_DATA_HARBOR_FIXED_FILES = {
+    "accuracy_report": "data_harbor_ai_accuracy_report_latest.json",
+}
+
+
+def _data_harbor_dated_path(kind: str, date_key: str) -> str:
+    template = _DATA_HARBOR_DATED_FILES[kind]
+    return _os.path.join(_relay_track_path(), template.format(date=date_key))
+
+
+def _latest_data_harbor_dated_file(kind: str) -> tuple[str | None, str | None]:
+    track_path = _relay_track_path()
+    template = _DATA_HARBOR_DATED_FILES[kind]
+    pattern = re.escape(template).replace(r"\{date\}", r"(\d{8})")
+    candidates = []
+    if not _os.path.isdir(track_path):
+        return None, None
+    for name in _os.listdir(track_path):
+        match = re.fullmatch(pattern, name)
+        if match:
+            candidates.append((match.group(1), _os.path.join(track_path, name)))
+    if not candidates:
+        return None, None
+    latest_date, latest_path = sorted(candidates, key=lambda item: item[0])[-1]
+    return latest_path, latest_date
+
+
+def _read_data_harbor_json(path: str) -> dict | list:
+    with open(path, "r", encoding="utf-8") as handle:
+        payload = json.load(handle)
+    if not isinstance(payload, (dict, list)):
+        raise ValueError("data harbor artifact must be a JSON object or array")
+    return payload
+
+
+def _data_harbor_artifact_meta(kind: str, path: str | None, date_key: str | None) -> dict:
+    if not path:
+        return {
+            "kind": kind,
+            "date": date_key,
+            "exists": False,
+            "path": None,
+            "mtime": None,
+            "size": None,
+        }
+    return {
+        "kind": kind,
+        "date": date_key,
+        "exists": _os.path.exists(path),
+        "path": _relative_relay_path(path),
+        "mtime": datetime.datetime.fromtimestamp(_os.path.getmtime(path)).isoformat(timespec="seconds")
+        if _os.path.exists(path) else None,
+        "size": _os.path.getsize(path) if _os.path.exists(path) else None,
+    }
+
+
+def _serve_data_harbor_dated_artifact(kind: str):
+    if not check_auth():
+        return jsonify({"error": "unauthorized"}), 401
+    raw_date = request.args.get("date", "")
+    try:
+        if raw_date:
+            date_key = _validate_yyyymmdd(raw_date)
+            path = _data_harbor_dated_path(kind, date_key)
+        else:
+            path, date_key = _latest_data_harbor_dated_file(kind)
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    if not path or not _os.path.exists(path):
+        expected_path = _data_harbor_dated_path(kind, date_key) if date_key else None
+        return jsonify({
+            "ok": False,
+            "error": "missing data harbor artifact",
+            "kind": kind,
+            "date": date_key,
+            "expected_path": _relative_relay_path(expected_path) if expected_path else None,
+        }), 404
+
+    try:
+        payload = _read_data_harbor_json(path)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        return jsonify({
+            "ok": False,
+            "error": str(exc),
+            "kind": kind,
+            "date": date_key,
+            "path": _relative_relay_path(path),
+        }), 500
+
+    return jsonify({
+        "ok": True,
+        "kind": kind,
+        "date": date_key,
+        "path": _relative_relay_path(path),
+        "data": payload,
+    })
+
+
 def fetch_qq_batch(codes_str: str) -> str:
     """用 curl 调腾讯行情，GBK 解码"""
     try:
@@ -1259,6 +1388,55 @@ def ak_inst_score():
             return jsonify({"ok": False, "error": str(e)}), 500
 
 
+@app.route("/api/data_harbor/latest", methods=["GET"])
+def data_harbor_latest():
+    if not check_auth():
+        return jsonify({"error": "unauthorized"}), 401
+
+    artifacts = []
+    for kind in _DATA_HARBOR_DATED_FILES:
+        path, date_key = _latest_data_harbor_dated_file(kind)
+        artifacts.append(_data_harbor_artifact_meta(kind, path, date_key))
+
+    for kind, file_name in _DATA_HARBOR_FIXED_FILES.items():
+        path = _os.path.join(_relay_track_path(), file_name)
+        artifacts.append(_data_harbor_artifact_meta(kind, path, None))
+
+    latest_dates = [item["date"] for item in artifacts if item["date"]]
+    latest_date = sorted(latest_dates)[-1] if latest_dates else None
+    return jsonify({
+        "ok": True,
+        "latest_date": latest_date,
+        "track_path": _relative_relay_path(_relay_track_path()),
+        "artifacts": artifacts,
+    })
+
+
+@app.route("/api/data_harbor/market_intel", methods=["GET"])
+def data_harbor_market_intel():
+    return _serve_data_harbor_dated_artifact("market_intel")
+
+
+@app.route("/api/data_harbor/daily_review", methods=["GET"])
+def data_harbor_daily_review():
+    return _serve_data_harbor_dated_artifact("daily_review")
+
+
+@app.route("/api/data_harbor/55_analysis", methods=["GET"])
+def data_harbor_55_analysis():
+    return _serve_data_harbor_dated_artifact("analysis_55")
+
+
+@app.route("/api/data_harbor/midday_review", methods=["GET"])
+def data_harbor_midday_review():
+    return _serve_data_harbor_dated_artifact("midday_review")
+
+
+@app.route("/api/data_harbor/midday_55", methods=["GET"])
+def data_harbor_midday_55():
+    return _serve_data_harbor_dated_artifact("midday_55")
+
+
 
 
 # ══════════════════════════════════════════════
@@ -1583,7 +1761,38 @@ def kpl_limit_up_pool():
 
 
 # ============================================================
-# 路由 6: 引擎状态 GET /api/kpl/status
+# 路由 6: 个股 F10 概念题材 GET /api/kpl/stock_f10_concepts?code=300308
+#         也支持 POST 批量: {"codes": ["300308", "300502"]}
+# ============================================================
+@app.route("/api/kpl/stock_f10_concepts", methods=["GET", "POST"])
+def kpl_stock_f10_concepts():
+    if not check_auth():
+        return jsonify({"ok": False, "reason": "unauthorized"}), 401
+    if _kpl_engine is None:
+        return jsonify({"ok": False, "reason": "kpl_engine_not_ready"}), 503
+    try:
+        if request.method == "POST":
+            payload = request.get_json(silent=True) or {}
+            codes = payload.get("codes") or []
+            if not isinstance(codes, list):
+                return jsonify({"ok": False, "reason": "codes_must_be_list"}), 400
+            clean_codes = [str(code).split(".")[0].strip() for code in codes if str(code).strip()]
+            if not clean_codes:
+                return jsonify({"ok": False, "reason": "missing_codes"}), 400
+            data = {code: _kpl_engine.stock_f10_concepts(code) for code in clean_codes[:80]}
+            return jsonify({"ok": True, "count": len(data), "data": data})
+
+        code = (request.args.get("code") or "").strip()
+        if not code:
+            return jsonify({"ok": False, "reason": "missing_code"}), 400
+        return jsonify(_kpl_engine.stock_f10_concepts(code))
+    except Exception as e:
+        app.logger.exception("kpl_stock_f10_concepts 异常")
+        return jsonify({"ok": False, "reason": f"server_error: {e}"}), 500
+
+
+# ============================================================
+# 路由 7: 引擎状态 GET /api/kpl/status
 # ============================================================
 @app.route("/api/kpl/status", methods=["GET"])
 def kpl_status():
@@ -1630,6 +1839,7 @@ if __name__ == '__main__':
     print('  ├─ AkShare 融资融券 (/api/akshare/margin_detail)')
     print('  ├─ AkShare 股东人数 (/api/akshare/holder_count)')
     print('  ├─ AkShare 解禁计划 (/api/akshare/unlock_schedule)')
+    print('  ├─ Data Harbor 只读产物 (/api/data_harbor/latest)')
     print('  └─ Hermes 深度分析 (/api/hermes/ask) [V20.1]')
     print('=' * 55)
     app.run(host='0.0.0.0', port=5088, debug=False)

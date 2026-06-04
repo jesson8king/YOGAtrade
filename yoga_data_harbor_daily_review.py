@@ -316,6 +316,7 @@ class ReportContext:
     emotion_phase: LoadedArtifact
     signal_tracking: LoadedArtifact
     post_market_news: LoadedArtifact
+    market_intel: LoadedArtifact
 
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
@@ -386,6 +387,7 @@ def build_context(date_key: str, stage: str) -> ReportContext:
         emotion_phase=load_json_artifact("emotion_phase", TRACK_PATH / f"emotion_phase_{date_key}.json"),
         signal_tracking=load_json_artifact("signal_tracking", TRACK_PATH / f"signal_tracking_{date_key}.json"),
         post_market_news=load_json_artifact("post_market_news", TRACK_PATH / f"post_market_news_{date_key}.json"),
+        market_intel=load_json_artifact("data_harbor_market_intel", TRACK_PATH / f"data_harbor_market_intel_{date_key}.json"),
     )
 
 
@@ -1769,6 +1771,27 @@ def close_summary_core_ready(close_summary: CloseSummary) -> bool:
     )
 
 
+def market_intel_highlights(context: ReportContext) -> list[str]:
+    payload = read_dict(context.market_intel)
+    rows = payload.get("review_highlights", [])
+    if not isinstance(rows, list):
+        return []
+    return [str(row) for row in rows if str(row).strip()][:6]
+
+
+def market_intel_dict(context: ReportContext) -> dict[str, Any]:
+    return read_dict(context.market_intel)
+
+
+def market_intel_ready(context: ReportContext) -> bool:
+    payload = market_intel_dict(context)
+    if not context.market_intel.exists:
+        return False
+    if market_intel_highlights(context):
+        return True
+    return bool(payload.get("dragon_tiger")) or bool(payload.get("margin_detail"))
+
+
 def build_source_reliability_rows(context: ReportContext, supplement: KPLSupplement) -> list[SourceReliabilityRow]:
     tushare_ready = bool(read_dict(context.tushare_port).get("summary", {}).get("read_only_port_ready", False))
     kpl_summary = read_dict(context.kpl_http_port).get("summary", {})
@@ -1835,6 +1858,13 @@ def build_source_reliability_rows(context: ReportContext, supplement: KPLSupplem
             "分钟价量与分时结构",
             tushare_ready,
             str(context.tushare_port.path),
+        ),
+        source_reliability_row(
+            "market_intel_sidecar",
+            "supporting_stable",
+            "盘后资金流、龙虎榜、个股新闻与尾盘结构补充",
+            market_intel_ready(context),
+            str(context.market_intel.path),
         ),
         source_reliability_row(
             "kpl_disk_review_hist",
@@ -2427,6 +2457,15 @@ def build_data_health_lines(context: ReportContext, supplement: KPLSupplement) -
         f"market_capacity_ready=`{bool(supplement['market_capacity']['yclnstr'])}`；"
         f"all_sector_interval_ready=`{all_sector_interval_ready(supplement['all_sector_interval'])}`。"
     )
+    market_intel_payload = market_intel_dict(context)
+    if market_intel_payload:
+        summary_rows.append(
+            "MarketIntel sidecar："
+            f"highlights=`{len(market_intel_highlights(context))}`，"
+            f"key_stocks=`{len(market_intel_payload.get('key_stocks', [])) if isinstance(market_intel_payload.get('key_stocks'), list) else 0}`，"
+            f"dragon_tiger=`{len(market_intel_payload.get('dragon_tiger', [])) if isinstance(market_intel_payload.get('dragon_tiger'), list) else 0}`，"
+            f"minute_kline_digest=`{len(market_intel_payload.get('minute_kline_digest', [])) if isinstance(market_intel_payload.get('minute_kline_digest'), list) else 0}`。"
+        )
     if kpl_catalog_summary:
         summary_rows.append(
             "KPL catalog shadow："
@@ -2462,6 +2501,10 @@ def build_data_health_lines(context: ReportContext, supplement: KPLSupplement) -
         warnings.append("KPL HTTP 连 payload 都不稳定，主线和持续性判断要显式降级。")
     if context.kpl_catalog.exists and not bool(kpl_catalog_summary.get("catalog_contract_ok", False)):
         warnings.append("KPL catalog shadow 契约未通过，数据港目录层暂时只能旁路阅读，不能提升为稳定 serve 依据。")
+    if not context.market_intel.exists:
+        warnings.append(f"MarketIntel sidecar 缺失，已按零证据降级运行；预期路径 {context.market_intel.path}")
+    if context.market_intel.exists and not market_intel_highlights(context):
+        warnings.append("MarketIntel sidecar 已存在但未生成高价值摘要，本次只保留原始数据港主干。")
     warnings.extend(supplement.get("warnings", []))
 
     return (summary_rows, warnings)
@@ -2922,6 +2965,7 @@ def evidence_index(context: ReportContext, supplement: KPLSupplement) -> list[Ar
         context.emotion_phase,
         context.signal_tracking,
         context.post_market_news,
+        context.market_intel,
     ]
     references: list[ArtifactReference] = []
     for artifact in artifacts:
@@ -3074,6 +3118,7 @@ def build_evening_input_sources(
         ("post_market_news.close_truth", ReviewTrustLevel.L_TRUTH, context.post_market_news, "ok" if context.post_market_news.exists else "missing"),
         ("tushare.minute_market_proxy", ReviewTrustLevel.L_MARKET_AGG, context.tushare_port, "ok" if context.tushare_port.exists else "missing"),
         ("kpl_http.postclose_market", ReviewTrustLevel.L_MARKET_AGG, context.kpl_http_port, "ok" if context.kpl_http_port.exists else "missing"),
+        ("market_intel.review_context", ReviewTrustLevel.L_SHADOW, context.market_intel, "ok" if context.market_intel.exists else "missing"),
         ("signal_tracking.read_only_replay", ReviewTrustLevel.L_CANDIDATE, context.signal_tracking, "ok" if context.signal_tracking.exists else "missing"),
     ]
     sources = [
@@ -3462,6 +3507,55 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
         lines.append("- 扩散候选：`DISABLED`，无可信 anchor_ref。")
     lines.append("- 反写保护：锚和扩散字段不得写入 yoga_state、positions 或 watchlist。")
     lines.append("")
+    lines.append("## 3.2 市场情报补充")
+    market_intel_payload = market_intel_dict(context)
+    market_intel_lines = market_intel_highlights(context)
+    if market_intel_lines:
+        for row in market_intel_lines:
+            lines.append(f"- {row}")
+    else:
+        lines.append("- MarketIntel sidecar 当前未提供稳定摘要，本版维持原始 Data Harbor 主干。")
+    concept_rows = market_intel_payload.get("concept_block_flow", []) if isinstance(market_intel_payload.get("concept_block_flow"), list) else []
+    if concept_rows:
+        concept_text = "；".join(
+            f"{str(row.get('name', '未知'))} 涨幅{safe_float(row.get('pct'), 0.0):+.2f}% 净额{format_amount(safe_float(row.get('main_net'), 0.0))}"
+            for row in concept_rows[:3]
+            if isinstance(row, dict)
+        )
+        if concept_text:
+            lines.append(f"- 概念资金补充：{concept_text}")
+    industry_rows = market_intel_payload.get("industry_block_flow", []) if isinstance(market_intel_payload.get("industry_block_flow"), list) else []
+    if industry_rows:
+        industry_text = "；".join(
+            f"{str(row.get('name', '未知'))} 涨幅{safe_float(row.get('pct'), 0.0):+.2f}% 净额{format_amount(safe_float(row.get('main_net'), 0.0))}"
+            for row in industry_rows[:3]
+            if isinstance(row, dict)
+        )
+        if industry_text:
+            lines.append(f"- 行业资金补充：{industry_text}")
+    northbound_payload = market_intel_payload.get("northbound", {})
+    if isinstance(northbound_payload, dict) and northbound_payload:
+        lines.append(
+            f"- 北向资金补充：净买额 `{safe_float(northbound_payload.get('net_buy'), 0.0):.2f}`，"
+            f"买入额 `{safe_float(northbound_payload.get('buy_amount'), 0.0):.2f}`，"
+            f"卖出额 `{safe_float(northbound_payload.get('sell_amount'), 0.0):.2f}`，"
+            f"沪深300 涨跌幅 `{safe_float(northbound_payload.get('hs300_pct'), 0.0):+.2f}%`。"
+        )
+    dragon_tiger_rows = market_intel_payload.get("dragon_tiger", []) if isinstance(market_intel_payload.get("dragon_tiger"), list) else []
+    if dragon_tiger_rows:
+        dragon_text = "；".join(
+            f"{str(row.get('name', '未知'))} 净额{format_amount(safe_float(row.get('net_amount'), 0.0))}"
+            for row in dragon_tiger_rows[:4]
+            if isinstance(row, dict)
+        )
+        if dragon_text:
+            lines.append(f"- 龙虎榜补充：{dragon_text}")
+    kline_rows = market_intel_payload.get("minute_kline_digest", []) if isinstance(market_intel_payload.get("minute_kline_digest"), list) else []
+    if kline_rows:
+        for row in kline_rows[:3]:
+            if isinstance(row, dict):
+                lines.append(f"- 尾盘结构样本：{str(row.get('summary', ''))}")
+    lines.append("")
     lines.append("## 4. 账户持仓快照")
     for row in build_evening_position_lines(position_section):
         lines.append(f"- {row}")
@@ -3591,6 +3685,8 @@ def render_markdown(context: ReportContext) -> tuple[str, dict[str, Any], list[s
         "data_health_lines": health_lines,
         "warnings": warning_messages,
         "close_summary": close_summary,
+        "market_intel_highlights": market_intel_highlights(context),
+        "market_intel": market_intel_dict(context),
         "top_sectors": top_sectors(context.post_review, context.date_key)[:6],
         "continuation": continuation,
         "diffusion": diffusion,

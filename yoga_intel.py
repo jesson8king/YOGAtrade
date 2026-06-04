@@ -337,6 +337,42 @@ def _parse_single_tactic(fname: str, content: str,
         codes_in_file = list(set(re.findall(r'(?<![\d])[036]\d{5}(?![\d])', content[:300])))
     code_hint = ', '.join(codes_in_file) if codes_in_file else '见文件内容'
 
+    structured_gemini_report = (
+        "## 5. 威科夫结构判断" in content
+        and "## 8. 次日三套剧本" in content
+        and (
+            ("## 9. 持仓应对" in content and "## 10. 交易决策" in content)
+            or "## 9. 交易决策" in content
+        )
+    )
+    if structured_gemini_report:
+        print(f'  [规则优先] {fname} 命中 Gemini 结构化战术模板，直接走规则解析')
+        parsed = _fallback_parse(fname, content, codes_in_file)
+        if parsed.get('stop_loss') and (parsed.get('attack_trigger') or parsed.get('target_1')):
+            return parsed
+        print(f'  [规则解析弱覆盖] {fname} 关键字段不足，转入 AI 解析兜底')
+
+    def _merge_rule_semantics(parsed: dict) -> dict:
+        if not structured_gemini_report:
+            return parsed
+        semantic_keys = (
+            'semantic_action',
+            'trade_mode',
+            'position_state',
+            'key_lines',
+            'execution_rules',
+            'forbidden_actions',
+            'report_semantics',
+        )
+        if all(parsed.get(key) not in (None, '', [], {}) for key in semantic_keys):
+            return parsed
+        rule_parsed = _fallback_parse(fname, content, codes_in_file)
+        merged = dict(parsed)
+        for key in semantic_keys:
+            if merged.get(key) in (None, '', [], {}):
+                merged[key] = rule_parsed.get(key)
+        return merged
+
     prompt = f"""你是专业量化交易分析师，擅长威科夫结构分析。
 请对以下战术文件做完整深度解析，提取所有关键信息，严格按JSON格式输出。
 
@@ -394,7 +430,7 @@ def _parse_single_tactic(fname: str, content: str,
     result = call_ai(prompt, max_tokens=2500)
     parsed = parse_json_from_ai(result or '')
     if parsed and parsed.get('wyckoff_phase'):
-        return parsed
+        return _merge_rule_semantics(parsed)
 
     # 第二级：简化 prompt 重试（减少 token 消耗，提高成功率）
     print(f'  [重试] {fname} 完整AI解析失败，尝试简化prompt...')
@@ -414,7 +450,7 @@ def _parse_single_tactic(fname: str, content: str,
     parsed2 = parse_json_from_ai(result2 or '')
     if parsed2 and parsed2.get('stop_loss'):
         print(f'  [重试] {fname} 简化AI解析成功')
-        return parsed2
+        return _merge_rule_semantics(parsed2)
 
     # 第三级：结构化规则解析器（零API依赖）
     print(f'  [降级] {fname} AI全部失败，启动规则解析器V2')
@@ -438,9 +474,81 @@ def _fallback_parse(fname: str, content: str, codes: list[str]) -> dict:
         pattern = rf'\*\s*\*\*{re.escape(label)}\*\*：\s*(.+?)(?=\n\s*\* \*\*|\n###|\n##|\Z)'
         m = re.search(pattern, block, re.DOTALL)
         if not m:
+            pattern = rf'^\s*[-*]\s*{re.escape(label)}[：:]\s*(.+)$'
+            m = re.search(pattern, block, re.MULTILINE)
+        if not m:
             return ''
         value = ' '.join(m.group(1).strip().split())
         return value.replace(' ---', '').strip()
+
+    def _strip_citations(text: str) -> str:
+        return re.sub(r'\s*\\?\[cite:\s*\d+(?:\s*,\s*\d+)*\]', '', str(text)).strip()
+
+    def _meaningful_price_text(text: str) -> str:
+        cleaned = _strip_citations(text).strip('。；;、 ')
+        if re.fullmatch(r'(?:无|不适用|N/?A|NA|null|None|观望|不参与|无持仓|已清仓)', cleaned, re.I):
+            return ''
+        return cleaned
+
+    def _first_price(text: str) -> str | None:
+        cleaned = _meaningful_price_text(text)
+        if not cleaned:
+            return None
+        prices = re.findall(r'\d+\.?\d*', cleaned)
+        return prices[0] if prices else None
+
+    def _all_prices(text: str) -> list[str]:
+        cleaned = _meaningful_price_text(text)
+        if not cleaned:
+            return []
+        return re.findall(r'\d+\.?\d*', cleaned)
+
+    def _extract_bullet_lines(block: str) -> list[str]:
+        lines = []
+        for raw_line in block.splitlines():
+            line = raw_line.strip()
+            if not line.startswith(('-', '*')):
+                continue
+            lines.append(' '.join(line.lstrip('-* ').strip().split()))
+        return lines
+
+    def _extract_int(text: str) -> int | None:
+        match = re.search(r'(?<![\d.])(\d+)\s*股', _strip_citations(text))
+        return int(match.group(1)) if match else None
+
+    def _extract_labeled_price(block: str, label: str) -> str | None:
+        return _first_price(_extract_bullet_value(block, label))
+
+    def _extract_scenario_value(block: str, scenario_label: str, field_label: str) -> str:
+        if not block:
+            return ''
+        section_pattern = rf'###\s*{re.escape(scenario_label)}[^\n]*\n([\s\S]*?)(?=\n###\s*|\n##\s*|\Z)'
+        section_match = re.search(section_pattern, block, re.DOTALL | re.MULTILINE)
+        if not section_match:
+            return ''
+        section_block = section_match.group(1)
+        value = _extract_bullet_value(section_block, field_label)
+        if value:
+            return value
+        plain_pattern = rf'^\s*[-*]\s*{re.escape(field_label)}[：:]\s*(.+)$'
+        plain_match = re.search(plain_pattern, section_block, re.MULTILINE)
+        if plain_match:
+            return ' '.join(plain_match.group(1).strip().split())
+        return ''
+
+    def _extract_price_sentence(block: str, keywords: tuple[str, ...]) -> str:
+        if not block:
+            return ''
+        for raw_line in block.splitlines():
+            line = raw_line.strip()
+            if not line.startswith(('-', '*')):
+                continue
+            normalized = line.lstrip('-* ').strip()
+            if not re.search(r'\d+\.?\d*', normalized):
+                continue
+            if any(keyword in normalized for keyword in keywords):
+                return ' '.join(normalized.split())
+        return ''
 
     # ── 股票代码 ──
     code = codes[0] if codes else None
@@ -452,7 +560,7 @@ def _fallback_parse(fname: str, content: str, codes: list[str]) -> dict:
 
     # ── 股票名称 ──
     stock_name = None
-    m = re.search(r'【个股夜间作战报告】\s*([^\(\n]+)\s*\(\s*\d{6}', content[:200])
+    m = re.search(r'【(?:个股夜间作战报告|A股持仓股夜间作战报告|Gemini事实包)】\s*([^\(\n]+)\s*\(\s*\d{6}', content[:240])
     if m:
         stock_name = m.group(1).strip()
     if not stock_name:
@@ -460,14 +568,39 @@ def _fallback_parse(fname: str, content: str, codes: list[str]) -> dict:
     if m:
         stock_name = m.group(1).strip()
 
-    fact_block = _extract_section('2')
-    structure_block = _extract_section('3')
-    intent_block = _extract_section('4')
-    scenario_block = _extract_section('5')
-    position_block = _extract_section('6')
-    decision_block = _extract_section('7')
-    invalidation_block = _extract_section('8')
-    summary_block = _extract_section('9')
+    gemini_report_style = "## 5. 威科夫结构判断" in content and "## 8. 次日三套剧本" in content
+    gemini_position_report_style = gemini_report_style and "## 9. 持仓应对" in content
+    gemini_watch_report_style = gemini_report_style and not gemini_position_report_style and "## 9. 交易决策" in content
+    forbidden_section_no = '12'
+    if gemini_position_report_style:
+        fact_block = _extract_section('2')
+        structure_block = _extract_section('5')
+        intent_block = _extract_section('7')
+        scenario_block = _extract_section('8')
+        position_block = _extract_section('9')
+        decision_block = _extract_section('10')
+        invalidation_block = _extract_section('11')
+        summary_block = _extract_section('13')
+        forbidden_section_no = '12'
+    elif gemini_watch_report_style:
+        fact_block = _extract_section('2')
+        structure_block = _extract_section('5')
+        intent_block = _extract_section('7')
+        scenario_block = _extract_section('8')
+        position_block = ''
+        decision_block = _extract_section('9')
+        invalidation_block = _extract_section('10')
+        summary_block = _extract_section('12')
+        forbidden_section_no = '11'
+    else:
+        fact_block = _extract_section('2')
+        structure_block = _extract_section('3')
+        intent_block = _extract_section('4')
+        scenario_block = _extract_section('5')
+        position_block = _extract_section('6')
+        decision_block = _extract_section('7')
+        invalidation_block = _extract_section('8')
+        summary_block = _extract_section('9')
 
     # ── 一、威科夫相位 ──
     wyckoff_phase = None
@@ -536,22 +669,36 @@ def _fallback_parse(fname: str, content: str, codes: list[str]) -> dict:
             if prices_in_zone:
                 stop_loss = prices_in_zone[0][0].replace('元', '').strip()
     if not support:
-        support_nums = re.findall(r'\d+\.?\d*', _extract_bullet_value(fact_block, '关键支撑位'))
+        support_nums = _all_prices(_extract_bullet_value(fact_block, '关键支撑位'))
         support = support_nums[-1] if support_nums else None
     if not resistance:
         zone = _extract_bullet_value(structure_block, '结构核心区间')
-        zone_nums = re.findall(r'\d+\.?\d*', zone)
+        zone_nums = _all_prices(zone)
         if len(zone_nums) >= 2:
             support = support or zone_nums[0]
             resistance = zone_nums[1]
         entry_zone = entry_zone or zone
     if not stop_loss:
-        stop_loss = ''.join(re.findall(r'\d+\.?\d*', _extract_bullet_value(position_block, '防守位'))[:1]) or None
+        stop_loss = _first_price(_extract_bullet_value(position_block, '防守位'))
+    if not stop_loss:
+        stop_loss = _first_price(_extract_bullet_value(position_block, '关键防守价位'))
+    if not stop_loss:
+        stop_loss = _first_price(_extract_bullet_value(decision_block, '建议防守区间'))
+    if not support:
+        support = _first_price(_extract_bullet_value(position_block, '关键观察价位'))
+    if not support:
+        support = _first_price(_extract_bullet_value(decision_block, '建议入场区间'))
+    if not resistance:
+        resistance = _first_price(_extract_bullet_value(decision_block, '目标位 1'))
+    if not entry_zone:
+        entry_zone = _extract_bullet_value(decision_block, '建议入场区间')
 
     # ── 四、止盈目标 ──
     m = re.search(r'(?:第一阶段|目标)[^\d]*?(\d+\.?\d*)\s*元', content)
     if m:
         target_1 = m.group(1)
+    if not target_1:
+        target_1 = _first_price(_extract_bullet_value(decision_block, '目标位 1'))
     m = re.search(r'(?:映射|终极|中线)[^\d]*?(\d+\.?\d*)\s*[-–~至到]\s*(\d+\.?\d*)\s*元', content)
     if m:
         target_2 = f'{m.group(1)} - {m.group(2)}'
@@ -559,6 +706,8 @@ def _fallback_parse(fname: str, content: str, codes: list[str]) -> dict:
         m = re.search(r'(?:映射|终极|中线)[^\d]*?(\d+\.?\d*)\s*元', content)
         if m:
             target_2 = m.group(1)
+    if not target_2:
+        target_2 = _first_price(_extract_bullet_value(decision_block, '目标位 2'))
 
     # ── ATR（注意不要和止损混淆！）──
     atr_14 = None
@@ -578,40 +727,125 @@ def _fallback_parse(fname: str, content: str, codes: list[str]) -> dict:
     if m:
         abort_trigger = m.group(1).strip().replace('\n', ' ')[:150]
     if not attack_trigger:
-        m = re.search(r'###\s*A 剧本[\s\S]*?\*\s*\*\*触发条件\*\*：\s*(.+?)(?=\n)', scenario_block)
-        if m:
-            attack_trigger = m.group(1).strip()
+        attack_trigger = _extract_scenario_value(scenario_block, 'A 剧本', '触发条件')
     if not watching_trigger:
-        m = re.search(r'###\s*B 剧本[\s\S]*?\*\s*\*\*(?:触发条件|减仓/退出前提)\*\*：\s*(.+?)(?=\n)', scenario_block)
-        if m:
-            watching_trigger = m.group(1).strip()
+        watching_trigger = _extract_scenario_value(scenario_block, 'B 剧本', '触发条件') or _extract_scenario_value(scenario_block, 'B 剧本', '减仓/退出前提')
     if not abort_trigger:
-        m = re.search(r'###\s*C 剧本[\s\S]*?\*\s*\*\*触发条件\*\*：\s*(.+?)(?=\n)', scenario_block)
-        if m:
-            abort_trigger = m.group(1).strip()
+        abort_trigger = _extract_scenario_value(scenario_block, 'C 剧本', '触发条件')
+    if abort_trigger and not re.search(r'\d+\.?\d*', abort_trigger):
+        abort_trigger = (
+            _extract_price_sentence(invalidation_block, ('击穿', '跌破', '失守', '破位'))
+            or _extract_bullet_value(position_block, '若低开应对')
+            or _extract_bullet_value(position_block, '若跌破防守位应对')
+            or abort_trigger
+        )
     watching_action = _extract_bullet_value(position_block, '减仓逻辑')
     attack_action = None
-    m = re.search(r'###\s*A 剧本[\s\S]*?\*\s*\*\*对应动作\*\*：\s*(.+?)(?=\n)', scenario_block)
-    if m:
-        attack_action = m.group(1).strip()
+    attack_action = _extract_scenario_value(scenario_block, 'A 剧本', '对应动作')
     abort_action = _extract_bullet_value(position_block, '退出逻辑')
     if not abort_action:
-        m = re.search(r'###\s*C 剧本[\s\S]*?\*\s*\*\*对应动作\*\*：\s*(.+?)(?=\n)', scenario_block)
-        if m:
-            abort_action = m.group(1).strip()
+        abort_action = _extract_scenario_value(scenario_block, 'C 剧本', '对应动作')
     abort_time = None
     m = re.search(r'(\d{1,2}:\d{2}\s*前无法收回\s*\d+\.?\d*(?:\s*且承接匮乏)?)', position_block)
     if m:
         abort_time = m.group(1).strip()
+    if not abort_time:
+        abort_time = None
 
     # ── 判断持仓状态 ──
-    is_position = bool(re.search(r'持仓状态|持仓应对|加仓|回补|HOLD|ADD', content))
+    position_state_text = _extract_bullet_value(position_block, '当前持仓状态')
+    shares = _extract_int(position_state_text)
+    flat_position = bool(re.search(r'(?<!\d)0\s*股|已清仓|空仓|无持仓|清空|清仓|归零|0\s*%', position_state_text))
+    if shares is not None and shares > 0:
+        flat_position = False
+    is_position = (
+        bool(re.search(r'持仓状态|持仓应对|加仓|回补|HOLD|ADD', content))
+        or (shares is not None and shares > 0)
+    ) and not flat_position and not gemini_watch_report_style
     action = 'HOLD' if is_position else 'WATCH'
-    action_text = _extract_bullet_value(decision_block, '操作方向') or _extract_bullet_value(decision_block, '推荐方式')
-    if '减仓' in action_text or '退出' in action_text or '离场' in action_text:
+    action_text = (
+        _extract_bullet_value(decision_block, '当前最佳操作方向')
+        or _extract_bullet_value(decision_block, '操作方向')
+        or _extract_bullet_value(decision_block, '推荐方式')
+    )
+    if re.search(r'空仓|不参与|观望', action_text):
+        action = 'WATCH'
+    elif '减仓' in action_text or '退出' in action_text or '离场' in action_text:
         action = 'REDUCE/EXIT'
     elif re.search(r'BUY|突击|猎杀', content[:500]):
         action = 'BUY'
+
+    # ── 固定格式报告语义层：供 Gemini 剧本前瞻、盘中诊断和紧急哨兵消费 ──
+    current_mode = (
+        _extract_bullet_value(decision_block, '推荐方式')
+        or _extract_bullet_value(content, '适用模式')
+        or action_text
+    )
+    position_zone = _extract_bullet_value(position_block, '持仓处于进攻区/防守区/危险区')
+    need_reduce = _extract_bullet_value(position_block, '是否需要减仓')
+    need_exit = _extract_bullet_value(position_block, '是否需要退出')
+    entry_advice = _extract_bullet_value(decision_block, '建议入场区间')
+    position_advice = _extract_bullet_value(decision_block, '仓位建议')
+    continue_overnight = _extract_bullet_value(decision_block, '是否适合隔夜继续持有')
+    semantic_action = action
+    flat_or_no_participation = re.search(
+        r'(?<!\d)0\s*股|已清仓|空仓|无持仓|清空|清仓|归零|0\s*%|不参与|不出手',
+        ' '.join([position_state_text, entry_advice]),
+    )
+    if flat_position or (not is_position and flat_or_no_participation):
+        semantic_action = 'WATCH_FLAT'
+    elif action == 'REDUCE/EXIT':
+        semantic_action = 'REDUCE_EXIT'
+    elif re.search(r'动态止盈|保护.*利润|利润保护|减仓|防守|退出|保守', ' '.join([current_mode, action_text, position_zone, need_reduce, need_exit, position_advice])):
+        semantic_action = 'PROTECT_PROFIT'
+    elif not is_position and entry_advice:
+        semantic_action = 'WATCH_ENTRY'
+
+    execution_rules = {
+        'high_open': _extract_bullet_value(position_block, '若高开应对'),
+        'low_open': _extract_bullet_value(position_block, '若低开应对'),
+        'surge_fade': _extract_bullet_value(position_block, '若冲高回落应对'),
+        'weak_to_strong': _extract_bullet_value(position_block, '若弱转强应对'),
+        'break_defense': _extract_bullet_value(position_block, '若跌破防守位应对'),
+    }
+    execution_rules = {k: v for k, v in execution_rules.items() if v}
+    forbidden_actions = _extract_bullet_lines(_extract_section(forbidden_section_no))
+    position_state = {
+        'raw': position_state_text,
+        'has_position': bool(is_position),
+        'is_flat': bool(flat_position),
+        'shares': shares,
+        'available_shares': shares,
+        'cost': _first_price(position_state_text.split('成本', 1)[1]) if '成本' in position_state_text else None,
+        'risk_evaluation': _extract_bullet_value(position_block, '当前仓位风险评价'),
+        'zone': position_zone,
+        'continue_holding': _extract_bullet_value(position_block, '是否继续持有'),
+        'need_reduce': need_reduce,
+        'need_exit': need_exit,
+    }
+    key_lines = {
+        'observe': _extract_labeled_price(position_block, '关键观察价位'),
+        'defense': _extract_labeled_price(position_block, '关键防守价位'),
+        'suggested_defense_zone': _extract_bullet_value(decision_block, '建议防守区间'),
+        'target_1': target_1,
+        'target_2': target_2,
+        'resistance': resistance,
+        'support': support,
+    }
+    report_semantics = {
+        'semantic_action': semantic_action,
+        'trade_mode': current_mode,
+        'primary_intent': action_text,
+        'entry_advice': entry_advice,
+        'position_advice': position_advice,
+        'continue_overnight': continue_overnight,
+        'position_state': position_state,
+        'key_lines': key_lines,
+        'execution_rules': execution_rules,
+        'forbidden_actions': forbidden_actions,
+        'manual_decision_only': True,
+        'read_only_boundary': 'no_auto_trade_no_ai_gate',
+    }
 
     # ── 战场摘要 ──
     battle_summary = _extract_bullet_value(summary_block, '执行重点')
@@ -622,18 +856,22 @@ def _fallback_parse(fname: str, content: str, codes: list[str]) -> dict:
         extras = [x for x in (battle_summary, core_signal, core_action, confirm) if x]
         battle_summary = ' '.join(extras)[:180]
     else:
-        battle_parts = []
-        if stock_name:
-            battle_parts.append(stock_name)
-        if wyckoff_phase:
-            battle_parts.append(wyckoff_phase[:40])
-        if entry_zone:
-            battle_parts.append(f'伏击区:{entry_zone}')
-        if stop_loss:
-            battle_parts.append(f'止损:{stop_loss}')
-        if target_1:
-            battle_parts.append(f'目标:{target_1}')
-        battle_summary = '｜'.join(battle_parts) if battle_parts else f'[规则解析] {fname}'
+        summary_line = _extract_bullet_value(summary_block, '今晚结论一句话')
+        if summary_line:
+            battle_summary = summary_line[:180]
+        else:
+            battle_parts = []
+            if stock_name:
+                battle_parts.append(stock_name)
+            if wyckoff_phase:
+                battle_parts.append(wyckoff_phase[:40])
+            if entry_zone:
+                battle_parts.append(f'伏击区:{entry_zone}')
+            if stop_loss:
+                battle_parts.append(f'止损:{stop_loss}')
+            if target_1:
+                battle_parts.append(f'目标:{target_1}')
+            battle_summary = '｜'.join(battle_parts) if battle_parts else f'[规则解析] {fname}'
 
     key_price_events = []
     for label in ('UTAD + 明确成立', 'SOW + 明确成立', 'Phase E + 候选成立'):
@@ -651,8 +889,7 @@ def _fallback_parse(fname: str, content: str, codes: list[str]) -> dict:
         if not isinstance(v, str):
             return v
         v = v.replace('**', '').strip()
-        v = re.sub(r'\s*\\\[cite:\s*\d+\\\]', '', v)
-        v = re.sub(r'\s*\[cite:\s*\d+\]', '', v)
+        v = _strip_citations(v)
         return v.strip()
 
     result = {
@@ -681,6 +918,13 @@ def _fallback_parse(fname: str, content: str, codes: list[str]) -> dict:
         'ma20':                 None,
         'position_limit_pct':   position_limit_pct,
         'atr_14':               atr_14,
+        'semantic_action':      semantic_action,
+        'trade_mode':           current_mode,
+        'position_state':       position_state,
+        'key_lines':            key_lines,
+        'execution_rules':      execution_rules,
+        'forbidden_actions':    forbidden_actions,
+        'report_semantics':     report_semantics,
         'volume_signal':        volume_signal,
         'money_flow_signal':    money_flow_signal,
         'key_price_events':     key_price_events,
@@ -740,6 +984,8 @@ def parse_tactics_with_ai(tactics: list[dict], pos_codes: list[str], new_codes: 
         if is_pos or ts_code in pos_codes:
             position_tactics[ts_code] = {
                 'action':     action,
+                'semantic_action': parsed.get('semantic_action'),
+                'trade_mode': parsed.get('trade_mode'),
                 'support':    parsed.get('support'),
                 'resistance': parsed.get('resistance'),
                 'stop_loss':  parsed.get('stop_loss'),
@@ -757,11 +1003,20 @@ def parse_tactics_with_ai(tactics: list[dict], pos_codes: list[str], new_codes: 
                 'confidence':         parsed.get('confidence'),
                 'position_limit_pct': parsed.get('position_limit_pct'),
                 'atr_14':             parsed.get('atr_14'),
+                'position_state':     parsed.get('position_state'),
+                'key_lines':          parsed.get('key_lines'),
+                'execution_rules':    parsed.get('execution_rules'),
+                'forbidden_actions':  parsed.get('forbidden_actions'),
+                'report_semantics':   parsed.get('report_semantics'),
             }
         else:
             new_stock_tactics[ts_code] = {
                 'action':     action,
+                'semantic_action': parsed.get('semantic_action'),
+                'trade_mode': parsed.get('trade_mode'),
                 'entry_zone': parsed.get('entry_zone'),
+                'support':    parsed.get('support'),
+                'resistance': parsed.get('resistance'),
                 'stop_loss':  parsed.get('stop_loss'),
                 'target':     parsed.get('target_1'),
                 'target_2':   parsed.get('target_2'),
@@ -776,6 +1031,11 @@ def parse_tactics_with_ai(tactics: list[dict], pos_codes: list[str], new_codes: 
                 'confidence':         parsed.get('confidence'),
                 'position_limit_pct': parsed.get('position_limit_pct'),
                 'atr_14':             parsed.get('atr_14'),
+                'position_state':     parsed.get('position_state'),
+                'key_lines':          parsed.get('key_lines'),
+                'execution_rules':    parsed.get('execution_rules'),
+                'forbidden_actions':  parsed.get('forbidden_actions'),
+                'report_semantics':   parsed.get('report_semantics'),
             }
 
         # 收集关注要点

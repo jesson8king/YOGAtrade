@@ -44,6 +44,13 @@ if str(cfg.REPO_DIR) not in sys.path:
 from jaeger_core import get_config, get_tushare_pro, is_trading_day, push_wechat
 from yoga_assist_freshness_gate import FreshnessDecision
 from yoga_assist_signal_bus import accepted_signal_ids, build_signal_id, route_signals
+from yoga_decision_push_gate import intraday_decision_verdict
+from yoga_relay_market_context import (
+    fetch_relay_snapshot_batch,
+    fetch_relay_kline,
+    fetch_kpl_snapshot_batch,
+    generated_ths_boundaries,
+)
 from yoga_watch_universe import load_manual_position_universe, load_market_watch_universe
 
 KPL_TRACK_DIR = cfg.TRACK_DIR / "kaipanla"
@@ -1159,6 +1166,67 @@ def redball_boosted_push(record: dict[str, Any]) -> bool:
     return False
 
 
+def source_allows_relay_generated_boundaries(watch_item: dict[str, Any]) -> bool:
+    return str(watch_item.get("source_family") or "") in {"ths_self_selected", "tata_watch", "market_watch"}
+
+
+def direction_for_relay_generation(record: dict[str, Any]) -> str:
+    diagnosis = record.get("diagnosis") if isinstance(record.get("diagnosis"), dict) else {}
+    direction = action_direction(str(diagnosis.get("action") or "").lower())
+    if direction in {"bullish", "risk"}:
+        return direction
+    return alert_direction(record.get("alert") or {})
+
+
+def attach_relay_generated_boundaries(
+    record: dict[str, Any],
+    snapshot_by_code: dict[str, dict[str, Any]],
+    kpl_by_code: dict[str, dict[str, Any]],
+) -> None:
+    watch_item = record.get("watch_item") if isinstance(record.get("watch_item"), dict) else {}
+    if not source_allows_relay_generated_boundaries(watch_item):
+        return
+    ts_code = normalize_ts_code(watch_item.get("ts_code"))
+    if not ts_code:
+        return
+
+    snapshot = snapshot_by_code.get(ts_code) or {"status": "missing", "reason": "snapshot_missing"}
+    kpl = kpl_by_code.get(ts_code) or {"status": "missing", "reason": "kpl_missing"}
+    try:
+        kline_5m = fetch_relay_kline(ts_code, klt=5, lmt=48)
+    except Exception as exc:
+        kline_5m = {"status": "missing", "reason": "fetch_failed", "error": type(exc).__name__, "rows": []}
+    kline_rows = kline_5m.get("rows") if isinstance(kline_5m, dict) and isinstance(kline_5m.get("rows"), list) else []
+
+    record["relay_context"] = {
+        "snapshot": snapshot,
+        "kline_5m": kline_5m,
+        "kpl": kpl,
+    }
+    try:
+        record["generated_boundaries"] = generated_ths_boundaries(
+            direction_for_relay_generation(record),
+            record.get("alert") or {},
+            snapshot,
+            kline_rows,
+            kpl,
+        )
+    except Exception as exc:
+        record["generated_boundaries"] = {
+            "allow": False,
+            "reason": "relay_generated_boundary_failed",
+            "error": type(exc).__name__,
+            "boundary_origin": None,
+            "trigger_price": None,
+            "support_price": None,
+            "stop_price": None,
+            "target_price": None,
+            "boundary_sources": [],
+            "boundary_count": 0,
+            "has_closed_5min_source": False,
+        }
+
+
 def alert_push_key(record: dict[str, Any]) -> str:
     watch_item = record["watch_item"]
     alert = record["alert"]
@@ -1211,16 +1279,9 @@ def finalized_diagnosis(
 def should_push_signal(record: dict[str, Any], min_conf: float, state: dict[str, str]) -> bool:
     if alert_push_key(record) in state:
         return False
-    diag = record.get("diagnosis") or {}
-    diagnosis_meta = record.get("diagnosis_meta") or {}
-    action = str(diag.get("action") or "").lower()
-    confidence = diag.get("confidence")
-    actionable = {"exit", "reduce", "add", "enter", "drop", "hold", "watch"}
-    if diagnosis_meta.get("final_status") == "model_disagreement":
-        return True
-    if isinstance(confidence, (int, float)) and confidence >= min_conf and action in actionable:
-        return True
-    return redball_boosted_push(record)
+    verdict = intraday_decision_verdict(record, min_conf)
+    record["decision_push_gate"] = verdict
+    return bool(verdict["allow"])
 
 
 def pro_review_gate(
@@ -1509,6 +1570,7 @@ def load_opening_scenario_context(trade_date: str) -> dict[str, dict[str, Any]]:
         forecast = row.get("forward_forecast")
         if not isinstance(forecast, dict):
             forecast = {}
+        trigger_spec = row.get("trigger_spec") if isinstance(row.get("trigger_spec"), dict) else {}
         result[ts_code] = {
             "date": report.get("date"),
             "phase": report.get("phase"),
@@ -1518,6 +1580,14 @@ def load_opening_scenario_context(trade_date: str) -> dict[str, dict[str, Any]]:
             "most_likely_path": forecast.get("most_likely_path") or row.get("scenario"),
             "reason": row.get("reason"),
             "probabilities": forecast.get("heuristic_probabilities") if isinstance(forecast.get("heuristic_probabilities"), dict) else {},
+            "semantic_action": row.get("semantic_action"),
+            "trade_mode": row.get("trade_mode"),
+            "position_state": row.get("position_state") if isinstance(row.get("position_state"), dict) else {},
+            "execution_rules": row.get("execution_rules") if isinstance(row.get("execution_rules"), dict) else {},
+            "forbidden_actions": row.get("forbidden_actions") if isinstance(row.get("forbidden_actions"), list) else [],
+            "report_semantics": row.get("report_semantics") if isinstance(row.get("report_semantics"), dict) else {},
+            "trigger_spec": trigger_spec,
+            "resistance_high": trigger_spec.get("resistance_high"),
         }
     return result
 
@@ -1549,11 +1619,6 @@ def push_alert_if_high_signal(
     diag = record.get("diagnosis") or {}
     conf = diag.get("confidence")
     action = (diag.get("action") or "").lower()
-    redball_boosted = redball_boosted_push(record)
-    diagnosis_meta = record.get("diagnosis_meta") or {}
-    actionable = {"exit", "reduce", "add", "enter", "drop", "hold", "watch"}
-    if not redball_boosted and diagnosis_meta.get("final_status") != "model_disagreement" and (conf is None or conf < min_conf or action not in actionable):
-        return False
 
     w = record["watch_item"]
     a = record["alert"]
@@ -1561,10 +1626,25 @@ def push_alert_if_high_signal(
     redball = record.get("kpl_redball") or {}
     flash_diag = record.get("flash_diagnosis") or {}
     pro_diag = record.get("pro_review") or {}
+    diagnosis_meta = record.get("diagnosis_meta") or {}
     opening_scenario = record.get("opening_scenario") if isinstance(record.get("opening_scenario"), dict) else {}
+    opening_position_state = opening_scenario.get("position_state") if isinstance(opening_scenario.get("position_state"), dict) else {}
+    opening_semantic_action = str(opening_scenario.get("semantic_action") or "").upper()
+    if (
+        opening_semantic_action in {"WATCH_FLAT", "REDUCE_EXIT"}
+        or bool(opening_position_state.get("is_flat"))
+    ) and action in {"add", "enter"}:
+        record["opening_scenario_semantic_suppressed"] = True
+        return False
     # 去重 key:同一只票同一类异动同一日只推一次
     push_key = alert_push_key(record)
     if push_key in state:
+        return False
+    decision_gate = record.get("decision_push_gate")
+    if not isinstance(decision_gate, dict):
+        decision_gate = intraday_decision_verdict(record, min_conf)
+        record["decision_push_gate"] = decision_gate
+    if not decision_gate.get("allow"):
         return False
 
     pct = a.get("pct_from_pre_close")
@@ -1580,6 +1660,8 @@ def push_alert_if_high_signal(
             f"净额 {redball.get('net_amount_wan')}万; 最近 {redball.get('trend_direction')}"
         )
     confidence_line = f"- 最终 confidence: {conf:.2f}\n" if conf is not None else "- 最终 confidence: 未调用或未返回\n"
+    decision_summary = str(decision_gate.get("summary") or decision_gate.get("reason") or "-")
+    decision_line = f"- 决策级预测: {decision_summary}\n"
     flash_line = ""
     if isinstance(flash_diag, dict) and flash_diag:
         flash_conf = flash_diag.get("confidence")
@@ -1608,6 +1690,7 @@ def push_alert_if_high_signal(
         f"### 模型诊断\n"
         f"{render_assist_card_block(assist_signal)}"
         f"{confidence_line}"
+        f"{decision_line}"
         f"{flash_line}"
         f"{pro_line}"
     )
@@ -1981,6 +2064,28 @@ def main() -> None:
         meta = record.get("diagnosis_meta")
         if isinstance(meta, dict) and not meta.get("final_status"):
             record["diagnosis"] = finalized_diagnosis(record.get("flash_diagnosis"), record.get("pro_review"), meta)
+
+    relay_candidate_records = [
+        record for record in all_records
+        if source_allows_relay_generated_boundaries(record.get("watch_item") or {})
+    ]
+    if relay_candidate_records:
+        relay_codes = sorted({normalize_ts_code((record.get("watch_item") or {}).get("ts_code")) for record in relay_candidate_records})
+        relay_codes = [code for code in relay_codes if code]
+        snapshot_result = fetch_relay_snapshot_batch(relay_codes)
+        kpl_result = fetch_kpl_snapshot_batch(relay_codes)
+        snapshot_by_code = {
+            normalize_ts_code(row.get("ts_code") or row.get("code")): row
+            for row in snapshot_result.get("rows", [])
+            if isinstance(row, dict) and normalize_ts_code(row.get("ts_code") or row.get("code"))
+        }
+        kpl_by_code = {
+            normalize_ts_code(row.get("ts_code") or row.get("code")): row
+            for row in kpl_result.get("rows", [])
+            if isinstance(row, dict) and normalize_ts_code(row.get("ts_code") or row.get("code"))
+        }
+        for record in relay_candidate_records:
+            attach_relay_generated_boundaries(record, snapshot_by_code, kpl_by_code)
 
     run_stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     jsonl_path = INTRADAY_DIR / f"intraday_watch_{trade_date}_{run_stamp}.jsonl"

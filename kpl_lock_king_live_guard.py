@@ -295,15 +295,63 @@ def push_body(phase: str, row: dict[str, Any], source_path: str, output_path: Pa
     return "\n".join(template_lines + data_lines)
 
 
-def push_if_needed(phase: str, target_date: str, candidates: list[dict[str, Any]], source_path: str, output_path: Path, no_push: bool) -> list[dict[str, Any]]:
+def status_title(phase: str, reason: str) -> str:
+    labels = {
+        "LOCK_WATCH": "锁王预警",
+        "LOCK_FORMING": "锁王形成",
+        "LOCK_EXECUTION": "锁王执行",
+        "LOCK_CONFIRMED": "锁王确认",
+    }
+    reason_labels = {
+        "no_candidates": "无候选",
+        "no_actionable_candidates": "暂无可执行候选",
+    }
+    return f"{labels[phase]} {reason_labels[reason]}"
+
+
+def status_body(phase: str, target_date: str, candidates: list[dict[str, Any]], reason: str, source_path: str, output_path: Path) -> str:
+    lines = [
+        "KPL锁王状态通知，不自动下单。",
+        f"策略：{STRATEGY_NAME}",
+        f"日期：{target_date}",
+        f"阶段：{phase}",
+        f"状态：{reason}",
+        f"候选数：{len(candidates)}",
+        f"可推候选数：{sum(1 for row in candidates if not bool(row.get('shadow_push_blocked')))}",
+        "边界：人工观察；不接 BUY / AUTO_PASS / AI Gate / 自动交易。",
+        f"证据文件：{output_path}",
+        f"源文件：{source_path}",
+    ]
+    return "\n".join(lines)
+
+
+def push_status_notice(phase: str, target_date: str, candidates: list[dict[str, Any]], reason: str, source_path: str, output_path: Path, no_push: bool) -> dict[str, Any]:
+    key = f"{target_date}:{phase}:status:{reason}"
     if no_push:
-        return []
+        return {"key": key, "reason": reason, "push_ok": False, "skipped_no_push": True}
+    state_path = TRACK_PATH / f"kpl_lock_king_live_guard_state_{target_date}.json"
+    state = read_json(state_path)
+    pushed_keys = set(str(item) for item in state.get("pushed_keys", []) if str(item)) if state else set()
+    if key in pushed_keys:
+        return {"key": key, "reason": reason, "push_ok": True, "duplicate": True}
+    push_ok = urgent_push_wechat(
+        status_title(phase, reason),
+        status_body(phase, target_date, candidates, reason, source_path, output_path),
+        module="KPLLockKing",
+    )
+    if push_ok:
+        pushed_keys.add(key)
+        write_json(state_path, {"target_date": target_date, "pushed_keys": sorted(pushed_keys)})
+    return {"key": key, "reason": reason, "phase": phase, "push_ok": bool(push_ok)}
+
+
+def push_if_needed(phase: str, target_date: str, candidates: list[dict[str, Any]], source_path: str, output_path: Path, no_push: bool) -> list[dict[str, Any]]:
     state_path = TRACK_PATH / f"kpl_lock_king_live_guard_state_{target_date}.json"
     state = read_json(state_path)
     pushed_keys = set(str(item) for item in state.get("pushed_keys", []) if str(item)) if state else set()
     pushed: list[dict[str, Any]] = []
     if not candidates:
-        return []
+        return [push_status_notice(phase, target_date, candidates, "no_candidates", source_path, output_path, no_push)]
     for row in candidates:
         if bool(row.get("shadow_push_blocked")):
             continue
@@ -315,6 +363,8 @@ def push_if_needed(phase: str, target_date: str, candidates: list[dict[str, Any]
         write_json(state_path, {"target_date": target_date, "pushed_keys": sorted(pushed_keys)})
         pushed.append({"key": key, "code": row.get("code"), "name": row.get("name"), "phase": phase, "push_ok": push_ok})
         break
+    if not pushed:
+        pushed.append(push_status_notice(phase, target_date, candidates, "no_actionable_candidates", source_path, output_path, no_push))
     return pushed
 
 

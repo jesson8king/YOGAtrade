@@ -612,15 +612,14 @@ def push_status_notice(payload: dict[str, Any], reason: str, no_push: bool) -> d
     target_date = str(payload.get("target_date", ""))
     phase = str(payload.get("phase", "opening"))
     checkpoint = str(payload.get("checkpoint", dt.datetime.now().strftime("%H%M")))
-    key = f"{target_date}:{phase}:{checkpoint}:{reason}"
-    if reason in {
+    status_reasons = {
         "auction_no_candidates",
         "auction_no_qualified",
         "auction_qualified",
         "opening_no_candidates",
         "opening_no_high_probability",
-    }:
-        return {"key": key, "reason": reason, "push_ok": False, "skipped_status_only": True}
+    }
+    key = f"{target_date}:{phase}:status:{reason}" if reason in status_reasons else f"{target_date}:{phase}:{checkpoint}:{reason}"
     if no_push:
         return {"key": key, "reason": reason, "push_ok": False, "skipped_no_push": True}
     state_path = push_state_path(target_date)

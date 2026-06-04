@@ -397,6 +397,29 @@ class KPLClient:
         self.cache.set(cache_key, result, ttl)
         return result
 
+    def stock_f10_concepts(self, stock_id: str) -> Dict[str, Any]:
+        sid = str(stock_id).split(".")[0]
+        cache_key = f"stock_f10_concepts:{sid}"
+        cached = self.cache.get(cache_key, 3600)
+        if cached:
+            cached["_cache_hit"] = True
+            return cached
+
+        if not self.is_ready:
+            return {"ok": False, "stock_id": sid, "reason": "kpl_client_unavailable", "concepts": []}
+        if not self._rate():
+            return {"ok": False, "stock_id": sid, "reason": "rate_limited", "concepts": []}
+
+        try:
+            raw = self._kpl.get_stock_f10_concepts(sid)
+        except Exception as e:
+            logger.warning(f"stock_f10_concepts {sid} 获取失败: {e}")
+            return {"ok": False, "stock_id": sid, "reason": f"http_error: {e}", "concepts": []}
+
+        result = KPLNormalizer.normalize_f10_concepts(sid, raw)
+        self.cache.set(cache_key, result, 3600)
+        return result
+
 
 # ════════════════════════════════════════════════════════════
 #  字段标准化器
@@ -566,6 +589,63 @@ class KPLNormalizer:
                             })
         except Exception as e:
             logger.debug(f"limit_up_pool 解析失败: {e}")
+        return out
+
+    @staticmethod
+    def normalize_f10_concepts(stock_id: str, raw: Any) -> Dict[str, Any]:
+        out: Dict[str, Any] = {
+            "ok": False,
+            "stock_id": stock_id,
+            "ts": datetime.now().isoformat(),
+            "_source": "kpl_f10",
+            "concepts": [],
+            "raw_shape": type(raw).__name__,
+        }
+        if not isinstance(raw, dict):
+            out["reason"] = "empty_or_invalid_payload"
+            return out
+
+        raw_items = raw.get("List")
+        if not isinstance(raw_items, list):
+            raw_items = raw.get("list")
+        if not isinstance(raw_items, list):
+            raw_items = raw.get("concepts")
+        if not isinstance(raw_items, list):
+            out["reason"] = "concept_list_missing"
+            out["_degraded"] = bool(raw.get("_degraded", False))
+            out["_note"] = raw.get("_note", "")
+            return out
+
+        concepts: List[Dict[str, Any]] = []
+        for item in raw_items:
+            if isinstance(item, dict):
+                name = str(item.get("CName") or item.get("name") or item.get("Name") or "").strip()
+                code = str(item.get("CCode") or item.get("code") or item.get("Code") or "").strip()
+                reason = str(item.get("Analysis") or item.get("reason") or item.get("Reason") or "").strip()
+                source = str(item.get("source") or "kpl_f10").strip()
+            elif isinstance(item, list):
+                name = str(item[1] if len(item) > 1 else item[0] if item else "").strip()
+                code = str(item[0] if item else "").strip()
+                reason = str(item[2] if len(item) > 2 else "").strip()
+                source = "kpl_f10"
+            else:
+                continue
+            if not name:
+                continue
+            concepts.append({
+                "name": name,
+                "code": code,
+                "reason": reason,
+                "source": source,
+            })
+
+        out["concepts"] = concepts
+        out["ok"] = bool(concepts)
+        out["count"] = len(concepts)
+        out["_degraded"] = bool(raw.get("_degraded", False))
+        out["_note"] = raw.get("_note", "")
+        if not concepts:
+            out["reason"] = "no_concepts"
         return out
 
 
@@ -976,6 +1056,9 @@ class KPLEngine:
 
     def limit_up_pool(self) -> Dict[str, Any]:
         return self.http.limit_up_pool()
+
+    def stock_f10_concepts(self, stock_id: str) -> Dict[str, Any]:
+        return self.http.stock_f10_concepts(stock_id)
 
     # ─── Socket 接口(实时情绪) ────────────────────────
 

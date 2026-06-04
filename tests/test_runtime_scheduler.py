@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import datetime
 import os
+import re
 import sys
 import unittest
 import tempfile
@@ -89,6 +90,23 @@ class TestRuntimeScheduler(unittest.TestCase):
         methods = [entry[3] for entry in yoga_scheduler.SCHEDULE if entry[0] in target_times and entry[1].startswith("Gemini剧本前瞻")]
         self.assertTrue(methods)
         self.assertTrue(all("--push-policy balanced" in method for method in methods))
+
+    def test_tata_scope_registry_covers_current_scheduler_methods(self):
+        import yoga_scheduler
+
+        registry_path = ROOT / "docs" / "tata_v1_scope_registry_20260529.md"
+        registry_text = registry_path.read_text(encoding="utf-8")
+        registry_methods = set(re.findall(r"`([^`]+)`", registry_text))
+        normalized_methods = set(registry_methods)
+        for method in registry_methods:
+            for prefix in ("intel.", "select.", "trade."):
+                if method.startswith(prefix):
+                    normalized_methods.add(method[len(prefix):])
+
+        scheduler_methods = {entry[3] for entry in yoga_scheduler.SCHEDULE}
+        missing_methods = sorted(method for method in scheduler_methods if method not in normalized_methods)
+
+        self.assertEqual([], missing_methods)
 
     def test_scheduler_run_task_accepts_non_blocking_task_status(self):
         import yoga_scheduler
