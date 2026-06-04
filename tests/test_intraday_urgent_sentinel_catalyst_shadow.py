@@ -72,6 +72,25 @@ class TestIntradayUrgentSentinelCatalystShadow(unittest.TestCase):
         self.assertIn("catalyst shadow 转强", content)
         self.assertNotIn("触发: None", content)
         mod.validate_no_forbidden({"title": mod.event_title(event), "content": content})
+        for phrase in ("买卖", "买入", "卖出", "自动买卖"):
+            self.assertNotIn(phrase, content)
+
+    def test_generic_urgent_content_passes_forbidden_wording_boundary(self) -> None:
+        event = {
+            "ts_code": "300265.SZ",
+            "name": "通光线缆",
+            "event_type": "gemini_acceleration_watch",
+            "detail": "盘中加速观察",
+            "fire_time": "2026-06-02 10:17:00",
+            "close_at_fire": 22.85,
+            "bar_mode": "latest_snapshot",
+            "role": "gemini",
+            "source_family": "gemini_scenario",
+        }
+        content = mod.event_content(event)
+        mod.validate_no_forbidden({"title": mod.event_title(event), "content": content})
+        for phrase in ("买卖", "买入", "卖出", "自动买卖"):
+            self.assertNotIn(phrase, content)
 
     def test_stop_loss_repeats_only_after_translator_cooldown(self) -> None:
         state: dict[str, str] = {}
