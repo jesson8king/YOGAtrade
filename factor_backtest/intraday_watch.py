@@ -45,6 +45,12 @@ from jaeger_core import get_config, get_tushare_pro, is_trading_day, push_wechat
 from yoga_assist_freshness_gate import FreshnessDecision
 from yoga_assist_signal_bus import accepted_signal_ids, build_signal_id, route_signals
 from yoga_decision_push_gate import intraday_decision_verdict
+from yoga_relay_market_context import (
+    fetch_kpl_snapshot_batch,
+    fetch_relay_kline,
+    fetch_relay_snapshot_batch,
+    generated_ths_boundaries,
+)
 from yoga_watch_universe import load_manual_position_universe, load_market_watch_universe
 
 KPL_TRACK_DIR = cfg.TRACK_DIR / "kaipanla"
@@ -1270,6 +1276,67 @@ def redball_boosted_push(record: dict[str, Any]) -> bool:
     return False
 
 
+def source_allows_relay_generated_boundaries(watch_item: dict[str, Any]) -> bool:
+    return str(watch_item.get("source_family") or "") in {"ths_self_selected", "tata_watch", "market_watch"}
+
+
+def direction_for_relay_generation(record: dict[str, Any]) -> str:
+    diagnosis = record.get("diagnosis") if isinstance(record.get("diagnosis"), dict) else {}
+    direction = action_direction(str(diagnosis.get("action") or "").lower())
+    if direction in {"bullish", "risk"}:
+        return direction
+    return alert_direction(record.get("alert") or {})
+
+
+def attach_relay_generated_boundaries(
+    record: dict[str, Any],
+    snapshot_by_code: dict[str, dict[str, Any]],
+    kpl_by_code: dict[str, dict[str, Any]],
+) -> None:
+    watch_item = record.get("watch_item") if isinstance(record.get("watch_item"), dict) else {}
+    if not source_allows_relay_generated_boundaries(watch_item):
+        return
+    ts_code = normalize_ts_code(watch_item.get("ts_code"))
+    if not ts_code:
+        return
+
+    snapshot = snapshot_by_code.get(ts_code) or {"status": "missing", "reason": "snapshot_missing"}
+    kpl = kpl_by_code.get(ts_code) or {"status": "missing", "reason": "kpl_missing"}
+    try:
+        kline_5m = fetch_relay_kline(ts_code, klt=5, lmt=48)
+    except Exception as exc:
+        kline_5m = {"status": "missing", "reason": "fetch_failed", "error": type(exc).__name__, "rows": []}
+    kline_rows = kline_5m.get("rows") if isinstance(kline_5m, dict) and isinstance(kline_5m.get("rows"), list) else []
+
+    record["relay_context"] = {
+        "snapshot": snapshot,
+        "kline_5m": kline_5m,
+        "kpl": kpl,
+    }
+    try:
+        record["generated_boundaries"] = generated_ths_boundaries(
+            direction_for_relay_generation(record),
+            record.get("alert") or {},
+            snapshot,
+            kline_rows,
+            kpl,
+        )
+    except Exception as exc:
+        record["generated_boundaries"] = {
+            "allow": False,
+            "reason": "relay_generated_boundary_failed",
+            "error": type(exc).__name__,
+            "boundary_origin": None,
+            "trigger_price": None,
+            "support_price": None,
+            "stop_price": None,
+            "target_price": None,
+            "boundary_sources": [],
+            "boundary_count": 0,
+            "has_closed_5min_source": False,
+        }
+
+
 def alert_push_key(record: dict[str, Any]) -> str:
     watch_item = record["watch_item"]
     alert = record["alert"]
@@ -1759,7 +1826,7 @@ def push_alert_if_high_signal(
     if is_gemini_scenario:
         content += (
             f"- 理由: Gemini剧本票规则异动: {a['category']} / {a['sub_event']}\n"
-            "- 风险: 仅人工复核提示，不引用模型买卖措辞\n"
+            "- 风险: 仅人工复核提示，不引用模型操作措辞\n"
         )
     else:
         content += (
@@ -2146,6 +2213,34 @@ def main() -> None:
         meta = record.get("diagnosis_meta")
         if isinstance(meta, dict) and not meta.get("final_status"):
             record["diagnosis"] = finalized_diagnosis(record.get("flash_diagnosis"), record.get("pro_review"), meta)
+
+    relay_candidate_records = [
+        record for record in all_records
+        if source_allows_relay_generated_boundaries(record.get("watch_item") or {})
+    ]
+    if relay_candidate_records:
+        relay_codes = sorted({normalize_ts_code((record.get("watch_item") or {}).get("ts_code")) for record in relay_candidate_records})
+        relay_codes = [code for code in relay_codes if code]
+        try:
+            snapshot_result = fetch_relay_snapshot_batch(relay_codes)
+        except Exception as exc:
+            snapshot_result = {"status": "missing", "reason": "fetch_failed", "error": type(exc).__name__, "rows": []}
+        try:
+            kpl_result = fetch_kpl_snapshot_batch(relay_codes)
+        except Exception as exc:
+            kpl_result = {"status": "missing", "reason": "fetch_failed", "error": type(exc).__name__, "rows": []}
+        snapshot_by_code = {
+            normalize_ts_code(row.get("ts_code") or row.get("code")): row
+            for row in snapshot_result.get("rows", [])
+            if isinstance(row, dict) and normalize_ts_code(row.get("ts_code") or row.get("code"))
+        }
+        kpl_by_code = {
+            normalize_ts_code(row.get("ts_code") or row.get("code")): row
+            for row in kpl_result.get("rows", [])
+            if isinstance(row, dict) and normalize_ts_code(row.get("ts_code") or row.get("code"))
+        }
+        for record in relay_candidate_records:
+            attach_relay_generated_boundaries(record, snapshot_by_code, kpl_by_code)
 
     run_stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     jsonl_path = INTRADAY_DIR / f"intraday_watch_{trade_date}_{run_stamp}.jsonl"

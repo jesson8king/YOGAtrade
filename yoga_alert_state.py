@@ -107,6 +107,7 @@ SENTINEL_EVENT_TO_STATE: dict[str, str] = {
     "script_limit_up": STATE_ACCELERATION_WATCH,
     "script_limit_up_near": STATE_REALIZATION_CONFIRMED,
     "script_limit_up_broken": STATE_RISK_WARNING,
+    "market_watch_strong_surge": STATE_ACCELERATION_WATCH,
     "breakout_entry_zone_high": STATE_REPAIR_CONFIRMED,
     "break_entry_zone_low": STATE_RISK_WARNING,
     "break_stop_loss": STATE_RISK_CONFIRMED,

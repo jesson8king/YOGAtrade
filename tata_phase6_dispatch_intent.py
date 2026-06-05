@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from tata_phase5_push_profile import FORBIDDEN_EXECUTION_TOKENS
+from tata_phase5_push_profile import CORE_ACCELERATION_WATCH_CANDIDATE
 from tata_phase5_push_profile import SCHEMA_VERSION as PHASE5_PROFILE_SCHEMA_VERSION
 from tata_phase5_push_profile_acceptance import ACCEPTANCE_PASS
 from tata_phase5_push_profile_acceptance import SCHEMA_VERSION as PHASE5_ACCEPTANCE_SCHEMA_VERSION
@@ -136,7 +137,7 @@ def build_core_rows(profile: dict[str, Any]) -> tuple[list[dict[str, Any]], list
         advisory_label = str(row.get("advisory_label", "")).strip()
         if advisory_label == "core_risk_confirmed_candidate":
             priority = "high"
-        elif advisory_label == "core_risk_warning_candidate":
+        elif advisory_label in {"core_risk_warning_candidate", CORE_ACCELERATION_WATCH_CANDIDATE}:
             priority = "medium"
         else:
             raise Phase6DispatchIntentError(f"unsupported core advisory_label: {advisory_label!r}")

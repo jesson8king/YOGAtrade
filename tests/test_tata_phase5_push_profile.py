@@ -141,6 +141,36 @@ class TestTataPhase5PushProfile(unittest.TestCase):
         self.assertEqual(2, profile["summary"]["total_watch_candidate_count"])
         self.assertEqual("watch_review_summary_only", profile["watch_label_only_candidates"][1]["advisory_label"])
         self.assertEqual(3, profile["summary"]["shadow_suppressed_count"])
+        self.assertEqual(0, profile["summary"]["core_acceleration_watch_count"])
+
+    def test_build_profile_accepts_acceleration_watch_as_urgent_candidate(self) -> None:
+        import tata_phase5_push_profile as mod
+
+        base_path = self.make_base_path()
+        self.write_inputs(base_path, include_forbidden=False, phase4_status="PASS")
+        runtime_path = base_path / "track" / "tata_v1" / "tata_runtime_view_20260602.json"
+        runtime_view = json.loads(runtime_path.read_text(encoding="utf-8"))
+        runtime_view["core_state"]["rows"] = [
+            {
+                "ts_code": "002036.SZ",
+                "current_state": "acceleration_watch",
+                "last_event": "market_watch_strong_surge",
+                "last_source": "intraday_urgent_sentinel",
+                "evidence_level": "medium",
+                "evidence_score": 36,
+                "state_transition_key": "002036.SZ|acceleration_watch|20260602",
+            }
+        ]
+        runtime_path.write_text(json.dumps(runtime_view, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+        profile = mod.build_push_profile(base_path, "20260602")
+
+        self.assertEqual(1, profile["summary"]["core_risk_upgrade_count"])
+        self.assertEqual(1, profile["summary"]["core_acceleration_watch_count"])
+        self.assertEqual(
+            "core_acceleration_watch_candidate",
+            profile["core_risk_upgrade_candidates"][0]["advisory_label"],
+        )
 
     def test_build_profile_filters_ops_watch_lines_and_keeps_evidence_context_allowlist(self) -> None:
         import tata_phase5_push_profile as mod

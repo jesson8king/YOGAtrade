@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT))
@@ -72,6 +73,25 @@ class TestIntradayUrgentSentinelCatalystShadow(unittest.TestCase):
         self.assertIn("catalyst shadow 转强", content)
         self.assertNotIn("触发: None", content)
         mod.validate_no_forbidden({"title": mod.event_title(event), "content": content})
+        for phrase in ("买卖", "买入", "卖出", "自动买卖"):
+            self.assertNotIn(phrase, content)
+
+    def test_generic_urgent_content_passes_forbidden_wording_boundary(self) -> None:
+        event = {
+            "ts_code": "300265.SZ",
+            "name": "通光线缆",
+            "event_type": "gemini_acceleration_watch",
+            "detail": "盘中加速观察",
+            "fire_time": "2026-06-02 10:17:00",
+            "close_at_fire": 22.85,
+            "bar_mode": "latest_snapshot",
+            "role": "gemini",
+            "source_family": "gemini_scenario",
+        }
+        content = mod.event_content(event)
+        mod.validate_no_forbidden({"title": mod.event_title(event), "content": content})
+        for phrase in ("买卖", "买入", "卖出", "自动买卖"):
+            self.assertNotIn(phrase, content)
 
     def test_stop_loss_repeats_only_after_translator_cooldown(self) -> None:
         state: dict[str, str] = {}
@@ -386,6 +406,150 @@ class TestIntradayUrgentSentinelCatalystShadow(unittest.TestCase):
         self.assertIn("break_gemini_abort", event_types)
         self.assertIn("break_support_latest", event_types)
 
+    def test_latest_market_watch_strong_surge_uses_pre_close_not_open(self) -> None:
+        candidate = {
+            "ts_code": "601888.SH",
+            "name": "中国中免",
+            "role": "watch",
+            "source_family": "ths_self_selected",
+        }
+        redball = {"health_band": "strong", "health_score": 80, "trend_direction": "inflow"}
+        high_open_latest = pd.Series({
+            "ts_code": "601888.SH",
+            "time": "2026-06-05 09:35:00",
+            "open": 100.0,
+            "high": 104.2,
+            "low": 100.0,
+            "close": 104.1,
+            "vol": 1000.0,
+            "amount": 104100.0,
+        })
+        low_open_latest = pd.Series({
+            "ts_code": "601888.SH",
+            "time": "2026-06-05 09:35:00",
+            "open": 100.0,
+            "high": 105.2,
+            "low": 100.0,
+            "close": 105.1,
+            "vol": 1000.0,
+            "amount": 105100.0,
+        })
+
+        with patch("yoga_intraday_urgent_sentinel.fetch_pre_close", return_value=103.0):
+            high_open_events = mod.detect_latest_risk_events(candidate, high_open_latest, redball)
+        with patch("yoga_intraday_urgent_sentinel.fetch_pre_close", return_value=100.0):
+            low_open_events = mod.detect_latest_risk_events(candidate, low_open_latest, redball)
+
+        self.assertNotIn("market_watch_strong_surge", [event["event_type"] for event in high_open_events])
+        strong = [event for event in low_open_events if event["event_type"] == "market_watch_strong_surge"]
+        self.assertEqual(len(strong), 1)
+        self.assertEqual(strong[0]["pct_from_open"], 5.1)
+
+    def test_decision_gate_prevents_non_relay_blocked_events_from_using_slots(self) -> None:
+        blocked_events = []
+        for idx in range(5):
+            blocked_events.append({
+                "ts_code": f"30000{idx}.SZ",
+                "name": f"低置信{idx}",
+                "source_family": "gemini_scenario",
+                "role": "gemini",
+                "event_type": "gemini_acceleration_watch",
+                "severity": "strength",
+                "detail": "低置信加速",
+                "fire_time": "2026-06-05 09:35:00",
+                "close_at_fire": 10.0,
+                "bar_mode": "minute_window",
+            })
+        good_event = {
+            "ts_code": "601888.SH",
+            "name": "中国中免",
+            "source_family": "ths_self_selected",
+            "role": "watch",
+            "event_type": "market_watch_strong_surge",
+            "severity": "strength",
+            "detail": "自选股强势拉升",
+            "fire_time": "2026-06-05 09:35:00",
+            "close_at_fire": 58.8,
+            "pct_from_open": 5.0,
+            "bar_mode": "minute_window",
+        }
+
+        def attach(event: dict, confidence: float) -> bool:
+            event["decision_push_gate"] = {
+                "allow": True,
+                "reason": "decision_grade",
+                "confidence": confidence,
+                "direction": "bullish",
+                "current_price": event["close_at_fire"],
+                "trigger_price": 58.78,
+                "support_price": 58.66,
+                "resistance_price": None,
+                "stop_price": 58.57,
+                "target_price": 61.15,
+                "boundary_count": 4,
+                "boundary_sources": ["snapshot_validated_trigger", "closed_5min_pivot_low", "relay_limit_price", "kpl_money_confirmed"],
+                "summary": "ok",
+            }
+            return True
+
+        with patch("yoga_intraday_urgent_sentinel.attach_relay_guardrails_for_urgent_event", side_effect=attach):
+            ready = mod.attach_push_decision_gate(blocked_events + [good_event])
+        selected = mod.select_push_events(ready)
+
+        self.assertEqual([event["ts_code"] for event in selected], ["601888.SH"])
+
+    def test_market_watch_limit_up_saturated_does_not_emit_participation_push(self) -> None:
+        event = {
+            "ts_code": "003036.SZ",
+            "name": "泰坦股份",
+            "source_family": "ths_self_selected",
+            "role": "watch",
+            "event_type": "market_watch_strong_surge",
+            "severity": "strength",
+            "detail": "自选股强势拉升",
+            "fire_time": "2026-06-05 09:35:00",
+            "close_at_fire": 82.35,
+            "pct_from_open": 10.0,
+            "bar_mode": "minute_window",
+            "relay_context": {"snapshot": {"status": "ok", "price": 82.35, "limit_up": 82.35}},
+        }
+
+        self.assertTrue(mod.market_watch_limit_up_saturated(event))
+
+        def attach(limit_event: dict, confidence: float) -> bool:
+            limit_event["generated_boundaries"] = {
+                "allow": True,
+                "reason": "ok",
+                "trigger_price": 80.71,
+                "support_price": 79.99,
+                "stop_price": 81.0,
+                "target_price": 82.35,
+                "boundary_sources": ["snapshot_validated_trigger", "closed_5min_pivot_low", "relay_limit_price", "kpl_money_confirmed"],
+                "boundary_count": 4,
+            }
+            limit_event["decision_push_gate"] = {
+                "allow": False,
+                "reason": "limit_up_already_saturated",
+                "confidence": confidence,
+                "direction": "bullish",
+                "current_price": 82.35,
+                "trigger_price": 80.71,
+                "support_price": 79.99,
+                "resistance_price": None,
+                "stop_price": 81.0,
+                "target_price": 82.35,
+                "boundary_count": 4,
+                "boundary_sources": ["snapshot_validated_trigger", "closed_5min_pivot_low", "relay_limit_price", "kpl_money_confirmed"],
+                "summary": "blocked",
+            }
+            return False
+
+        with patch("yoga_intraday_urgent_sentinel.attach_relay_guardrails_for_urgent_event", side_effect=attach):
+            ready = mod.attach_push_decision_gate([event])
+
+        self.assertEqual(ready, [])
+        self.assertEqual(event["decision_push_gate"]["reason"], "limit_up_already_saturated")
+
 
 class TestIntradayUrgentSentinelAlertStateMachine(unittest.TestCase):
     """V2 state machine sharing between sentinel and opening scenario validator."""
@@ -413,6 +577,16 @@ class TestIntradayUrgentSentinelAlertStateMachine(unittest.TestCase):
         event["event_type"] = "gemini_acceleration_watch"
         event["detail"] = "盘中加速确认"
         event["fire_time"] = "2026-05-29 10:35:00"
+        return event
+
+    def market_watch_event(self) -> dict:
+        event = self.realization_event()
+        event["ts_code"] = "601888.SH"
+        event["name"] = "中国中免"
+        event["source_family"] = "ths_self_selected"
+        event["role"] = "watch"
+        event["event_type"] = "market_watch_strong_surge"
+        event["detail"] = "自选股强势拉升"
         return event
 
     def risk_event(self) -> dict:
@@ -454,6 +628,63 @@ class TestIntradayUrgentSentinelAlertStateMachine(unittest.TestCase):
         self.assertEqual(kept2, [])
         self.assertTrue(repeat.get("suppress_push"))
         self.assertEqual(repeat["alert_state"]["reason"], "duplicate_state_already_pushed")
+
+    def test_market_watch_strong_surge_uses_alert_state_v2_dedupe(self) -> None:
+        import yoga_alert_state as alert_state
+        state = alert_state._empty_state("20260605")
+        first = mod.apply_alert_state_filter(
+            [self.market_watch_event()],
+            state,
+            source="intraday_urgent_sentinel",
+            trade_date="20260605",
+            audit_unmapped=False,
+        )
+        self.assertEqual([event["alert_state"]["state"] for event in first], [alert_state.STATE_ACCELERATION_WATCH])
+        self.mark_pushed(state, first)
+
+        repeat = self.market_watch_event()
+        repeat["fire_time"] = "2026-06-05 09:45:00"
+        second = mod.apply_alert_state_filter(
+            [repeat],
+            state,
+            source="intraday_urgent_sentinel",
+            trade_date="20260605",
+            audit_unmapped=False,
+        )
+
+        self.assertEqual(second, [])
+        self.assertTrue(repeat.get("suppress_push"))
+        self.assertEqual(repeat["alert_state"]["reason"], "duplicate_state_already_pushed")
+
+    def test_duplicate_limit_up_state_is_filtered_before_selection_slots(self) -> None:
+        import yoga_alert_state as alert_state
+        state = alert_state._empty_state("20260605")
+        duplicate = self.market_watch_event()
+        first = mod.apply_alert_state_filter(
+            [duplicate],
+            state,
+            source="intraday_urgent_sentinel",
+            trade_date="20260605",
+            audit_unmapped=False,
+        )
+        self.mark_pushed(state, first)
+
+        repeat = self.market_watch_event()
+        repeat["pct_from_open"] = 10.0
+        fresh = self.market_watch_event()
+        fresh["ts_code"] = "600552.SH"
+        fresh["name"] = "凯盛科技"
+        fresh["pct_from_open"] = 6.0
+        state_ready = mod.apply_alert_state_filter(
+            [repeat, fresh],
+            state,
+            source="intraday_urgent_sentinel",
+            trade_date="20260605",
+            audit_unmapped=False,
+        )
+        selected = mod.select_push_events(state_ready)
+
+        self.assertEqual([event["ts_code"] for event in selected], ["600552.SH"])
 
     def test_acceleration_upgrade_after_realization_repushes(self) -> None:
         import yoga_alert_state as alert_state

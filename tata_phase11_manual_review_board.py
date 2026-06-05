@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from tata_phase5_push_profile import FORBIDDEN_EXECUTION_TOKENS
+from tata_phase5_push_profile import CORE_ACCELERATION_WATCH_CANDIDATE
 from tata_phase7_dispatcher_acceptance import ACCEPTANCE_PASS
 from tata_phase9_delivery_discovery import CLASS_REPAIR
 from tata_phase9_delivery_discovery import CLASS_SHADOW
@@ -37,6 +38,7 @@ SECTION_SHADOW = "shadow_suppressed_board_section"
 PAIR_TO_BOARD_SECTION = {
     (CLASS_URGENT, "core_risk_confirmed_candidate"): SECTION_URGENT,
     (CLASS_URGENT, "core_risk_warning_candidate"): SECTION_URGENT,
+    (CLASS_URGENT, CORE_ACCELERATION_WATCH_CANDIDATE): SECTION_URGENT,
     (CLASS_REPAIR, "core_repair_or_realization_candidate"): SECTION_REPAIR,
     (CLASS_WATCH, "watch_label_only"): SECTION_WATCH,
     (CLASS_WATCH_SUMMARY, "watch_review_summary_only"): SECTION_WATCH_SUMMARY,

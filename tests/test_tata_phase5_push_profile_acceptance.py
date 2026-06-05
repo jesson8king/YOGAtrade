@@ -80,6 +80,7 @@ def write_profile(path: Path, include_bad_watch_reason: bool, include_bad_operat
             "shadow_suppressed_count": 1,
             "core_risk_confirmed_count": 0,
             "core_risk_warning_count": 1,
+            "core_acceleration_watch_count": 0,
         },
         "core_risk_upgrade_candidates": [
             {

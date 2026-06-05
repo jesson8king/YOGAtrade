@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from tata_phase5_push_profile import FORBIDDEN_EXECUTION_TOKENS
+from tata_phase5_push_profile import CORE_ACCELERATION_WATCH_CANDIDATE
 from tata_phase6_dispatch_acceptance import ACCEPTANCE_FAIL
 from tata_phase6_dispatch_acceptance import ACCEPTANCE_PASS
 from tata_phase6_dispatch_acceptance import SCHEMA_VERSION as PHASE6_ACCEPTANCE_SCHEMA_VERSION
@@ -35,6 +36,7 @@ LANE_SHADOW = "shadow_suppressed_lane"
 PAIR_TO_LANE = {
     (INTENT_URGENT, "core_risk_confirmed_candidate"): LANE_URGENT,
     (INTENT_URGENT, "core_risk_warning_candidate"): LANE_URGENT,
+    (INTENT_URGENT, CORE_ACCELERATION_WATCH_CANDIDATE): LANE_URGENT,
     (INTENT_WATCH, "core_repair_or_realization_candidate"): LANE_REPAIR,
     (INTENT_WATCH, "watch_label_only"): LANE_WATCH,
     (INTENT_WATCH, "watch_review_summary_only"): LANE_WATCH,

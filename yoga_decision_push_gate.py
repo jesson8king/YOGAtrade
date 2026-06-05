@@ -11,6 +11,18 @@ DECISION_MIN_CONFIDENCE = 0.70
 DECISION_ACTIONS = {"enter", "add", "exit", "reduce", "drop", "hold", "watch"}
 BULLISH_ACTIONS = {"enter", "add", "hold"}
 RISK_ACTIONS = {"exit", "reduce", "drop"}
+GENERATED_BOUNDARY_SOURCE_FAMILIES = {"ths_self_selected", "tata_watch", "market_watch"}
+TRUSTED_GENERATED_BOUNDARY_SOURCES = {
+    "closed_5min_breakout_close",
+    "closed_5min_pivot_low",
+    "closed_5min_breakdown_close",
+    "closed_5min_platform_low",
+    "relay_limit_price",
+    "kpl_money_confirmed",
+    "snapshot_validated_trigger",
+    "relay_generated_target",
+    "relay_generated_stop",
+}
 BULLISH_EVENTS = {
     "hit_limit_up",
     "touch_target",
@@ -19,6 +31,7 @@ BULLISH_EVENTS = {
     "script_limit_up_near",
     "gemini_realization_confirmed",
     "breakout_entry_zone_high",
+    "market_watch_strong_surge",
 }
 RISK_EVENTS = {
     "hit_limit_down",
@@ -99,6 +112,37 @@ def unique_sources(*sources: str) -> list[str]:
             seen.add(source)
             result.append(source)
     return result
+
+
+def trusted_generated_sources(sources: Any) -> list[str]:
+    if not isinstance(sources, list):
+        return []
+    return unique_sources(
+        *(source for source in sources if isinstance(source, str) and source in TRUSTED_GENERATED_BOUNDARY_SOURCES)
+    )
+
+
+def generated_boundary_prices(generated: dict[str, Any]) -> tuple[float | None, float | None, float | None, float | None]:
+    return (
+        first_price(("generated_trigger", generated.get("trigger_price"))),
+        first_price(("generated_support", generated.get("support_price"))),
+        first_price(("generated_stop", generated.get("stop_price"))),
+        first_price(("generated_target", generated.get("target_price"))),
+    )
+
+
+def generated_boundaries_ok(source_family: str, generated: dict[str, Any], sources: list[str]) -> bool:
+    trigger_price, support_price, stop_price, target_price = generated_boundary_prices(generated)
+    positive_secondary_count = sum(price is not None for price in (support_price, stop_price, target_price))
+    return (
+        source_family in GENERATED_BOUNDARY_SOURCE_FAMILIES
+        and generated.get("allow") is True
+        and generated.get("boundary_origin") == "relay_generated_ths"
+        and len(sources) >= 2
+        and any(source.startswith("closed_5min") for source in sources)
+        and trigger_price is not None
+        and positive_secondary_count >= 2
+    )
 
 
 def verdict_summary(verdict: DecisionPushVerdict) -> str:
@@ -188,18 +232,36 @@ def intraday_decision_verdict(record: dict[str, Any], min_conf: float) -> Decisi
     resistance_candidates = (("entry_zone_high", watch_item.get("entry_zone_high")), ("target", watch_item.get("target")), ("limit_price", extra.get("limit_price")))
     stop_candidates = (("stop_loss", watch_item.get("stop_loss")), ("abort_price", watch_item.get("abort_price")), ("entry_zone_low", watch_item.get("entry_zone_low")))
     target_candidates = (("target", watch_item.get("target")), ("limit_price", extra.get("limit_price")))
-    trigger_price = first_price(*trigger_candidates)
-    support_price = first_price(*support_candidates)
-    resistance_price = first_price(*resistance_candidates)
-    stop_price = first_price(*stop_candidates)
-    target_price = first_price(*target_candidates)
-    boundary_sources = unique_sources(
-        first_source(*trigger_candidates),
-        first_source(*support_candidates),
-        first_source(*resistance_candidates),
-        first_source(*stop_candidates),
-        first_source(*target_candidates),
-    )
+    source_family = str(watch_item.get("source_family") or "")
+    generated = record.get("generated_boundaries") if isinstance(record.get("generated_boundaries"), dict) else {}
+    generated_present = bool(generated)
+    generated_allowed_family = source_family in GENERATED_BOUNDARY_SOURCE_FAMILIES
+    generated_sources = trusted_generated_sources(generated.get("boundary_sources"))
+    generated_ok = generated_boundaries_ok(source_family, generated, generated_sources)
+    if generated_ok:
+        trigger_price, support_price, stop_price, target_price = generated_boundary_prices(generated)
+        resistance_price = None
+        boundary_sources = generated_sources
+    elif generated_present and generated_allowed_family:
+        trigger_price = first_price(("generated_trigger", generated.get("trigger_price")))
+        support_price = first_price(("generated_support", generated.get("support_price")))
+        resistance_price = None
+        stop_price = first_price(("generated_stop", generated.get("stop_price")))
+        target_price = first_price(("generated_target", generated.get("target_price")))
+        boundary_sources = []
+    else:
+        trigger_price = first_price(*trigger_candidates)
+        support_price = first_price(*support_candidates)
+        resistance_price = first_price(*resistance_candidates)
+        stop_price = first_price(*stop_candidates)
+        target_price = first_price(*target_candidates)
+        boundary_sources = unique_sources(
+            first_source(*trigger_candidates),
+            first_source(*support_candidates),
+            first_source(*resistance_candidates),
+            first_source(*stop_candidates),
+            first_source(*target_candidates),
+        )
     return final_verdict(
         confidence,
         min_conf,

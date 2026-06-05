@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Sequence, TypedDict
 
 from tata_phase5_push_profile import FORBIDDEN_EXECUTION_TOKENS
+from tata_phase5_push_profile import CORE_ACCELERATION_WATCH_CANDIDATE
 from tata_phase5_push_profile_acceptance import ACCEPTANCE_PASS
 from tata_phase5_push_profile_acceptance import SCHEMA_VERSION as PHASE5_ACCEPTANCE_SCHEMA_VERSION
 from tata_phase6_dispatch_intent import BOUNDARY_NOTES
@@ -29,6 +30,7 @@ ACCEPTANCE_FAIL = "FAIL"
 ALLOWED_INTENTS_BY_LABEL = {
     "core_risk_confirmed_candidate": INTENT_URGENT,
     "core_risk_warning_candidate": INTENT_URGENT,
+    CORE_ACCELERATION_WATCH_CANDIDATE: INTENT_URGENT,
     "core_repair_or_realization_candidate": INTENT_WATCH,
     "watch_label_only": INTENT_WATCH,
     "watch_review_summary_only": INTENT_WATCH,

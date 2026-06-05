@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from tata_phase5_push_profile import FORBIDDEN_EXECUTION_TOKENS
+from tata_phase5_push_profile import CORE_ACCELERATION_WATCH_CANDIDATE
 from tata_phase7_dispatcher_acceptance import ACCEPTANCE_PASS
 from tata_phase7_dispatcher_acceptance import SCHEMA_VERSION as PHASE7_ACCEPTANCE_SCHEMA_VERSION
 from tata_phase7_dispatcher_contract import SCHEMA_VERSION as PHASE7_CONTRACT_SCHEMA_VERSION
@@ -32,6 +33,7 @@ PROFILE_SHADOW = "shadow_suppressed_profile"
 PAIR_TO_PROFILE = {
     ("urgent_human_review_lane", "core_risk_confirmed_candidate"): PROFILE_URGENT,
     ("urgent_human_review_lane", "core_risk_warning_candidate"): PROFILE_URGENT,
+    ("urgent_human_review_lane", CORE_ACCELERATION_WATCH_CANDIDATE): PROFILE_URGENT,
     ("repair_human_review_lane", "core_repair_or_realization_candidate"): PROFILE_REPAIR,
     ("watch_human_review_lane", "watch_label_only"): PROFILE_WATCH,
     ("watch_human_review_lane", "watch_review_summary_only"): PROFILE_WATCH_SUMMARY,

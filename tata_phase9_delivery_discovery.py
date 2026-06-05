@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from tata_phase5_push_profile import FORBIDDEN_EXECUTION_TOKENS
+from tata_phase5_push_profile import CORE_ACCELERATION_WATCH_CANDIDATE
 from tata_phase8_routing_acceptance import ACCEPTANCE_PASS
 from tata_phase8_routing_acceptance import SCHEMA_VERSION as PHASE8_ACCEPTANCE_SCHEMA_VERSION
 from tata_phase8_routing_contract import PROFILE_REPAIR
@@ -37,6 +38,7 @@ CLASS_SHADOW = "shadow_discovery_suppressed"
 PAIR_TO_DISCOVERY_CLASS = {
     (PROFILE_URGENT, "core_risk_confirmed_candidate"): CLASS_URGENT,
     (PROFILE_URGENT, "core_risk_warning_candidate"): CLASS_URGENT,
+    (PROFILE_URGENT, CORE_ACCELERATION_WATCH_CANDIDATE): CLASS_URGENT,
     (PROFILE_REPAIR, "core_repair_or_realization_candidate"): CLASS_REPAIR,
     (PROFILE_WATCH, "watch_label_only"): CLASS_WATCH,
     (PROFILE_WATCH_SUMMARY, "watch_review_summary_only"): CLASS_WATCH_SUMMARY,

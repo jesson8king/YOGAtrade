@@ -23,6 +23,7 @@ from tata_runtime_view import SHADOW_WATERMARK
 BASE_PATH = Path(os.environ.get("YOGA_BASE_PATH", Path(__file__).resolve().parent))
 SCHEMA_VERSION = "tata_phase5_push_profile_v1"
 FORBIDDEN_EXECUTION_TOKENS = ("BUY", "SELL", "AUTO_PASS", "AUTO_REJECT")
+CORE_ACCELERATION_WATCH_CANDIDATE = "core_acceleration_watch_candidate"
 RISK_PREFIX = "risk"
 REPAIR_HINTS = ("repair", "realiz")
 OPS_CONTEXT_REASONS = {
@@ -146,6 +147,8 @@ def classify_core_state(state: str) -> str:
         return "core_risk_confirmed_candidate"
     if lowered == "risk_warning":
         return "core_risk_warning_candidate"
+    if lowered == "acceleration_watch":
+        return CORE_ACCELERATION_WATCH_CANDIDATE
     if any(hint in lowered for hint in REPAIR_HINTS):
         return "core_repair_or_realization_candidate"
     raise Phase5ProfileError(f"unsupported core state for phase5 profile: current_state={state!r}")
@@ -182,7 +185,11 @@ def build_core_candidates(runtime_view: dict[str, Any]) -> tuple[list[dict[str, 
             "evidence_score": row.get("evidence_score"),
             "state_transition_key": str(row.get("state_transition_key", "")),
         }
-        if candidate["advisory_label"] in {"core_risk_confirmed_candidate", "core_risk_warning_candidate"}:
+        if candidate["advisory_label"] in {
+            "core_risk_confirmed_candidate",
+            "core_risk_warning_candidate",
+            CORE_ACCELERATION_WATCH_CANDIDATE,
+        }:
             risk_candidates.append(candidate)
         else:
             repair_candidates.append(candidate)
@@ -389,6 +396,9 @@ def build_push_profile(base_path: Path, trade_date: str) -> dict[str, Any]:
             "core_risk_warning_count": sum(
                 1 for row in risk_candidates if row["advisory_label"] == "core_risk_warning_candidate"
             ),
+            "core_acceleration_watch_count": sum(
+                1 for row in risk_candidates if row["advisory_label"] == CORE_ACCELERATION_WATCH_CANDIDATE
+            ),
         },
     }
     forbidden_hits = collect_forbidden_hits(profile, "")
@@ -411,6 +421,7 @@ def render_markdown(profile: dict[str, Any]) -> str:
         f"- Core risk upgrade candidates: {profile['summary']['core_risk_upgrade_count']}",
         f"- Core risk confirmed candidates: {profile['summary']['core_risk_confirmed_count']}",
         f"- Core risk warning candidates: {profile['summary']['core_risk_warning_count']}",
+        f"- Core acceleration watch candidates: {profile['summary']['core_acceleration_watch_count']}",
         f"- Core repair or realization candidates: {profile['summary']['core_repair_or_realization_count']}",
         f"- Watch label only candidates: {profile['summary']['watch_label_only_count']}",
         f"- Watch review summary candidates: {profile['summary']['watch_review_summary_count']}",

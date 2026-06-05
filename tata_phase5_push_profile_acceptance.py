@@ -15,6 +15,7 @@ from typing import Any, Sequence, TypedDict
 
 from tata_phase5_push_profile import FORBIDDEN_EXECUTION_TOKENS
 from tata_phase5_push_profile import BOUNDARY_NOTES
+from tata_phase5_push_profile import CORE_ACCELERATION_WATCH_CANDIDATE
 from tata_phase5_push_profile import OPS_CONTEXT_REASONS
 from tata_phase5_push_profile import SCHEMA_VERSION as PUSH_PROFILE_SCHEMA_VERSION
 from tata_phase5_push_profile import SHADOW_OPERATION_DECISION_ALLOWLIST
@@ -30,6 +31,7 @@ ACCEPTANCE_FAIL = "FAIL"
 ALLOWED_ADVISORY_LABELS = {
     "core_risk_confirmed_candidate",
     "core_risk_warning_candidate",
+    CORE_ACCELERATION_WATCH_CANDIDATE,
     "core_repair_or_realization_candidate",
     "watch_label_only",
     "watch_review_summary_only",
@@ -260,6 +262,9 @@ def summary_counts_match_lists(profile: dict[str, Any]) -> tuple[bool, str]:
         "core_risk_warning_count": sum(
             1 for row in core_rows if row.get("advisory_label") == "core_risk_warning_candidate"
         ),
+        "core_acceleration_watch_count": sum(
+            1 for row in core_rows if row.get("advisory_label") == CORE_ACCELERATION_WATCH_CANDIDATE
+        ),
     }
     mismatches: list[str] = []
     for key, value in expected.items():
@@ -394,6 +399,7 @@ def validate_profile(base_path: Path, trade_date: str) -> dict[str, Any]:
             "watch_label_only_count": int(summary.get("watch_label_only_count", 0) or 0),
             "watch_ops_filtered_count": int(summary.get("watch_ops_filtered_count", 0) or 0),
             "shadow_suppressed_count": int(summary.get("shadow_suppressed_count", 0) or 0),
+            "core_acceleration_watch_count": int(summary.get("core_acceleration_watch_count", 0) or 0),
         },
     }
 
@@ -438,6 +444,7 @@ def render_markdown(acceptance: dict[str, Any]) -> str:
         f"- Watch label only candidates: {summary.get('watch_label_only_count', 0)}",
         f"- Watch ops filtered count: {summary.get('watch_ops_filtered_count', 0)}",
         f"- Shadow suppressed candidates: {summary.get('shadow_suppressed_count', 0)}",
+        f"- Core acceleration watch candidates: {summary.get('core_acceleration_watch_count', 0)}",
         "",
         "## Checks",
         "",
