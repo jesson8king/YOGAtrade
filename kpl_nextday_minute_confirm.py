@@ -351,6 +351,17 @@ def build_auction_candidates(watchlist: dict[str, Any], rows: list[dict[str, Any
             item["candidate_source"] = "auction_candidate"
             item["preferred_role"] = str(sample.get("role", ""))
             item["preferred_selection_method"] = str(sample.get("selection_method", ""))
+            for key in (
+                "mainline_purity_status",
+                "anchor_exception_review",
+                "shadow_push_blocked",
+                "shadow_push_block_reason_codes",
+                "evidence_retained",
+                "ledger_retained",
+                "truth_loop_retained",
+            ):
+                if key in sample:
+                    item[key] = sample[key]
             candidates.append(item)
     return candidates
 
@@ -375,6 +386,13 @@ def build_preferred_candidates(watchlist: dict[str, Any], rows: list[dict[str, A
             "preferred_role": str(sample.get("role", "")),
             "preferred_selection_method": str(sample.get("selection_method", "")),
             "code_resolution_status": str(sample.get("code_resolution_status", "resolved")),
+            "mainline_purity_status": str(sample.get("mainline_purity_status", "")),
+            "anchor_exception_review": bool(sample.get("anchor_exception_review", False)),
+            "shadow_push_blocked": bool(sample.get("shadow_push_blocked", False)),
+            "shadow_push_block_reason_codes": sample.get("shadow_push_block_reason_codes", []) if isinstance(sample.get("shadow_push_block_reason_codes", []), list) else [],
+            "evidence_retained": bool(sample.get("evidence_retained", True)),
+            "ledger_retained": bool(sample.get("ledger_retained", True)),
+            "truth_loop_retained": bool(sample.get("truth_loop_retained", True)),
             "auction_row_present": bool(matched),
             "auction_positive": positive_auction(matched) if matched else False,
             "auction_required_bypassed": not bool(matched),

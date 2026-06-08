@@ -20,6 +20,7 @@ PROJECT_ROOT = os.path.dirname(BASE_PATH)
 PROJECT_VENV_PYTHON = os.path.join(PROJECT_ROOT, ".venv", "bin", "python")
 TASK_STATUS_ENV_VAR = "YOGA_TASK_STATUS_FILE"
 OK_TASK_STATUSES = {
+    "ok",
     "success",
     "partial_success",
     "skipped",

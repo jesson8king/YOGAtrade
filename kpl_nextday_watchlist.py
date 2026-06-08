@@ -18,7 +18,34 @@ from typing import Any, Sequence
 BASE_PATH = Path(os.environ.get("YOGA_BASE_PATH", Path(__file__).resolve().parent))
 TRACK_PATH = BASE_PATH / "track"
 KAIPANLA_TRACK_PATH = TRACK_PATH / "kaipanla"
-SCHEMA_VERSION = "kpl_nextday_watchlist_v1"
+SCHEMA_VERSION = "kpl_nextday_watchlist_v2"
+EMOTION_REQUIRED_FIELDS = ("mood_count", "sentiment_history", "money_effect_hist", "top_sectors")
+REJECTED_PRINCIPLES = (
+    "满仓",
+    "打板",
+    "低吸",
+    "翘板",
+    "隔日不板就砸",
+    "任何买卖动作",
+)
+REJECTED_ACTION_TERMS = (
+    "买点",
+    "卖点",
+    "止盈",
+    "止损",
+    "建仓",
+    "加仓",
+    "减仓",
+    "清仓",
+    "满仓",
+    "打板",
+    "低吸",
+    "翘板",
+    "BUY",
+    "SELL",
+    "AUTO_PASS",
+    "BROKER",
+)
 THEME_BRIDGE_PROFILES: dict[str, dict[str, Any]] = {
     "算力": {
         "preferred_sectors": ("智能电网", "电源", "通信", "电力", "发电机"),
@@ -89,6 +116,121 @@ def evidence_path(date_key: str, source: str) -> Path:
 def kpl_supplement(evidence: dict[str, Any]) -> dict[str, Any]:
     supplement = evidence.get("kpl_supplement", {})
     return supplement if isinstance(supplement, dict) else {}
+
+
+def external_material_absorption_policy() -> dict[str, Any]:
+    return {
+        "absorbed_principles": [
+            "情绪周期作为市场观察标签",
+            "主线纯度作为个股观察展示过滤",
+            "模式内等待作为状态通知优先规则",
+            "纪律复盘作为人工真值后的台账约束",
+        ],
+        "rejected_principles": list(REJECTED_PRINCIPLES),
+        "rejected_action_terms": list(REJECTED_ACTION_TERMS),
+        "policy": "External material may enrich observation evidence only; it must not become trading action, AI Gate pass, broker route, or automatic decision.",
+    }
+
+
+def emotion_source_payload(evidence: dict[str, Any]) -> dict[str, Any]:
+    supplement = kpl_supplement(evidence)
+    top_sectors = evidence.get("top_sectors", [])
+    return {
+        "mood_count": supplement.get("mood_count", {}),
+        "sentiment_history": supplement.get("sentiment_history", {}),
+        "money_effect_hist": supplement.get("money_effect_hist", {}),
+        "top_sectors": top_sectors if isinstance(top_sectors, list) else [],
+    }
+
+
+def present_emotion_fields(source: dict[str, Any]) -> list[str]:
+    present: list[str] = []
+    for field in EMOTION_REQUIRED_FIELDS:
+        value = source.get(field)
+        if isinstance(value, dict) and value:
+            present.append(field)
+        elif isinstance(value, list) and value:
+            present.append(field)
+    return present
+
+
+def display_policy_for_phase(phase: str) -> str:
+    if phase in {"STARTING", "CONFIRMED"}:
+        return "individual_observation_allowed"
+    return "status_only"
+
+
+def emotion_cycle_gate(evidence: dict[str, Any]) -> dict[str, Any]:
+    source = emotion_source_payload(evidence)
+    present = present_emotion_fields(source)
+    missing = [field for field in EMOTION_REQUIRED_FIELDS if field not in present]
+    source_fields = {
+        "mood_count": source.get("mood_count", {}),
+        "sentiment_history": source.get("sentiment_history", {}),
+        "money_effect_hist": source.get("money_effect_hist", {}),
+        "top_sector_count": len(source.get("top_sectors", [])) if isinstance(source.get("top_sectors"), list) else 0,
+    }
+    if missing:
+        return {
+            "phase": "UNKNOWN",
+            "display_policy": "status_only",
+            "source_health": "missing",
+            "source_fields_present": present,
+            "source_fields_missing": missing,
+            "source_fields": source_fields,
+            "degraded_reason": "missing_required_emotion_fields",
+            "reason_codes": ["emotion_fields_missing"],
+        }
+
+    mood = source["mood_count"]
+    sentiment = source["sentiment_history"]
+    money_effect = source["money_effect_hist"]
+    latest = sentiment.get("latest", {}) if isinstance(sentiment.get("latest"), dict) else {}
+    previous = sentiment.get("previous", {}) if isinstance(sentiment.get("previous"), dict) else {}
+
+    limit_up = int(latest.get("limit_up_count", 0) or 0)
+    loss_count = int(latest.get("loss_count", 0) or 0)
+    strong = float(latest.get("strong", 0.0) or 0.0)
+    previous_strong = float(previous.get("strong", 0.0) or 0.0)
+    lianban_height = float(latest.get("lianban_height", 0.0) or 0.0)
+    avg_limit_up = float(sentiment.get("avg_limit_up_count_5", 0.0) or 0.0)
+    avg_loss = float(sentiment.get("avg_loss_count_5", 0.0) or 0.0)
+    avg_lianban = float(sentiment.get("avg_lianban_height_5", 0.0) or 0.0)
+    latest_yll = float(money_effect.get("latest_yll", 0.0) or 0.0)
+    avg_yll_5 = float(money_effect.get("avg_yll_5", 0.0) or 0.0)
+    up_count = int(mood.get("up_count", 0) or 0)
+    down_count = int(mood.get("down_count", 0) or 0)
+
+    reason_codes: list[str] = []
+    if limit_up <= max(20.0, avg_limit_up * 0.5) or latest_yll <= 0.0:
+        phase = "ICE"
+        reason_codes.append("low_limitup_or_money_effect")
+    elif loss_count >= max(8.0, avg_loss * 1.5) and down_count > up_count:
+        phase = "FADING"
+        reason_codes.append("loss_count_and_decliners_elevated")
+    elif limit_up >= avg_limit_up * 1.2 and latest_yll >= avg_yll_5 * 1.2 and lianban_height >= avg_lianban:
+        phase = "CLIMAX"
+        reason_codes.append("hot_emotion_observation_only")
+    elif limit_up >= avg_limit_up * 0.9 and latest_yll >= avg_yll_5 * 0.8 and strong >= previous_strong:
+        phase = "CONFIRMED"
+        reason_codes.append("emotion_confirmed")
+    elif strong > previous_strong or limit_up > avg_limit_up * 0.75:
+        phase = "STARTING"
+        reason_codes.append("emotion_starting")
+    else:
+        phase = "FADING"
+        reason_codes.append("emotion_not_confirmed")
+
+    return {
+        "phase": phase,
+        "display_policy": display_policy_for_phase(phase),
+        "source_health": "ready",
+        "source_fields_present": present,
+        "source_fields_missing": [],
+        "source_fields": source_fields,
+        "degraded_reason": "",
+        "reason_codes": reason_codes,
+    }
 
 
 def theme_bridge_profile(strongest_sector: str) -> dict[str, Any]:
@@ -377,12 +519,61 @@ def preferred_samples(evidence: dict[str, Any], sectors: list[dict[str, Any]], d
     return selected
 
 
+def mainline_purity_status(sample: dict[str, Any], sectors: list[dict[str, Any]]) -> str:
+    sector_names = {str(row.get("name", "")) for row in sectors if isinstance(row, dict)}
+    source_sector = str(sample.get("source_sector", ""))
+    role = str(sample.get("role", ""))
+    if source_sector and source_sector in sector_names:
+        return "mainline"
+    if role == "市场最强锚样本":
+        return "anchor_exception_review"
+    if source_sector:
+        return "non_mainline"
+    return "missing_source_sector"
+
+
+def enrich_sample_retention_fields(sample: dict[str, Any], sectors: list[dict[str, Any]], risk_codes: set[str], watchlist_status: str, emotion_gate: dict[str, Any]) -> dict[str, Any]:
+    code = str(sample.get("code", ""))
+    role = str(sample.get("role", ""))
+    purity_status = mainline_purity_status(sample, sectors)
+    reason_codes: list[str] = []
+    if watchlist_status != "ready":
+        reason_codes.append("watchlist_not_ready")
+    if str(emotion_gate.get("display_policy", "")) == "status_only":
+        reason_codes.append("emotion_status_only")
+    if code in risk_codes:
+        reason_codes.append("risk_exclusion")
+    if purity_status in {"non_mainline", "missing_source_sector"}:
+        reason_codes.append(purity_status)
+    anchor_exception = purity_status == "anchor_exception_review" and role == "市场最强锚样本"
+    return {
+        **sample,
+        "mainline_purity_status": purity_status,
+        "anchor_exception_review": anchor_exception,
+        "shadow_push_blocked": bool(reason_codes),
+        "shadow_push_block_reason_codes": reason_codes,
+        "evidence_retained": True,
+        "ledger_retained": True,
+        "truth_loop_retained": True,
+    }
+
+
+def apply_mainline_purity_gate(samples: list[dict[str, Any]], sectors: list[dict[str, Any]], exclusions: list[dict[str, Any]], watchlist_status: str, emotion_gate: dict[str, Any]) -> list[dict[str, Any]]:
+    risk_codes = {str(row.get("code", "")) for row in exclusions if isinstance(row, dict) and str(row.get("code", ""))}
+    return [
+        enrich_sample_retention_fields(sample, sectors, risk_codes, watchlist_status, emotion_gate)
+        for sample in samples
+    ]
+
+
 def build_payload(date_key: str, next_date: str, source: str, min_sector_count: int) -> dict[str, Any]:
     path = evidence_path(date_key, source)
     evidence = read_json(path)
+    emotion_gate = emotion_cycle_gate(evidence)
     sectors = strong_sectors(evidence, min_sector_count)
     exclusions = risk_exclusions(evidence)
-    preferred = preferred_samples(evidence, sectors, date_key)
+    status = "ready" if sectors else "no_strong_sector"
+    preferred = apply_mainline_purity_gate(preferred_samples(evidence, sectors, date_key), sectors, exclusions, status, emotion_gate)
     markdown_count = len(markdown_preferred_samples(date_key, limitup_row_by_name(limitup_perf_rows(date_key))))
     return {
         "schema_version": SCHEMA_VERSION,
@@ -394,6 +585,8 @@ def build_payload(date_key: str, next_date: str, source: str, min_sector_count: 
         "read_only": True,
         "production_behavior_changed": False,
         "trading_chain_connected": False,
+        "emotion_cycle_gate": emotion_gate,
+        "external_material_absorption_policy": external_material_absorption_policy(),
         "rule": {
             "min_sector_count": min_sector_count,
             "next_auction_positive_required": True,
@@ -407,7 +600,7 @@ def build_payload(date_key: str, next_date: str, source: str, min_sector_count: 
         "markdown_recovery_status": markdown_recovery_status(date_key, markdown_count),
         "risk_exclusions": exclusions,
         "risk_exclusion_codes": [row["code"] for row in exclusions],
-        "status": "ready" if sectors else "no_strong_sector",
+        "status": status,
         "notes": [
             "This artifact is an observation watchlist only.",
             "No trading action, AI Gate path, BUY, AUTO_PASS, or production decision path is connected.",

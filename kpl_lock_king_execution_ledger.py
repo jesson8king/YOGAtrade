@@ -18,7 +18,7 @@ BASE_PATH = Path(os.environ.get("YOGA_BASE_PATH", Path(__file__).resolve().paren
 TRACK_PATH = BASE_PATH / "track"
 KAIPANLA_TRACK_PATH = TRACK_PATH / "kaipanla"
 OUTPUT_PATH = BASE_PATH / "output"
-SCHEMA_VERSION = "kpl_lock_king_execution_ledger_v1"
+SCHEMA_VERSION = "kpl_lock_king_execution_ledger_v2"
 STRATEGY_NAME = "KPL 锁王执行线"
 STRATEGY_ID = "kpl_lock_king_execution_line"
 MIN_SAMPLE_FOR_INFERENCE = 30
@@ -37,6 +37,7 @@ from kpl_minute_lock_execution_review import execution_proxy_label
 from kpl_minute_lock_execution_review import is_queue_only
 from kpl_minute_lock_execution_review import quantile
 from kpl_minute_lock_execution_review import queue_fill_proxy_metrics
+from kpl_nextday_watchlist import external_material_absorption_policy
 from yoga_runtime import write_task_status
 
 
@@ -315,6 +316,45 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def manual_truth_recorded(row: dict[str, Any]) -> bool:
+    truth = row.get("manual_execution_truth", {})
+    if not isinstance(truth, dict):
+        return False
+    return (
+        truth.get("filled") is not None
+        and truth.get("fill_price") is not None
+        and bool(str(truth.get("fill_time", "")))
+        and truth.get("fill_ratio") is not None
+    )
+
+
+def discipline_review(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    manual_truth_count = sum(1 for row in rows if manual_truth_recorded(row))
+    return {
+        "manual_truth_ready": False,
+        "manual_truth_record_count": manual_truth_count,
+        "row_count": len(rows),
+        "drawdown_pause_evaluable": False,
+        "consecutive_failure_evaluable": False,
+        "queue_probability_evaluable": False,
+        "proxy_metrics_not_allowed_for_pnl": True,
+        "reason": "missing_actual_fill_or_equity_curve",
+        "blocked_proxy_fields": [
+            "would_fill_proxy",
+            "minute_lock_confirmed",
+            "target_day_outcome.high_pct",
+            "target_day_outcome.final_pct",
+        ],
+        "required_before_evaluation": [
+            "manual_execution_truth.filled",
+            "manual_execution_truth.fill_price",
+            "manual_execution_truth.fill_time",
+            "manual_execution_truth.fill_ratio",
+            "equity_curve",
+        ],
+    }
+
+
 def build_payload(input_path: Path) -> dict[str, Any]:
     source = read_json(input_path)
     events = source.get("events")
@@ -337,7 +377,9 @@ def build_payload(input_path: Path) -> dict[str, Any]:
         "auto_trade_eligible": False,
         "promotion_gate_ready": False,
         "evaluation_mode": "execution_truth_collection",
+        "external_material_absorption_policy": external_material_absorption_policy(),
         "outstanding_execution_evidence_gap": EXECUTION_EVIDENCE_GAP,
+        "discipline_review": discipline_review(rows),
         "summary": summarize(rows),
         "rows": rows,
         "notes": [

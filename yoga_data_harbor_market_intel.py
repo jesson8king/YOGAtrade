@@ -622,13 +622,11 @@ def main(argv: list[str]) -> int:
         output = write_outputs(date_key, payload)
         log(f"wrote {output}")
         write_task_status(
-            MODULE,
-            {
-                "status": "ok",
-                "date": date_key,
-                "output_path": str(output),
-                "review_highlights": payload.get("review_highlights", [])[:4],
-            },
+            "success",
+            "market_intel_built",
+            date=date_key,
+            output_path=str(output),
+            review_highlights=payload.get("review_highlights", [])[:4],
         )
     else:
         print(json.dumps(payload, ensure_ascii=False, indent=2))

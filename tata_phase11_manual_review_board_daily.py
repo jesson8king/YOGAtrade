@@ -18,6 +18,8 @@ from typing import Sequence
 BASE_PATH = Path(os.environ.get("YOGA_BASE_PATH", Path(__file__).resolve().parent))
 REQUIRED_PHASE3_DATES = 3
 DAILY_REVIEW_PATTERN = re.compile(r"data_harbor_daily_review_(\d{8})\.json$")
+EARLIEST_SAFE_TODAY_HOUR = 20
+EARLIEST_SAFE_TODAY_MINUTE = 50
 
 
 class TATAManualReviewBoardDailyError(RuntimeError):
@@ -30,6 +32,29 @@ def normalize_date(value: str) -> str:
     if re.fullmatch(r"\d{8}", value):
         return value
     raise ValueError(f"date must be YYYYMMDD or today: value={value!r}")
+
+
+def ensure_today_ready(requested_date: str, target_date: str) -> None:
+    if requested_date != "today":
+        return
+    now = dt.datetime.now()
+    safe_time = dt.time(EARLIEST_SAFE_TODAY_HOUR, EARLIEST_SAFE_TODAY_MINUTE)
+    if now.date().strftime("%Y%m%d") != target_date:
+        raise TATAManualReviewBoardDailyError(
+            f"today resolution drifted: now_date={now.date().strftime('%Y%m%d')}, target_date={target_date}"
+        )
+    if now.weekday() >= 5:
+        raise TATAManualReviewBoardDailyError(
+            f"today target not allowed on non-trading weekday slot: target_date={target_date}, weekday={now.weekday()}"
+        )
+    if now.time() < safe_time:
+        raise TATAManualReviewBoardDailyError(
+            "today target not ready for post-close full chain: "
+            f"target_date={target_date}, now={now.strftime('%Y-%m-%d %H:%M:%S')}, "
+            f"earliest_safe_local_time={safe_time.strftime('%H:%M')}, "
+            "required_upstream_window=data_harbor_daily_review_refresh(20:30)+"
+            "data_harbor_55_analysis(20:35)+data_harbor_ai_accuracy_report(20:42)"
+        )
 
 
 def resolve_base_path(value: str | None) -> Path:
@@ -80,6 +105,46 @@ def run_step(base_path: Path, label: str, argv: Sequence[str]) -> None:
     raise TATAManualReviewBoardDailyError(
         f"{label} failed: exit_code={result.returncode}, stdout={stdout!r}, stderr={stderr!r}"
     )
+
+
+def summarize_failed_acceptance_checks(payload: dict[str, object]) -> str:
+    day_entries = payload.get("days")
+    if not isinstance(day_entries, list):
+        return "checks unavailable"
+    failures: list[str] = []
+    for entry in day_entries:
+        if not isinstance(entry, dict):
+            continue
+        trade_date = str(entry.get("date", "unknown"))
+        checks = entry.get("checks")
+        if not isinstance(checks, list):
+            continue
+        for check in checks:
+            if not isinstance(check, dict):
+                continue
+            if check.get("passed") is True:
+                continue
+            failures.append(
+                f"{trade_date}:{str(check.get('name', 'unknown'))}={str(check.get('detail', ''))}"
+            )
+    if not failures:
+        return "checks unavailable"
+    return "; ".join(failures[:10])
+
+
+def require_acceptance_pass(base_path: Path, relative_path: str, label: str) -> None:
+    path = base_path / relative_path
+    if not path.exists():
+        raise TATAManualReviewBoardDailyError(f"{label} missing: path={path}")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise TATAManualReviewBoardDailyError(f"{label} must be object: path={path}")
+    overall_status = str(payload.get("overall_status", ""))
+    if overall_status != "PASS":
+        raise TATAManualReviewBoardDailyError(
+            f"{label} must be PASS: actual={overall_status or 'missing'}, "
+            f"failed_checks={summarize_failed_acceptance_checks(payload)}"
+        )
 
 
 def build_chain(base_path: Path, target_date: str) -> dict[str, object]:
@@ -154,6 +219,16 @@ def build_chain(base_path: Path, target_date: str) -> dict[str, object]:
             "--write",
         ),
     )
+    require_acceptance_pass(
+        base_path,
+        f"track/tata_v1/tata_phase3_acceptance_{target_date}.json",
+        "tata_phase3_acceptance",
+    )
+    require_acceptance_pass(
+        base_path,
+        f"track/tata_v1/tata_phase4_acceptance_{target_date}.json",
+        "tata_phase4_acceptance",
+    )
 
     phase_commands: tuple[tuple[str, str], ...] = (
         ("tata_phase5_push_profile", "tata_phase5_push_profile.py"),
@@ -224,7 +299,9 @@ def main(argv: Sequence[str]) -> int:
         raise SystemExit(
             "usage: tata_phase11_manual_review_board_daily.py build --date YYYYMMDD|today [--base-path PATH] --write"
         )
-    target_date = normalize_date(str(args.date))
+    requested_date = str(args.date)
+    target_date = normalize_date(requested_date)
+    ensure_today_ready(requested_date, target_date)
     base_path = resolve_base_path(args.base_path)
     payload = build_chain(base_path, target_date)
     sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")

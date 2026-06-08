@@ -16,8 +16,9 @@ from typing import Any, Sequence
 BASE_PATH = Path(os.environ.get("YOGA_BASE_PATH", Path(__file__).resolve().parent))
 TRACK_PATH = BASE_PATH / "track"
 KAIPANLA_TRACK_PATH = TRACK_PATH / "kaipanla"
-SCHEMA_VERSION = "kpl_lock_king_live_guard_v3"
+SCHEMA_VERSION = "kpl_lock_king_live_guard_v4"
 STRATEGY_NAME = "KPL 锁王执行线"
+STRATEGY_DISPLAY_NAME = "KPL 锁王观察线"
 STRATEGY_ID = "kpl_lock_king_execution_line"
 MODEL_ID = "deterministic_lock_king_phase_guard_v1"
 PHASES = ("LOCK_WATCH", "LOCK_FORMING", "LOCK_EXECUTION", "LOCK_CONFIRMED")
@@ -31,6 +32,7 @@ from kpl_nextday_minute_confirm import minute_locked
 from kpl_nextday_minute_confirm import minute_metrics
 from kpl_nextday_minute_confirm import read_json as read_kpl_json
 from kpl_nextday_minute_confirm import trend_cache_payload
+from kpl_nextday_watchlist import external_material_absorption_policy
 from yoga_runtime import write_task_status
 from yoga_execution_state import assert_ui_text_allowed, build_execution_shadow_record
 from yoga_lock_evidence import lock_evidence_fields
@@ -65,6 +67,70 @@ def write_json(path: Path, payload: dict[str, Any]) -> None:
         json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True)
         handle.write("\n")
     temp_path.replace(path)
+
+
+def unique_strings(values: list[str]) -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for value in values:
+        if value and value not in seen:
+            seen.add(value)
+            result.append(value)
+    return result
+
+
+def unknown_emotion_gate() -> dict[str, Any]:
+    return {
+        "phase": "UNKNOWN",
+        "display_policy": "status_only",
+        "source_health": "missing",
+        "source_fields_present": [],
+        "source_fields_missing": ["emotion_cycle_gate"],
+        "degraded_reason": "missing_emotion_cycle_gate",
+        "reason_codes": ["emotion_gate_missing"],
+    }
+
+
+def emotion_gate_from_watchlist(watchlist: dict[str, Any]) -> dict[str, Any]:
+    gate = watchlist.get("emotion_cycle_gate", {})
+    return gate if isinstance(gate, dict) and gate else unknown_emotion_gate()
+
+
+def individual_observation_allowed(emotion_gate: dict[str, Any]) -> bool:
+    phase = str(emotion_gate.get("phase", "UNKNOWN"))
+    display_policy = str(emotion_gate.get("display_policy", "status_only"))
+    source_health = str(emotion_gate.get("source_health", ""))
+    return (
+        phase in {"STARTING", "CONFIRMED"}
+        and display_policy == "individual_observation_allowed"
+        and source_health == "ready"
+    )
+
+
+def live_surface_gate(row: dict[str, Any], watchlist_status: str, emotion_gate: dict[str, Any]) -> dict[str, Any]:
+    reason_codes = [
+        str(item)
+        for item in row.get("shadow_push_block_reason_codes", [])
+        if str(item)
+    ] if isinstance(row.get("shadow_push_block_reason_codes", []), list) else []
+    if watchlist_status != "ready":
+        reason_codes.append("watchlist_not_ready")
+    if not individual_observation_allowed(emotion_gate):
+        reason_codes.append("emotion_not_individual_observation_allowed")
+    if str(emotion_gate.get("phase", "UNKNOWN")) == "CLIMAX":
+        reason_codes.append("emotion_climax_status_only")
+    blocked = bool(row.get("shadow_push_blocked")) or bool(reason_codes)
+    return {
+        **row,
+        "emotion_cycle_gate": emotion_gate,
+        "market_observation_phase": str(emotion_gate.get("phase", "UNKNOWN")),
+        "phase_observation_display_policy": str(emotion_gate.get("display_policy", "status_only")),
+        "shadow_push_blocked": blocked,
+        "shadow_push_block_reason_codes": unique_strings(reason_codes),
+        "evidence_retained": bool(row.get("evidence_retained", True)),
+        "ledger_retained": bool(row.get("ledger_retained", True)),
+        "truth_loop_retained": bool(row.get("truth_loop_retained", True)),
+    }
 
 
 def append_jsonl(path: Path, payload: dict[str, Any]) -> None:
@@ -161,6 +227,7 @@ def watch_rows(watchlist: dict[str, Any], target_date: str) -> list[dict[str, An
     status = str(watchlist.get("status", ""))
     if status not in {"ready", "no_strong_sector"}:
         return []
+    emotion_gate = emotion_gate_from_watchlist(watchlist)
     samples = watchlist.get("preferred_samples", [])
     rows: list[dict[str, Any]] = []
     if not isinstance(samples, list):
@@ -172,7 +239,8 @@ def watch_rows(watchlist: dict[str, Any], target_date: str) -> list[dict[str, An
         if not code:
             continue
         rows.append(
-            {
+            live_surface_gate(
+                {
                 "code": code,
                 "name": str(sample.get("name", "")),
                 "source_sector": str(sample.get("source_sector", "")),
@@ -180,12 +248,21 @@ def watch_rows(watchlist: dict[str, Any], target_date: str) -> list[dict[str, An
                 "candidate_source": "preferred_sample",
                 "target_date": target_date,
                 "watchlist_status": status,
-                "shadow_push_blocked": status != "ready",
+                "shadow_push_blocked": bool(sample.get("shadow_push_blocked", False)),
+                "shadow_push_block_reason_codes": sample.get("shadow_push_block_reason_codes", []) if isinstance(sample.get("shadow_push_block_reason_codes", []), list) else [],
+                "mainline_purity_status": str(sample.get("mainline_purity_status", "")),
+                "anchor_exception_review": bool(sample.get("anchor_exception_review", False)),
+                "evidence_retained": bool(sample.get("evidence_retained", True)),
+                "ledger_retained": bool(sample.get("ledger_retained", True)),
+                "truth_loop_retained": bool(sample.get("truth_loop_retained", True)),
                 "auction_score": None,
                 "auction_positive": False,
                 "minute_locked": False,
                 "minute_metrics": {"ready": False, "reason": "pre_open_watch"},
-            }
+                },
+                status,
+                emotion_gate,
+            )
         )
     return rows
 
@@ -195,6 +272,7 @@ def early_confirm_rows(watchlist_path: Path, target_date: str) -> list[dict[str,
     status = str(watchlist.get("status", ""))
     if status not in {"ready", "no_strong_sector"}:
         return []
+    emotion_gate = emotion_gate_from_watchlist(watchlist)
     payload = build_confirm_payload(watchlist_path, 3, False, None)
     confirmed = payload.get("confirmed", [])
     if not isinstance(confirmed, list):
@@ -210,19 +288,21 @@ def early_confirm_rows(watchlist_path: Path, target_date: str) -> list[dict[str,
         item["minute_metrics"] = metrics
         item["minute_locked"] = minute_locked(metrics)
         item["watchlist_status"] = status
-        item["shadow_push_blocked"] = status != "ready"
         if item.get("auction_score") is None:
             item["auction_score"] = round(auction_score(item), 4) if item.get("auction_row_present") else None
-        rows.append(item)
+        rows.append(live_surface_gate(item, status, emotion_gate))
     return rows
 
 
 def confirmed_rows(confirm_path: Path) -> list[dict[str, Any]]:
     payload = read_json(confirm_path)
+    watchlist = read_json(Path(str(payload.get("watchlist_path", "")))) if str(payload.get("watchlist_path", "")) else {}
+    status = str(watchlist.get("status", "ready"))
+    emotion_gate = emotion_gate_from_watchlist(watchlist)
     rows = payload.get("confirmed", [])
     if not isinstance(rows, list):
         return []
-    return [row for row in rows if isinstance(row, dict)]
+    return [live_surface_gate(row, status, emotion_gate) for row in rows if isinstance(row, dict)]
 
 
 def rows_for_phase(phase: str, target_date: str, watchlist_path: Path | None, confirm_path: Path | None) -> tuple[str, list[dict[str, Any]]]:
@@ -244,41 +324,48 @@ def phase_candidates(rows: list[dict[str, Any]], phase: str) -> list[dict[str, A
     return sorted(candidates, key=lambda row: row_score(row, phase), reverse=True)
 
 
+def push_candidates(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [row for row in candidates if not bool(row.get("shadow_push_blocked"))]
+
+
 def phase_explanation(phase: str) -> str:
     if phase == "LOCK_WATCH":
-        return "竞价后潜在锁王候选，尚未开盘确认。"
+        return "竞价后潜在锁王观察对象，尚未开盘确认。"
     if phase == "LOCK_FORMING":
-        return "开盘强度正在形成，适合立刻盯排板/回封，但尚未完成 09:45 minute_lock。"
+        return "开盘强度正在形成，重点观察封单状态和再封状态，尚未完成 09:45 minute_lock。"
     if phase == "LOCK_EXECUTION":
-        return "执行窗口阶段，重点观察排板、回封或松动情况；是否点击仍由你人工判断。"
-    return "09:45 后 minute_lock 已确认，这是强度复核，不属于首次执行窗口提醒。"
+        return "观察复核阶段，重点观察封单状态、再封状态或松动情况。"
+    return "09:45 后 minute_lock 已确认，这是强度复核，不属于首次观察提醒。"
+
+
+def phase_label(phase: str) -> str:
+    labels = {
+        "LOCK_WATCH": "锁王观察",
+        "LOCK_FORMING": "锁王形成观察",
+        "LOCK_EXECUTION": "锁王观察复核",
+        "LOCK_CONFIRMED": "锁王确认观察",
+    }
+    return labels[phase]
 
 
 def phase_title(phase: str, row: dict[str, Any]) -> str:
-    labels = {
-        "LOCK_WATCH": "锁王预警",
-        "LOCK_FORMING": "锁王形成",
-        "LOCK_EXECUTION": "锁王执行",
-        "LOCK_CONFIRMED": "锁王确认",
-    }
-    return f"{labels[phase]} {row.get('name')}"
+    return f"{phase_label(phase)} {row.get('name')}"
 
 
 def push_body(phase: str, row: dict[str, Any], source_path: str, output_path: Path) -> str:
     metrics = row.get("minute_metrics") if isinstance(row.get("minute_metrics"), dict) else {}
     template_lines = [
-        "人工拍板提醒，不自动下单。",
-        f"策略：{STRATEGY_NAME}",
-        f"阶段：{phase}",
+        "人工复核提醒，不自动下单。",
+        f"策略：{STRATEGY_DISPLAY_NAME}",
+        f"阶段：{phase_label(phase)}",
         f"模型：{MODEL_ID}",
         f"解释：{phase_explanation(phase)}",
-        "失效条件：",
-        "- 高开秒炸或封单撤弱后不能快速回封",
+        "观察失效线索：",
+        "- 高开秒炸或封单撤弱后不能快速再封",
         "- 跌破 VWAP 后两根 1MIN 不能收回",
         "- 板块主买转负或龙头分歧时补涨票先掉队",
-        "- 排队位置/成交概率不清楚时，不按确定成交处理",
+        "- 排队与成交证据不完整时，仅按证据不足记录",
     ]
-    assert_ui_text_allowed("\n".join(template_lines))
     data_lines = [
         f"标的：{row.get('name')} {row.get('code')}",
         f"角色：{row.get('preferred_role') or row.get('candidate_source')}",
@@ -292,37 +379,39 @@ def push_body(phase: str, row: dict[str, Any], source_path: str, output_path: Pa
         f"证据文件：{output_path}",
         f"源文件：{source_path}",
     ]
-    return "\n".join(template_lines + data_lines)
+    body = "\n".join(template_lines + data_lines)
+    assert_ui_text_allowed(body)
+    return body
 
 
 def status_title(phase: str, reason: str) -> str:
-    labels = {
-        "LOCK_WATCH": "锁王预警",
-        "LOCK_FORMING": "锁王形成",
-        "LOCK_EXECUTION": "锁王执行",
-        "LOCK_CONFIRMED": "锁王确认",
-    }
     reason_labels = {
         "no_candidates": "无候选",
-        "no_actionable_candidates": "暂无可执行候选",
+        "no_actionable_candidates": "暂无可展示个股观察",
     }
-    return f"{labels[phase]} {reason_labels[reason]}"
+    return f"{phase_label(phase)} {reason_labels[reason]}"
 
 
 def status_body(phase: str, target_date: str, candidates: list[dict[str, Any]], reason: str, source_path: str, output_path: Path) -> str:
+    reason_labels = {
+        "no_candidates": "无候选",
+        "no_actionable_candidates": "暂无可展示个股观察",
+    }
     lines = [
         "KPL锁王状态通知，不自动下单。",
-        f"策略：{STRATEGY_NAME}",
+        f"策略：{STRATEGY_DISPLAY_NAME}",
         f"日期：{target_date}",
-        f"阶段：{phase}",
-        f"状态：{reason}",
+        f"阶段：{phase_label(phase)}",
+        f"状态：{reason_labels.get(reason, reason)}",
         f"候选数：{len(candidates)}",
-        f"可推候选数：{sum(1 for row in candidates if not bool(row.get('shadow_push_blocked')))}",
-        "边界：人工观察；不接 BUY / AUTO_PASS / AI Gate / 自动交易。",
+        f"可展示个股观察数：{len(push_candidates(candidates))}",
+        "边界：人工观察；外部交易通道或自动决策通道未连接。",
         f"证据文件：{output_path}",
         f"源文件：{source_path}",
     ]
-    return "\n".join(lines)
+    body = "\n".join(lines)
+    assert_ui_text_allowed(body)
+    return body
 
 
 def push_status_notice(phase: str, target_date: str, candidates: list[dict[str, Any]], reason: str, source_path: str, output_path: Path, no_push: bool) -> dict[str, Any]:
@@ -352,9 +441,7 @@ def push_if_needed(phase: str, target_date: str, candidates: list[dict[str, Any]
     pushed: list[dict[str, Any]] = []
     if not candidates:
         return [push_status_notice(phase, target_date, candidates, "no_candidates", source_path, output_path, no_push)]
-    for row in candidates:
-        if bool(row.get("shadow_push_blocked")):
-            continue
+    for row in push_candidates(candidates):
         key = f"{target_date}:{phase}:{row.get('code')}"
         if key in pushed_keys:
             continue
@@ -437,10 +524,13 @@ def build_payload(phase: str, target_date: str, watchlist_path: Path | None, con
         "auto_trade_eligible": False,
         "promotion_gate_ready": False,
         "trading_chain_connected": False,
+        "external_material_absorption_policy": external_material_absorption_policy(),
         "push_enabled": not no_push,
         "summary": {
             "candidate_count": len(candidates),
             "pushed_count": len(pushed),
+            "status_notice_count": sum(1 for item in pushed if bool(item.get("reason"))),
+            "individual_push_count": sum(1 for item in pushed if bool(item.get("code"))),
             "top_name": str(candidates[0].get("name", "")) if candidates else "",
             "top_code": str(candidates[0].get("code", "")) if candidates else "",
             "top_phase_score": row_score(candidates[0], phase) if candidates else 0.0,
