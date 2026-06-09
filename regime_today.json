@@ -1,25 +1,25 @@
 {
-  "detect_date": "20260608",
-  "detect_time": "20:10:09",
-  "regime_score": 42,
+  "detect_date": "20260609",
+  "detect_time": "20:10:13",
+  "regime_score": 43,
   "regime_type": "OSCILLATION",
   "regime": "OSCILLATION",
-  "score": 42,
+  "score": 43,
   "dimensions": {
-    "index_trend": 10,
-    "breadth_trend": 5,
+    "index_trend": 9,
+    "breadth_trend": 0,
     "volume_trend": 8,
     "volatility": 8,
-    "sector_rotation": 5,
+    "sector_rotation": 12,
     "fund_flow": 6
   },
   "dimension_details": {
-    "index_trend": "上证:30(斜率-0.8%) | 深成:45(斜率+0.9%) | 创业板:95(斜率+3.8%)",
-    "breadth_trend": "均比39% 趋势↑",
-    "volume_trend": "量比0.95x",
-    "volatility": "ATR%:1.6% 收膨比:1.04",
-    "sector_rotation": "集中度19% 热点:软件服务/汽车配件",
-    "fund_flow": "融资9619亿(-0.5%近5日) | 量价2/5日偏多"
+    "index_trend": "上证:20(斜率-1.1%) | 深成:45(斜率+0.5%) | 创业板:95(斜率+3.4%)",
+    "breadth_trend": "均比34% 趋势↓",
+    "volume_trend": "量比0.94x",
+    "volatility": "ATR%:1.5% 收膨比:1.02",
+    "sector_rotation": "集中度36% 热点:半导体/元器件",
+    "fund_flow": "融资9541亿(-0.8%近5日) | 量价2/5日偏多"
   },
   "adaptive_params": {
     "hunter_max_picks": 2,
@@ -33,7 +33,7 @@
     "stop_loss_atr_mult": 1.5,
     "env_desc_prefix": "⚪震荡"
   },
-  "substate": "分化轮动",
-  "substate_desc": "OSCILLATION/分化轮动",
-  "updated_by_state": "2026-06-08 20:10:13"
+  "substate": "一般震荡",
+  "substate_desc": "OSCILLATION/一般震荡",
+  "updated_by_state": "2026-06-09 20:10:17"
 }

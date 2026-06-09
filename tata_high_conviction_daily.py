@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Run the read-only TATA high-conviction daily chain and acceptance checks."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any, Sequence
+
+import tata_high_conviction_candidate_registry as candidate_registry
+import tata_high_conviction_pool as conviction_pool
+import tata_high_conviction_truth_resolver as truth_resolver
+import tata_signal_family_scorecard as scorecard
+from tata_high_conviction_contracts import HighConvictionContractError
+from tata_high_conviction_contracts import validate_no_trading_payload
+from yoga_three_line_contracts import today_key
+from yoga_three_line_contracts import write_json
+
+
+BASE_PATH = Path(os.environ.get("YOGA_BASE_PATH", Path(__file__).resolve().parent))
+TRACK_PATH = BASE_PATH / "track"
+SCHEMA_VERSION = "tata_high_conviction_daily_acceptance_v1"
+PROJECT_NAME = "TATA High-Conviction Engine"
+
+
+JsonObject = dict[str, Any]
+
+
+def parse_args(argv: Sequence[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run the read-only TATA high-conviction daily chain.")
+    parser.add_argument("command", choices=("build",))
+    parser.add_argument("--date", required=False)
+    parser.add_argument("--write", action="store_true")
+    return parser.parse_args(list(argv))
+
+
+def normalize_date(value: str) -> str:
+    if value == "today":
+        return today_key()
+    if re.fullmatch(r"\d{8}", value):
+        return value
+    raise ValueError(f"date must be YYYYMMDD or today: value={value!r}")
+
+
+def read_json(path: Path) -> JsonObject:
+    if not path.exists():
+        return {}
+    with path.open("r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data, dict):
+        raise TypeError(f"json artifact must be object: path={path}")
+    return data
+
+
+def artifact_ref(path: Path) -> str:
+    try:
+        return str(path.relative_to(BASE_PATH))
+    except ValueError:
+        return str(path)
+
+
+def artifact_check(name: str, passed: bool, detail: str) -> JsonObject:
+    return {
+        "name": name,
+        "passed": passed,
+        "detail": detail,
+    }
+
+
+def schema_date_check(payload: JsonObject, expected_schema: str, date_field: str, trade_date: str) -> list[JsonObject]:
+    return [
+        artifact_check(
+            f"{expected_schema}_schema",
+            payload.get("schema_version") == expected_schema,
+            f"actual={payload.get('schema_version')}",
+        ),
+        artifact_check(
+            f"{expected_schema}_date",
+            payload.get(date_field) == trade_date,
+            f"{date_field}={payload.get(date_field)} expected={trade_date}",
+        ),
+    ]
+
+
+def read_only_flag_checks(label: str, payload: JsonObject) -> list[JsonObject]:
+    return [
+        artifact_check(f"{label}_read_only", payload.get("read_only") is True, f"read_only={payload.get('read_only')}"),
+        artifact_check(
+            f"{label}_manual_decision_only",
+            payload.get("manual_decision_only") is True,
+            f"manual_decision_only={payload.get('manual_decision_only')}",
+        ),
+        artifact_check(
+            f"{label}_auto_trade_disabled",
+            payload.get("auto_trade_eligible") is False,
+            f"auto_trade_eligible={payload.get('auto_trade_eligible')}",
+        ),
+        artifact_check(
+            f"{label}_trading_chain_disconnected",
+            payload.get("trading_chain_connected") is False,
+            f"trading_chain_connected={payload.get('trading_chain_connected')}",
+        ),
+    ]
+
+
+def no_trading_check(label: str, payload: JsonObject) -> JsonObject:
+    try:
+        validate_no_trading_payload(payload)
+    except HighConvictionContractError as exc:
+        return artifact_check(f"{label}_no_trading_contract", False, str(exc))
+    return artifact_check(f"{label}_no_trading_contract", True, "ok")
+
+
+def prediction_success_errors(payload: Any, path: str) -> list[str]:
+    errors: list[str] = []
+    if isinstance(payload, dict):
+        for key, value in payload.items():
+            key_text = str(key)
+            key_path = f"{path}.{key_text}" if path else key_text
+            if key_text.strip().lower() == "prediction_success_claimed" and value is True:
+                errors.append(key_path)
+            errors.extend(prediction_success_errors(value, key_path))
+        return errors
+    if isinstance(payload, list):
+        for index, value in enumerate(payload):
+            errors.extend(prediction_success_errors(value, f"{path}[{index}]"))
+    return errors
+
+
+def prediction_success_check(label: str, payload: JsonObject) -> JsonObject:
+    errors = prediction_success_errors(payload, "")
+    return artifact_check(
+        f"{label}_prediction_success_not_claimed",
+        not errors,
+        f"true_paths={errors[:10]}",
+    )
+
+
+def artifact_record(role: str, path: Path, payload: JsonObject) -> JsonObject:
+    return {
+        "role": role,
+        "path": artifact_ref(path),
+        "exists": path.exists(),
+        "schema_version": payload.get("schema_version"),
+        "generated_at": payload.get("generated_at"),
+    }
+
+
+def run_read_only_chain(trade_date: str) -> None:
+    registry_payload = candidate_registry.build_payload(trade_date)
+    candidate_registry.write_payload(registry_payload)
+
+    truth_payload = truth_resolver.build_payload(trade_date)
+    truth_resolver.write_payload(truth_payload)
+
+    scorecard_payload = scorecard.build_payload(trade_date)
+    scorecard.write_payload(scorecard_payload)
+
+    pool_payload = conviction_pool.build_payload(trade_date)
+    conviction_pool.write_payload(pool_payload)
+
+
+def truth_is_empty_pool(truth_summary: JsonObject) -> bool:
+    status_counts = truth_summary.get("status_counts")
+    return (
+        truth_summary.get("registry_validation_status") == "ok"
+        and int(truth_summary.get("pool_candidate_count") or 0) == 0
+        and int(truth_summary.get("empty_pool_count") or 0) == 1
+        and status_counts == {"empty_pool": 1}
+    )
+
+
+def acceptance_status(checks: list[JsonObject], truth_summary: JsonObject, pool_payload: JsonObject) -> str:
+    failed_names = [str(check.get("name")) for check in checks if check.get("passed") is not True]
+    summary = pool_payload.get("summary") if isinstance(pool_payload.get("summary"), dict) else {}
+    pool_count = int(summary.get("high_conviction_pool_count") or 0)
+    if failed_names:
+        if failed_names == ["truth_empty_pool_semantics_when_pool_empty"] and pool_count == 0:
+            return "FAIL_TRUTH_NOT_EMPTY_POOL"
+        return "FAIL"
+    if pool_count == 0:
+        if truth_is_empty_pool(truth_summary):
+            return "PASS_EMPTY_POOL"
+        return "FAIL_TRUTH_NOT_EMPTY_POOL"
+    return "PASS_POOL_READY"
+
+
+def build_payload(trade_date: str, write_chain: bool) -> JsonObject:
+    if write_chain:
+        run_read_only_chain(trade_date)
+
+    registry_path = TRACK_PATH / f"high_conviction_candidate_registry_{trade_date}.json"
+    truth_path = TRACK_PATH / f"high_conviction_truth_resolution_{trade_date}.json"
+    scorecard_path = TRACK_PATH / f"signal_family_scorecard_{trade_date}.json"
+    pool_path = TRACK_PATH / f"high_conviction_pool_{trade_date}.json"
+
+    registry_payload = read_json(registry_path)
+    truth_payload = read_json(truth_path)
+    scorecard_payload = read_json(scorecard_path)
+    pool_payload = read_json(pool_path)
+
+    checks: list[JsonObject] = []
+    checks.extend(schema_date_check(registry_payload, candidate_registry.SCHEMA_VERSION, "trade_date", trade_date))
+    checks.extend(schema_date_check(truth_payload, truth_resolver.SCHEMA_VERSION, "signal_date", trade_date))
+    checks.extend(schema_date_check(scorecard_payload, scorecard.SCHEMA_VERSION, "trade_date", trade_date))
+    checks.extend(schema_date_check(pool_payload, conviction_pool.SCHEMA_VERSION, "trade_date", trade_date))
+    for label, payload in (
+        ("registry", registry_payload),
+        ("truth_resolution", truth_payload),
+        ("scorecard", scorecard_payload),
+        ("pool", pool_payload),
+    ):
+        checks.extend(read_only_flag_checks(label, payload))
+        checks.append(no_trading_check(label, payload))
+        checks.append(prediction_success_check(label, payload))
+
+    truth_summary = truth_payload.get("summary") if isinstance(truth_payload.get("summary"), dict) else {}
+    pool_summary = pool_payload.get("summary") if isinstance(pool_payload.get("summary"), dict) else {}
+    registry_validation = pool_payload.get("registry_validation") if isinstance(pool_payload.get("registry_validation"), dict) else {}
+    scorecard_validation = pool_payload.get("scorecard_validation") if isinstance(pool_payload.get("scorecard_validation"), dict) else {}
+    pool_items = pool_payload.get("high_conviction_pool") if isinstance(pool_payload.get("high_conviction_pool"), list) else []
+    pool_count = int(pool_summary.get("high_conviction_pool_count") or 0)
+
+    checks.extend(
+        [
+            artifact_check(
+                "truth_registry_valid",
+                truth_summary.get("registry_validation_status") == "ok",
+                f"registry_validation_status={truth_summary.get('registry_validation_status')}",
+            ),
+            artifact_check(
+                "pool_registry_valid",
+                registry_validation.get("status") == "ok",
+                f"status={registry_validation.get('status')}",
+            ),
+            artifact_check(
+                "pool_scorecard_valid",
+                scorecard_validation.get("status") == "ok",
+                f"status={scorecard_validation.get('status')}",
+            ),
+            artifact_check(
+                "scorecard_truth_available",
+                (
+                    isinstance(scorecard_payload.get("truth_resolution"), dict)
+                    and scorecard_payload["truth_resolution"].get("status") == "available"
+                ),
+                f"status={scorecard_payload.get('truth_resolution', {}).get('status') if isinstance(scorecard_payload.get('truth_resolution'), dict) else None}",
+            ),
+            artifact_check(
+                "pool_size_at_most_two",
+                len(pool_items) <= conviction_pool.MAX_POOL_SIZE,
+                f"pool_size={len(pool_items)} max={conviction_pool.MAX_POOL_SIZE}",
+            ),
+            artifact_check(
+                "pool_summary_matches_items",
+                int(pool_summary.get("high_conviction_pool_count") or 0) == len(pool_items),
+                f"summary={pool_summary.get('high_conviction_pool_count')} items={len(pool_items)}",
+            ),
+            artifact_check(
+                "truth_empty_pool_semantics_when_pool_empty",
+                pool_count > 0 or truth_is_empty_pool(truth_summary),
+                (
+                    f"pool_count={pool_count} "
+                    f"registry_validation_status={truth_summary.get('registry_validation_status')} "
+                    f"pool_candidate_count={truth_summary.get('pool_candidate_count')} "
+                    f"empty_pool_count={truth_summary.get('empty_pool_count')} "
+                    f"status_counts={truth_summary.get('status_counts')}"
+                ),
+            ),
+        ]
+    )
+
+    status = acceptance_status(checks, truth_summary, pool_payload)
+    payload = {
+        "schema_version": SCHEMA_VERSION,
+        "project_name": PROJECT_NAME,
+        "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+        "trade_date": trade_date,
+        "read_only": True,
+        "manual_decision_only": True,
+        "auto_trade_eligible": False,
+        "trading_chain_connected": False,
+        "chain_order": [
+            "candidate_registry",
+            "truth_resolver",
+            "signal_family_scorecard",
+            "high_conviction_pool",
+            "daily_acceptance",
+        ],
+        "data_policy": {
+            "uses_postclose_daily_only_for_truth": True,
+            "uses_tushare_minute": False,
+            "uses_relay_5min_for_core_prediction": False,
+            "uses_data_harbor_for_truth": False,
+            "production_push_changed": False,
+            "trading_instruction_generated": False,
+        },
+        "artifact_refs": [
+            artifact_record("candidate_registry", registry_path, registry_payload),
+            artifact_record("truth_resolution", truth_path, truth_payload),
+            artifact_record("signal_family_scorecard", scorecard_path, scorecard_payload),
+            artifact_record("high_conviction_pool", pool_path, pool_payload),
+        ],
+        "summary": {
+            "acceptance_status": status,
+            "registry_candidate_count": truth_summary.get("registry_candidate_count"),
+            "pool_candidate_count": truth_summary.get("pool_candidate_count"),
+            "high_conviction_pool_count": pool_summary.get("high_conviction_pool_count"),
+            "truth_status_counts": truth_summary.get("status_counts", {}),
+            "failed_check_count": sum(1 for check in checks if check.get("passed") is not True),
+            "prediction_success_claimed": False,
+        },
+        "checks": checks,
+    }
+    validate_no_trading_payload(payload)
+    return payload
+
+
+def write_payload(payload: JsonObject) -> JsonObject:
+    validate_no_trading_payload(payload)
+    trade_date = str(payload["trade_date"])
+    dated_path = TRACK_PATH / f"high_conviction_daily_acceptance_{trade_date}.json"
+    latest_path = TRACK_PATH / "high_conviction_daily_acceptance_latest.json"
+    write_json(dated_path, payload)
+    write_json(latest_path, payload)
+    return {"dated": str(dated_path), "latest": str(latest_path)}
+
+
+def main(argv: Sequence[str]) -> int:
+    args = parse_args(argv)
+    trade_date = normalize_date(args.date or "today")
+    payload = build_payload(trade_date, args.write)
+    if args.write:
+        payload["written_paths"] = write_payload(payload)
+    json.dump(payload, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
+    sys.stdout.write("\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

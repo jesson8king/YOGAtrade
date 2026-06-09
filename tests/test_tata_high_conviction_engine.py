@@ -1,0 +1,775 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Acceptance tests for the read-only TATA high-conviction engine."""
+
+from __future__ import annotations
+
+import json
+import datetime as dt
+import tempfile
+import unittest
+from pathlib import Path
+
+import tata_high_conviction_candidate_registry as registry
+import tata_high_conviction_contracts as contracts
+import tata_high_conviction_daily as daily
+import tata_high_conviction_fangtang_notify as fangtang_notify
+import tata_high_conviction_pool as pool
+import tata_high_conviction_postclose_runner as postclose_runner
+import tata_high_conviction_truth_resolver as truth_resolver
+import tata_signal_family_scorecard as scorecard
+
+
+def write_json(path: Path, payload: dict[str, object]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+
+class HighConvictionTempBase:
+    def __init__(self) -> None:
+        self.tempdir = tempfile.TemporaryDirectory(prefix="tata_high_conviction_test_")
+        self.base_path = Path(self.tempdir.name)
+        self.track_path = self.base_path / "track"
+        self.daily_cache_path = self.base_path / "daily_cache"
+        self.originals = {
+            "registry_base": registry.BASE_PATH,
+            "registry_track": registry.TRACK_PATH,
+            "truth_base": truth_resolver.BASE_PATH,
+            "truth_track": truth_resolver.TRACK_PATH,
+            "truth_daily_cache": truth_resolver.DAILY_CACHE_PATH,
+            "pool_base": pool.BASE_PATH,
+            "pool_track": pool.TRACK_PATH,
+            "scorecard_base": scorecard.BASE_PATH,
+            "scorecard_track": scorecard.TRACK_PATH,
+            "scorecard_kaipanla": scorecard.KAIPANLA_TRACK_PATH,
+            "daily_base": daily.BASE_PATH,
+            "daily_track": daily.TRACK_PATH,
+            "notify_base": fangtang_notify.BASE_PATH,
+            "notify_track": fangtang_notify.TRACK_PATH,
+            "runner_base": postclose_runner.BASE_PATH,
+            "runner_track": postclose_runner.TRACK_PATH,
+            "runner_log": postclose_runner.LOG_PATH,
+            "runner_daily_build_payload": postclose_runner.daily.build_payload,
+        }
+        registry.BASE_PATH = self.base_path
+        registry.TRACK_PATH = self.track_path
+        truth_resolver.BASE_PATH = self.base_path
+        truth_resolver.TRACK_PATH = self.track_path
+        truth_resolver.DAILY_CACHE_PATH = self.daily_cache_path
+        pool.BASE_PATH = self.base_path
+        pool.TRACK_PATH = self.track_path
+        scorecard.BASE_PATH = self.base_path
+        scorecard.TRACK_PATH = self.track_path
+        scorecard.KAIPANLA_TRACK_PATH = self.track_path / "kaipanla"
+        daily.BASE_PATH = self.base_path
+        daily.TRACK_PATH = self.track_path
+        fangtang_notify.BASE_PATH = self.base_path
+        fangtang_notify.TRACK_PATH = self.track_path
+        postclose_runner.BASE_PATH = self.base_path
+        postclose_runner.TRACK_PATH = self.track_path
+        postclose_runner.LOG_PATH = self.base_path / "logs"
+
+    def cleanup(self) -> None:
+        registry.BASE_PATH = self.originals["registry_base"]
+        registry.TRACK_PATH = self.originals["registry_track"]
+        truth_resolver.BASE_PATH = self.originals["truth_base"]
+        truth_resolver.TRACK_PATH = self.originals["truth_track"]
+        truth_resolver.DAILY_CACHE_PATH = self.originals["truth_daily_cache"]
+        pool.BASE_PATH = self.originals["pool_base"]
+        pool.TRACK_PATH = self.originals["pool_track"]
+        scorecard.BASE_PATH = self.originals["scorecard_base"]
+        scorecard.TRACK_PATH = self.originals["scorecard_track"]
+        scorecard.KAIPANLA_TRACK_PATH = self.originals["scorecard_kaipanla"]
+        daily.BASE_PATH = self.originals["daily_base"]
+        daily.TRACK_PATH = self.originals["daily_track"]
+        fangtang_notify.BASE_PATH = self.originals["notify_base"]
+        fangtang_notify.TRACK_PATH = self.originals["notify_track"]
+        postclose_runner.BASE_PATH = self.originals["runner_base"]
+        postclose_runner.TRACK_PATH = self.originals["runner_track"]
+        postclose_runner.LOG_PATH = self.originals["runner_log"]
+        postclose_runner.daily.build_payload = self.originals["runner_daily_build_payload"]
+        self.tempdir.cleanup()
+
+
+class TestTataHighConvictionRegistry(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = HighConvictionTempBase()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_catalyst_raw_candidate_blocked_when_family_gate_unready(self) -> None:
+        write_json(
+            self.tmp.track_path / "catalyst_walk_forward_latest.json",
+            {
+                "summary": {
+                    "ready_count": 0,
+                    "live_date_count": 9,
+                    "hit_3pct_t2_rate": None,
+                    "stop_3pct_t2_rate": None,
+                },
+                "acceptance_thresholds": {"min_ready_samples": 20, "min_live_dates": 8},
+            },
+        )
+        write_json(
+            self.tmp.track_path / "catalyst_hunter_20260609.json",
+            {"candidates": [{"ts_code": "600000.SH", "name": "raw"}]},
+        )
+
+        payload = registry.build_payload("20260609")
+
+        self.assertEqual(payload["summary"]["eligible_evidence_row_count"], 0)
+        self.assertEqual(payload["summary"]["high_conviction_pool_count"], 0)
+        rows = payload["blocked_evidence_rows"]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("catalyst_raw_candidate_not_shadow_ready_artifact", rows[0]["blockers"])
+        self.assertIn("catalyst_family_ready_count_below_threshold:0<20", rows[0]["blockers"])
+
+    def test_kpl_non_confirmed_and_data_harbor_support_do_not_score(self) -> None:
+        write_json(self.tmp.track_path / "catalyst_walk_forward_latest.json", {"summary": {}, "acceptance_thresholds": {}})
+        write_json(
+            self.tmp.track_path / "kpl_lock_king_live_guard_20260609_lock_execution.json",
+            {
+                "phase": "LOCK_EXECUTION",
+                "summary": {"top_code": "600001", "top_phase_score": 95.0},
+                "candidates": [{"code": "600001", "name": "kpl", "trend_ready": True, "minute_locked": True}],
+            },
+        )
+        write_json(
+            self.tmp.track_path / "accelerated_evolution_shadow_20260609.json",
+            {
+                "signal_date": "20260609",
+                "rows": [
+                    {
+                        "candidate": {"ts_code": "600001.SH", "name": "ae", "signal_date": "20260609"},
+                        "outcome": {"status": "evaluated"},
+                    }
+                ],
+            },
+        )
+
+        payload = registry.build_payload("20260609")
+        candidate = payload["candidates"][0]
+
+        self.assertEqual(candidate["clean_core_source_families"], [])
+        self.assertEqual(candidate["aggregate_score"], 0.0)
+        self.assertFalse(candidate["pool_eligible"])
+        self.assertIn("kpl_phase_not_core:lock_execution", candidate["blockers"])
+        self.assertEqual(payload["summary"]["supporting_context_row_count"], 1)
+
+    def test_hunter_latest_fallback_is_stale_diagnostic_not_candidate(self) -> None:
+        write_json(self.tmp.track_path / "catalyst_walk_forward_latest.json", {"summary": {}, "acceptance_thresholds": {}})
+        write_json(
+            self.tmp.track_path / "hunter_v2_shadow_latest.json",
+            {"date": "20260608", "rows": [{"ts_code": "600002.SH", "name": "stale", "shadow_status": "shadow_ready"}]},
+        )
+
+        payload = registry.build_payload("20260609")
+
+        self.assertEqual(payload["summary"]["stale_diagnostic_row_count"], 1)
+        self.assertEqual(payload["summary"]["registry_candidate_count"], 0)
+
+
+class TestTataHighConvictionTruthResolver(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = HighConvictionTempBase()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_registry_missing_is_not_empty_pool(self) -> None:
+        payload = truth_resolver.build_payload("20991231")
+
+        self.assertEqual(payload["summary"]["registry_validation_status"], "registry_missing")
+        self.assertEqual(payload["summary"]["empty_pool_count"], 0)
+        self.assertEqual(payload["rows"][0]["truth_status"], "registry_missing")
+
+    def test_valid_empty_registry_writes_empty_pool(self) -> None:
+        write_json(
+            self.tmp.track_path / "high_conviction_candidate_registry_20260609.json",
+            {
+                "schema_version": "tata_high_conviction_candidate_registry_v1",
+                "trade_date": "20260609",
+                "candidates": [],
+                "high_conviction_pool": [],
+            },
+        )
+
+        payload = truth_resolver.build_payload("20260609")
+
+        self.assertEqual(payload["summary"]["registry_validation_status"], "ok")
+        self.assertEqual(payload["summary"]["empty_pool_count"], 1)
+        self.assertEqual(payload["rows"][0]["truth_status"], "empty_pool")
+
+
+class TestTataHighConvictionContract(unittest.TestCase):
+    def test_forbidden_trading_payload_variants_are_blocked(self) -> None:
+        forbidden_payloads = [
+            {"auto_pass": True},
+            {"buy": True},
+            {" buy ": True},
+            {"sell": True},
+            {"ai_gate": {"decision": "pass"}},
+            {"gate_decision": "PASS"},
+            {"send_push": True},
+            {"rows": [{"prediction_success_claimed": True}]},
+        ]
+
+        for payload in forbidden_payloads:
+            errors = contracts.collect_no_trading_payload_errors(payload, "")
+            self.assertGreater(len(errors), 0, payload)
+
+
+class TestTataHighConvictionScorecard(unittest.TestCase):
+    def test_scorecard_eligible_path_is_reachable_without_blockers(self) -> None:
+        card = scorecard.family_card(
+            "test_family",
+            "Test Family",
+            "test_role",
+            80.0,
+            [],
+            {},
+            [],
+        )
+
+        self.assertEqual(card["readiness_status"], "eligible_for_conviction_input")
+        self.assertEqual(card["prediction_performance"]["status"], "insufficient_truth_resolution")
+
+    def test_scorecard_empty_pool_truth_sets_no_candidate_day(self) -> None:
+        cards = [
+            scorecard.family_card("test_family", "Test Family", "test_role", 90.0, ["blocked"], {}, []),
+        ]
+        updated = scorecard.apply_truth_resolution(
+            cards,
+            {
+                "status": "available",
+                "path": "track/high_conviction_truth_resolution_20260609.json",
+                "summary": {"empty_pool_count": 1, "pool_candidate_count": 0},
+            },
+        )
+
+        self.assertEqual(updated[0]["prediction_performance"]["status"], "no_candidate_day")
+
+
+class TestTataHighConvictionPool(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = HighConvictionTempBase()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def write_registry(self, candidates: list[dict[str, object]]) -> None:
+        write_json(
+            self.tmp.track_path / "high_conviction_candidate_registry_20260609.json",
+            {
+                "schema_version": "tata_high_conviction_candidate_registry_v1",
+                "trade_date": "20260609",
+                "candidates": candidates,
+            },
+        )
+
+    def write_scorecard(self, family_statuses: dict[str, str]) -> None:
+        families = [
+            {
+                "family_id": family_id,
+                "readiness_status": readiness_status,
+                "blockers": [] if readiness_status == "eligible_for_conviction_input" else ["blocked"],
+            }
+            for family_id, readiness_status in family_statuses.items()
+        ]
+        write_json(
+            self.tmp.track_path / "signal_family_scorecard_20260609.json",
+            {
+                "schema_version": "tata_signal_family_scorecard_v1",
+                "trade_date": "20260609",
+                "families": families,
+            },
+        )
+
+    def clean_candidate(self, code: str, score: float) -> dict[str, object]:
+        return {
+            "code": code,
+            "ts_code": f"{code}.SH",
+            "name": code,
+            "clean_core_source_families": ["family_a", "family_b"],
+            "aggregate_score": score,
+            "pool_eligible": True,
+            "blockers": [],
+            "evidence_paths": [],
+        }
+
+    def test_missing_inputs_do_not_build_pool(self) -> None:
+        payload = pool.build_payload("20260609")
+
+        self.assertEqual(payload["registry_validation"]["status"], "registry_missing")
+        self.assertEqual(payload["summary"]["high_conviction_pool_count"], 0)
+
+    def test_clean_candidates_are_limited_to_two(self) -> None:
+        self.write_registry(
+            [
+                self.clean_candidate("600001", 95.0),
+                self.clean_candidate("600002", 90.0),
+                self.clean_candidate("600003", 85.0),
+            ]
+        )
+        self.write_scorecard(
+            {
+                "family_a": "eligible_for_conviction_input",
+                "family_b": "eligible_for_conviction_input",
+            }
+        )
+
+        payload = pool.build_payload("20260609")
+
+        self.assertEqual(payload["summary"]["high_conviction_pool_count"], 2)
+        self.assertEqual([item["code"] for item in payload["high_conviction_pool"]], ["600001", "600002"])
+        self.assertEqual(payload["rejected_candidates"][0]["gate_reasons"], ["pool_size_limit_reached"])
+
+    def test_family_blocker_rejects_candidate(self) -> None:
+        self.write_registry([self.clean_candidate("600001", 95.0)])
+        self.write_scorecard(
+            {
+                "family_a": "eligible_for_conviction_input",
+                "family_b": "not_ready_for_high_conviction_pool",
+            }
+        )
+
+        payload = pool.build_payload("20260609")
+
+        self.assertEqual(payload["summary"]["high_conviction_pool_count"], 0)
+        self.assertIn("family_not_eligible:family_b", payload["rejected_candidates"][0]["gate_reasons"])
+        self.assertIn("family_blockers_present:family_b", payload["rejected_candidates"][0]["gate_reasons"])
+
+
+class TestTataHighConvictionDaily(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = HighConvictionTempBase()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def artifact_path(self, role: str) -> Path:
+        paths = {
+            "registry": self.tmp.track_path / "high_conviction_candidate_registry_20260609.json",
+            "truth": self.tmp.track_path / "high_conviction_truth_resolution_20260609.json",
+            "scorecard": self.tmp.track_path / "signal_family_scorecard_20260609.json",
+            "pool": self.tmp.track_path / "high_conviction_pool_20260609.json",
+        }
+        return paths[role]
+
+    def valid_daily_payloads(self) -> dict[str, dict[str, object]]:
+        return {
+            "registry": {
+                "schema_version": "tata_high_conviction_candidate_registry_v1",
+                "trade_date": "20260609",
+                "read_only": True,
+                "manual_decision_only": True,
+                "auto_trade_eligible": False,
+                "trading_chain_connected": False,
+                "candidates": [],
+                "high_conviction_pool": [],
+                "summary": {"high_conviction_pool_count": 0},
+            },
+            "truth": {
+                "schema_version": "tata_high_conviction_truth_resolver_v1",
+                "signal_date": "20260609",
+                "read_only": True,
+                "manual_decision_only": True,
+                "auto_trade_eligible": False,
+                "trading_chain_connected": False,
+                "summary": {
+                    "registry_validation_status": "ok",
+                    "registry_candidate_count": 0,
+                    "pool_candidate_count": 0,
+                    "empty_pool_count": 1,
+                    "status_counts": {"empty_pool": 1},
+                    "prediction_success_claimed": False,
+                },
+                "rows": [{"truth_status": "empty_pool", "prediction_success_claimed": False}],
+            },
+            "scorecard": {
+                "schema_version": "tata_signal_family_scorecard_v1",
+                "trade_date": "20260609",
+                "read_only": True,
+                "manual_decision_only": True,
+                "auto_trade_eligible": False,
+                "trading_chain_connected": False,
+                "truth_resolution": {"status": "available"},
+                "summary": {"truth_resolution_status": "available"},
+                "families": [],
+            },
+            "pool": {
+                "schema_version": "tata_high_conviction_pool_v1",
+                "trade_date": "20260609",
+                "read_only": True,
+                "manual_decision_only": True,
+                "auto_trade_eligible": False,
+                "trading_chain_connected": False,
+                "registry_validation": {"status": "ok"},
+                "scorecard_validation": {"status": "ok"},
+                "summary": {"high_conviction_pool_count": 0, "prediction_success_claimed": False},
+                "high_conviction_pool": [],
+            },
+        }
+
+    def write_daily_payloads(self, payloads: dict[str, dict[str, object]]) -> None:
+        for role, payload in payloads.items():
+            write_json(self.artifact_path(role), payload)
+
+    def test_daily_write_chain_accepts_empty_pool(self) -> None:
+        write_json(
+            self.tmp.track_path / "catalyst_walk_forward_latest.json",
+            {
+                "summary": {
+                    "ready_count": 0,
+                    "live_date_count": 0,
+                    "hit_3pct_t2_rate": None,
+                    "stop_3pct_t2_rate": None,
+                },
+                "acceptance_thresholds": {"min_ready_samples": 20, "min_live_dates": 8},
+            },
+        )
+
+        payload = daily.build_payload("20260609", True)
+
+        self.assertEqual(payload["summary"]["acceptance_status"], "PASS_EMPTY_POOL")
+        self.assertEqual(payload["summary"]["high_conviction_pool_count"], 0)
+        self.assertEqual(payload["summary"]["truth_status_counts"], {"empty_pool": 1})
+        self.assertEqual(payload["summary"]["failed_check_count"], 0)
+        contracts.validate_no_trading_payload(payload)
+
+    def test_daily_existing_artifact_acceptance_fails_when_registry_missing(self) -> None:
+        payload = daily.build_payload("20260609", False)
+
+        self.assertEqual(payload["summary"]["acceptance_status"], "FAIL")
+        failed_checks = [check["name"] for check in payload["checks"] if check["passed"] is not True]
+        self.assertIn("truth_registry_valid", failed_checks)
+        self.assertIn("pool_registry_valid", failed_checks)
+        contracts.validate_no_trading_payload(payload)
+
+    def test_daily_accepts_valid_existing_empty_pool_artifacts(self) -> None:
+        self.write_daily_payloads(self.valid_daily_payloads())
+
+        payload = daily.build_payload("20260609", False)
+
+        self.assertEqual(payload["summary"]["acceptance_status"], "PASS_EMPTY_POOL")
+        self.assertEqual(payload["summary"]["failed_check_count"], 0)
+
+    def test_daily_fails_when_any_single_artifact_is_missing(self) -> None:
+        for role in ("registry", "truth", "scorecard", "pool"):
+            with self.subTest(role=role):
+                self.write_daily_payloads(self.valid_daily_payloads())
+                self.artifact_path(role).unlink()
+
+                payload = daily.build_payload("20260609", False)
+
+                self.assertEqual(payload["summary"]["acceptance_status"], "FAIL")
+
+    def test_daily_fails_when_any_single_artifact_schema_is_wrong(self) -> None:
+        for role in ("registry", "truth", "scorecard", "pool"):
+            with self.subTest(role=role):
+                payloads = self.valid_daily_payloads()
+                payloads[role]["schema_version"] = "wrong_schema"
+                self.write_daily_payloads(payloads)
+
+                payload = daily.build_payload("20260609", False)
+
+                self.assertEqual(payload["summary"]["acceptance_status"], "FAIL")
+
+    def test_daily_fails_when_any_single_artifact_date_mismatches(self) -> None:
+        date_fields = {
+            "registry": "trade_date",
+            "truth": "signal_date",
+            "scorecard": "trade_date",
+            "pool": "trade_date",
+        }
+        for role, date_field in date_fields.items():
+            with self.subTest(role=role):
+                payloads = self.valid_daily_payloads()
+                payloads[role][date_field] = "20260608"
+                self.write_daily_payloads(payloads)
+
+                payload = daily.build_payload("20260609", False)
+
+                self.assertEqual(payload["summary"]["acceptance_status"], "FAIL")
+
+    def test_daily_pool_empty_requires_truth_empty_pool_semantics(self) -> None:
+        payloads = self.valid_daily_payloads()
+        truth_summary = payloads["truth"]["summary"]
+        self.assertIsInstance(truth_summary, dict)
+        truth_summary["pool_candidate_count"] = 1
+        truth_summary["empty_pool_count"] = 0
+        truth_summary["status_counts"] = {"pending_t1": 1}
+        self.write_daily_payloads(payloads)
+
+        payload = daily.build_payload("20260609", False)
+
+        self.assertEqual(payload["summary"]["acceptance_status"], "FAIL_TRUTH_NOT_EMPTY_POOL")
+        failed_checks = [check["name"] for check in payload["checks"] if check["passed"] is not True]
+        self.assertEqual(failed_checks, ["truth_empty_pool_semantics_when_pool_empty"])
+
+    def test_daily_fails_on_nested_prediction_success_claim(self) -> None:
+        payloads = self.valid_daily_payloads()
+        payloads["scorecard"]["families"] = [{"prediction_success_claimed": True}]
+        self.write_daily_payloads(payloads)
+
+        payload = daily.build_payload("20260609", False)
+
+        self.assertEqual(payload["summary"]["acceptance_status"], "FAIL")
+        failed_checks = [check["name"] for check in payload["checks"] if check["passed"] is not True]
+        self.assertIn("scorecard_no_trading_contract", failed_checks)
+        self.assertIn("scorecard_prediction_success_not_claimed", failed_checks)
+
+
+class TestTataHighConvictionPostcloseRunner(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = HighConvictionTempBase()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_postclose_runner_writes_read_only_run_artifact(self) -> None:
+        write_json(
+            self.tmp.track_path / "catalyst_walk_forward_latest.json",
+            {
+                "summary": {
+                    "ready_count": 0,
+                    "live_date_count": 0,
+                    "hit_3pct_t2_rate": None,
+                    "stop_3pct_t2_rate": None,
+                },
+                "acceptance_thresholds": {"min_ready_samples": 20, "min_live_dates": 8},
+            },
+        )
+
+        payload = postclose_runner.build_payload("20260609", True, dt.datetime.now)
+        written_paths = postclose_runner.write_payload(payload)
+
+        self.assertEqual(payload["summary"]["runner_status"], "RUN_OK")
+        self.assertEqual(payload["summary"]["acceptance_status"], "PASS_EMPTY_POOL")
+        self.assertTrue(Path(written_paths["dated"]).exists())
+        self.assertTrue(Path(written_paths["latest"]).exists())
+        self.assertTrue(Path(written_paths["log"]).exists())
+        contracts.validate_no_trading_payload(payload)
+
+    def test_postclose_runner_daily_fail_becomes_run_fail(self) -> None:
+        def failing_daily_payload(trade_date: str, write_chain: bool) -> dict[str, object]:
+            return {
+                "schema_version": "tata_high_conviction_daily_acceptance_v1",
+                "trade_date": trade_date,
+                "read_only": True,
+                "manual_decision_only": True,
+                "auto_trade_eligible": False,
+                "trading_chain_connected": False,
+                "summary": {
+                    "acceptance_status": "FAIL_TRUTH_NOT_EMPTY_POOL",
+                    "failed_check_count": 1,
+                    "high_conviction_pool_count": 0,
+                    "prediction_success_claimed": False,
+                },
+            }
+
+        postclose_runner.daily.build_payload = failing_daily_payload
+
+        payload = postclose_runner.build_payload("20260609", True, dt.datetime.now)
+
+        self.assertEqual(payload["summary"]["runner_status"], "RUN_FAIL")
+        self.assertEqual(payload["summary"]["acceptance_status"], "FAIL_TRUTH_NOT_EMPTY_POOL")
+
+    def test_postclose_runner_unknown_pass_status_is_run_fail(self) -> None:
+        def unknown_pass_daily_payload(trade_date: str, write_chain: bool) -> dict[str, object]:
+            return {
+                "schema_version": "tata_high_conviction_daily_acceptance_v1",
+                "trade_date": trade_date,
+                "read_only": True,
+                "manual_decision_only": True,
+                "auto_trade_eligible": False,
+                "trading_chain_connected": False,
+                "summary": {
+                    "acceptance_status": "PASS_UNKNOWN",
+                    "failed_check_count": 0,
+                    "high_conviction_pool_count": 0,
+                    "prediction_success_claimed": False,
+                },
+            }
+
+        postclose_runner.daily.build_payload = unknown_pass_daily_payload
+
+        payload = postclose_runner.build_payload("20260609", True, dt.datetime.now)
+
+        self.assertEqual(payload["summary"]["runner_status"], "RUN_FAIL")
+
+    def test_postclose_runner_exception_writes_log_failure_row(self) -> None:
+        def broken_daily_payload(trade_date: str, write_chain: bool) -> dict[str, object]:
+            raise ValueError(f"daily failed for {trade_date}")
+
+        postclose_runner.daily.build_payload = broken_daily_payload
+
+        payload = postclose_runner.run_and_write("20260609", dt.datetime.now)
+
+        self.assertEqual(payload["summary"]["runner_status"], "RUN_FAIL")
+        self.assertEqual(payload["failure"]["reason"], "daily_runner_exception")
+        self.assertIn("log", payload["written_paths"])
+        self.assertTrue((self.tmp.base_path / "logs" / "high_conviction_daily_runner.jsonl").exists())
+        self.assertFalse((self.tmp.track_path / "high_conviction_daily_run_20260609.json").exists())
+        contracts.validate_no_trading_payload(payload)
+
+    def test_postclose_runner_today_before_safe_time_blocks_and_logs(self) -> None:
+        def before_safe_time() -> dt.datetime:
+            return dt.datetime(2026, 6, 9, 20, 54, 0)
+
+        payload = postclose_runner.run_and_write("today", before_safe_time)
+
+        self.assertEqual(payload["trade_date"], "20260609")
+        self.assertEqual(payload["summary"]["runner_status"], "RUN_BLOCKED")
+        self.assertEqual(payload["failure"]["reason"], "today_guard_blocked")
+        self.assertTrue((self.tmp.base_path / "logs" / "high_conviction_daily_runner.jsonl").exists())
+
+    def test_postclose_runner_today_weekend_blocks_and_logs(self) -> None:
+        def weekend_time() -> dt.datetime:
+            return dt.datetime(2026, 6, 13, 21, 5, 0)
+
+        payload = postclose_runner.run_and_write("today", weekend_time)
+
+        self.assertEqual(payload["trade_date"], "20260613")
+        self.assertEqual(payload["summary"]["runner_status"], "RUN_BLOCKED")
+        self.assertEqual(payload["failure"]["reason"], "today_guard_blocked")
+
+    def test_postclose_runner_explicit_date_bypasses_today_guard(self) -> None:
+        def unsafe_time() -> dt.datetime:
+            return dt.datetime(2026, 6, 9, 20, 54, 0)
+
+        write_json(
+            self.tmp.track_path / "catalyst_walk_forward_latest.json",
+            {
+                "summary": {
+                    "ready_count": 0,
+                    "live_date_count": 0,
+                    "hit_3pct_t2_rate": None,
+                    "stop_3pct_t2_rate": None,
+                },
+                "acceptance_thresholds": {"min_ready_samples": 20, "min_live_dates": 8},
+            },
+        )
+
+        payload = postclose_runner.run_and_write("20260609", unsafe_time)
+
+        self.assertEqual(payload["summary"]["runner_status"], "RUN_OK")
+        self.assertEqual(payload["summary"]["acceptance_status"], "PASS_EMPTY_POOL")
+
+
+class TestTataHighConvictionFangtangNotify(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = HighConvictionTempBase()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def write_run_artifact(self) -> None:
+        write_json(
+            self.tmp.track_path / "high_conviction_daily_run_20260609.json",
+            {
+                "schema_version": "tata_high_conviction_postclose_runner_v1",
+                "trade_date": "20260609",
+                "read_only": True,
+                "manual_decision_only": True,
+                "auto_trade_eligible": False,
+                "trading_chain_connected": False,
+                "production_push_changed": False,
+                "trading_instruction_generated": False,
+                "summary": {
+                    "runner_status": "RUN_OK",
+                    "acceptance_status": "PASS_EMPTY_POOL",
+                    "high_conviction_pool_count": 0,
+                    "failed_check_count": 0,
+                    "prediction_success_claimed": False,
+                },
+            },
+        )
+        write_json(
+            self.tmp.track_path / "high_conviction_daily_acceptance_20260609.json",
+            {
+                "schema_version": "tata_high_conviction_daily_acceptance_v1",
+                "trade_date": "20260609",
+                "read_only": True,
+                "manual_decision_only": True,
+                "auto_trade_eligible": False,
+                "trading_chain_connected": False,
+                "summary": {
+                    "acceptance_status": "PASS_EMPTY_POOL",
+                    "failed_check_count": 0,
+                    "prediction_success_claimed": False,
+                },
+            },
+        )
+
+    def test_fangtang_notification_dry_run_is_contract_safe(self) -> None:
+        self.write_run_artifact()
+
+        payload = fangtang_notify.build_payload("20260609")
+        paths = fangtang_notify.write_payload(payload)
+
+        self.assertEqual(payload["notification_delivery_state"], "dry_run_not_sent")
+        self.assertEqual(payload["summary"]["runner_status"], "RUN_OK")
+        self.assertEqual(payload["summary"]["acceptance_status"], "PASS_EMPTY_POOL")
+        self.assertNotIn("BUY", payload["message"]["body"])
+        self.assertNotIn("SELL", payload["message"]["body"])
+        self.assertTrue(Path(paths["dated"]).exists())
+        contracts.validate_no_trading_payload(payload)
+
+    def test_fangtang_notification_send_uses_injected_notifier(self) -> None:
+        self.write_run_artifact()
+        calls: list[tuple[str, str]] = []
+
+        def fake_notify(title: str, body: str) -> bool:
+            calls.append((title, body))
+            return True
+
+        payload = fangtang_notify.build_payload("20260609")
+        sent_payload = fangtang_notify.send_notification(payload, fake_notify)
+
+        self.assertEqual(sent_payload["notification_delivery_state"], "sent")
+        self.assertEqual(len(calls), 1)
+        contracts.validate_no_trading_payload(sent_payload)
+
+    def test_fangtang_notification_send_without_write_is_rejected(self) -> None:
+        self.write_run_artifact()
+
+        def fake_notify(title: str, body: str) -> bool:
+            raise AssertionError("notifier must not be called without write")
+
+        with self.assertRaises(fangtang_notify.HighConvictionNotificationError):
+            fangtang_notify.run_cli_payload("20260609", False, True, fake_notify)
+
+    def test_fangtang_notification_send_success_writes_artifact(self) -> None:
+        self.write_run_artifact()
+        calls: list[tuple[str, str]] = []
+
+        def fake_notify(title: str, body: str) -> bool:
+            calls.append((title, body))
+            return True
+
+        payload = fangtang_notify.run_cli_payload("20260609", True, True, fake_notify)
+
+        self.assertEqual(payload["notification_delivery_state"], "sent")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(payload["input_run_artifact"], "track/high_conviction_daily_run_20260609.json")
+        self.assertEqual(payload["input_acceptance_artifact"], "track/high_conviction_daily_acceptance_20260609.json")
+        self.assertTrue(Path(payload["written_paths"]["dated"]).exists())
+        contracts.validate_no_trading_payload(payload)
+
+    def test_fangtang_notification_send_failure_writes_artifact(self) -> None:
+        self.write_run_artifact()
+
+        def fake_notify(title: str, body: str) -> bool:
+            return False
+
+        payload = fangtang_notify.run_cli_payload("20260609", True, True, fake_notify)
+
+        self.assertEqual(payload["notification_delivery_state"], "send_failed")
+        self.assertTrue(Path(payload["written_paths"]["dated"]).exists())
+        contracts.validate_no_trading_payload(payload)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
