@@ -24,6 +24,18 @@ SCHEMA_VERSION = "tata_high_conviction_fangtang_notification_v1"
 PROJECT_NAME = "TATA High-Conviction Engine"
 MODULE = "TATAHighConvictionNotify"
 MAX_BODY_LENGTH = 1800
+RUNNER_STATUS_TEXT = {
+    "RUN_OK": "运行正常",
+    "RUN_FAIL": "运行失败",
+    "RUN_BLOCKED": "运行阻断",
+    "RUN_FAIL_CONTRACT": "合同校验失败",
+}
+ACCEPTANCE_STATUS_TEXT = {
+    "PASS_EMPTY_POOL": "空池通过",
+    "PASS_POOL_READY": "候选池就绪",
+    "FAIL": "验收失败",
+    "FAIL_TRUTH_NOT_EMPTY_POOL": "真值语义不一致",
+}
 
 
 JsonObject = dict[str, Any]
@@ -76,27 +88,48 @@ def acceptance_artifact_path(trade_date: str) -> Path:
     return TRACK_PATH / f"high_conviction_daily_acceptance_{trade_date}.json"
 
 
-def safe_text(value: object) -> str:
+def safe_ascii_text(value: object) -> str:
     text = str(value if value is not None else "")
     return text.replace("BUY", "B_Y").replace("SELL", "S_LL").replace("AUTO_PASS", "AUTO-P").replace("PASS", "P_OK")
 
 
+def status_text(value: object, mapping: dict[str, str]) -> str:
+    key = str(value if value is not None else "")
+    if key in mapping:
+        return mapping[key]
+    if not key:
+        return "未知"
+    return f"未知状态({safe_ascii_text(key)})"
+
+
+def bool_text(value: object) -> str:
+    if value is True:
+        return "是"
+    if value is False:
+        return "否"
+    return "未知"
+
+
 def notification_title(trade_date: str, runner_status: object, acceptance_status: object) -> str:
-    return f"TATA高置信只读 {trade_date} {safe_text(runner_status)}/{safe_text(acceptance_status)}"
+    runner_text = status_text(runner_status, RUNNER_STATUS_TEXT)
+    acceptance_text = status_text(acceptance_status, ACCEPTANCE_STATUS_TEXT)
+    return f"TATA高置信只读 {trade_date} {runner_text}/{acceptance_text}"
 
 
 def notification_body(run_payload: JsonObject, run_path: Path, acceptance_path: Path) -> str:
     summary = run_payload.get("summary") if isinstance(run_payload.get("summary"), dict) else {}
+    runner_text = status_text(summary.get("runner_status"), RUNNER_STATUS_TEXT)
+    acceptance_text = status_text(summary.get("acceptance_status"), ACCEPTANCE_STATUS_TEXT)
     lines = [
-        f"TATA 高置信只读观测 {run_payload.get('trade_date', '')}",
-        f"runner_status: {safe_text(summary.get('runner_status'))}",
-        f"acceptance_status: {safe_text(summary.get('acceptance_status'))}",
-        f"pool_count: {summary.get('high_conviction_pool_count')}",
-        f"failed_check_count: {summary.get('failed_check_count')}",
-        f"prediction_success_claimed: {summary.get('prediction_success_claimed')}",
-        f"run_artifact: {artifact_ref(run_path)}",
-        f"acceptance_artifact: {artifact_ref(acceptance_path)}",
-        "boundary: read_only_notification_only",
+        f"TATA 高置信只读观测（{run_payload.get('trade_date', '')}）",
+        f"运行状态：{runner_text}",
+        f"验收状态：{acceptance_text}",
+        f"高置信候选数：{summary.get('high_conviction_pool_count')}",
+        f"失败检查数：{summary.get('failed_check_count')}",
+        f"预测成功宣称：{bool_text(summary.get('prediction_success_claimed'))}",
+        f"运行产物：{artifact_ref(run_path)}",
+        f"验收产物：{artifact_ref(acceptance_path)}",
+        "边界：只读通知，不含交易动作",
     ]
     body = "\n".join(lines)
     if len(body) > MAX_BODY_LENGTH:
