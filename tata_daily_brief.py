@@ -31,6 +31,7 @@ PROJECT_NAME = "TATA Daily Brief"
 NEW_CANDIDATE_LIMIT = 3
 NEAR_STOP_CUSHION_PCT = 2.0
 SHARP_DROP_PCT = -5.0
+SNAPSHOT_WARNING_TRADE_DAYS = 3
 
 BOARD_SECTION_KEYS = (
     ("urgent", "urgent_review_board_section_rows"),
@@ -49,6 +50,7 @@ from tata_high_conviction_contracts import validate_no_trading_payload
 from yoga_watch_universe import date_age_days
 from yoga_watch_universe import load_manual_position_universe
 from yoga_watch_universe import load_market_watch_universe
+from yoga_watch_universe import trade_day_age
 
 
 JsonObject = dict[str, Any]
@@ -213,9 +215,12 @@ def holding_row(
         flags.append("sharp_drop")
     if any(hit.get("board_section") == "urgent" for hit in board_hits):
         flags.append("urgent_board_hit")
-    snapshot_age = date_age_days(trade_date, source_trade_date)
-    if snapshot_age is not None and snapshot_age > STALE_SOURCE_AGE_DAYS:
-        flags.append(f"snapshot_stale_{snapshot_age}d")
+    snapshot_age_trade_days = trade_day_age(BASE_PATH, trade_date, source_trade_date)
+    snapshot_age_text = ""
+    if snapshot_age_trade_days is not None:
+        snapshot_age_text = f"券商快照过期 {snapshot_age_trade_days} 交易日"
+    if snapshot_age_trade_days is not None and snapshot_age_trade_days > SNAPSHOT_WARNING_TRADE_DAYS:
+        flags.append(f"snapshot_stale_{snapshot_age_trade_days}td")
     row = {
         "ts_code": ts_code,
         "name": str(item.get("name", "")),
@@ -224,6 +229,9 @@ def holding_row(
         "stop_loss": stop_loss,
         "target": target,
         "snapshot_date": source_trade_date,
+        "snapshot_age_trade_days": snapshot_age_trade_days,
+        "snapshot_age_text": snapshot_age_text,
+        "snapshot_warning": snapshot_age_trade_days is not None and snapshot_age_trade_days > SNAPSHOT_WARNING_TRADE_DAYS,
         "gain_pct": pct_of(cost_price, close),
         "to_stop_pct": pct_of(close, stop_loss),
         "to_target_pct": pct_of(close, target),
@@ -433,6 +441,10 @@ def fmt_families(families: object) -> str:
 def render_markdown(payload: JsonObject) -> str:
     trade_date = payload["trade_date"]
     summary = payload["summary"]
+    holdings = payload.get("holdings") if isinstance(payload.get("holdings"), list) else []
+    snapshot_warnings = [
+        row for row in holdings if isinstance(row, dict) and bool(row.get("snapshot_warning"))
+    ]
     lines = [
         f"# TATA 每日简报 {trade_date}",
         "",
@@ -443,13 +455,28 @@ def render_markdown(payload: JsonObject) -> str:
         "",
         "## A. 持仓（券商快照 + Gemini 战术）",
         "",
-        "| 代码 | 名称 | 快照日 | 收盘 | 涨跌% | 浮盈% | 距止损% | 距目标% | 风险标记 | 看板状态 | 信号家族 |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
-    for row in payload["holdings"]:
+    if snapshot_warnings:
+        warning_parts = [
+            f"{row['ts_code']}({row.get('snapshot_age_trade_days')}交易日)"
+            for row in snapshot_warnings
+        ]
+        lines.extend(
+            [
+                f"- 警示：券商快照过期超过 {SNAPSHOT_WARNING_TRADE_DAYS} 个交易日：{'，'.join(warning_parts)}",
+                "",
+            ]
+        )
+    lines.extend(
+        [
+            "| 代码 | 名称 | 快照日 | 快照状态 | 收盘 | 涨跌% | 浮盈% | 距止损% | 距目标% | 风险标记 | 看板状态 | 信号家族 |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        ]
+    )
+    for row in holdings:
         lines.append(
             f"| {row['ts_code']} | {row['name']} | {row['snapshot_date'] or '-'} "
-            f"| {fmt(row['close'])} | {fmt(row['pct_chg'])} "
+            f"| {row.get('snapshot_age_text') or '-'} | {fmt(row['close'])} | {fmt(row['pct_chg'])} "
             f"| {fmt(row['gain_pct'])} | {fmt(row['to_stop_pct'])} | {fmt(row['to_target_pct'])} "
             f"| {','.join(row['risk_flags']) or '-'} | {fmt_hits(row['board_hits'])} "
             f"| {fmt_families(row['signal_families'])} |"

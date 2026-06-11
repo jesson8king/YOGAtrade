@@ -29,6 +29,7 @@ SCHEMA_VERSION = "tata_high_conviction_daily_acceptance_v1"
 PROJECT_NAME = "TATA High-Conviction Engine"
 TRUTH_BACKFILL_LIMIT = 3
 REGISTRY_FILE_PATTERN = re.compile(r"high_conviction_candidate_registry_(\d{8})\.json")
+TRUTH_FILE_PATTERN = re.compile(r"high_conviction_truth_resolution_(\d{8})\.json")
 
 
 JsonObject = dict[str, Any]
@@ -151,6 +152,50 @@ def artifact_record(role: str, path: Path, payload: JsonObject) -> JsonObject:
         "exists": path.exists(),
         "schema_version": payload.get("schema_version"),
         "generated_at": payload.get("generated_at"),
+    }
+
+
+def resolved_truth_rows(trade_date: str) -> list[JsonObject]:
+    rows: list[JsonObject] = []
+    for path in sorted(TRACK_PATH.glob("high_conviction_truth_resolution_*.json")):
+        match = TRUTH_FILE_PATTERN.fullmatch(path.name)
+        if match is None or match.group(1) > trade_date:
+            continue
+        payload = read_json(path)
+        payload_rows = payload.get("rows") if isinstance(payload.get("rows"), list) else []
+        for row in payload_rows:
+            if isinstance(row, dict) and row.get("truth_status") == "resolved":
+                rows.append(row)
+    return rows
+
+
+def truth_hit3_stats(rows: list[JsonObject]) -> JsonObject:
+    sample_count = len(rows)
+    hit3_count = sum(1 for row in rows if bool(row.get("hit_3pct_t1_t2")))
+    hit3_rate = round(hit3_count / sample_count, 4) if sample_count else None
+    return {
+        "sample_count": sample_count,
+        "hit3_count": hit3_count,
+        "hit3_rate": hit3_rate,
+    }
+
+
+def cumulative_pool_truth_stats(trade_date: str) -> JsonObject:
+    registry_rows = resolved_truth_rows(trade_date)
+    pool_rows = [row for row in registry_rows if bool(row.get("in_pool"))]
+    registry_stats = truth_hit3_stats(registry_rows)
+    pool_stats = truth_hit3_stats(pool_rows)
+    registry_rate = registry_stats["hit3_rate"]
+    pool_rate = pool_stats["hit3_rate"]
+    rate_lift = None
+    if isinstance(pool_rate, float) and isinstance(registry_rate, float):
+        rate_lift = round(pool_rate - registry_rate, 4)
+    return {
+        "scope": "cumulative_resolved_truth_rows_up_to_trade_date",
+        "trade_date": trade_date,
+        "pool": pool_stats,
+        "registry_baseline": registry_stats,
+        "hit3_rate_lift_vs_registry": rate_lift,
     }
 
 
@@ -332,6 +377,7 @@ def build_payload(trade_date: str, write_chain: bool) -> JsonObject:
     )
 
     status = acceptance_status(checks, truth_summary, pool_payload)
+    pool_truth_stats = cumulative_pool_truth_stats(trade_date)
     payload = {
         "schema_version": SCHEMA_VERSION,
         "project_name": PROJECT_NAME,
@@ -364,6 +410,7 @@ def build_payload(trade_date: str, write_chain: bool) -> JsonObject:
             artifact_record("signal_family_scorecard", scorecard_path, scorecard_payload),
             artifact_record("high_conviction_pool", pool_path, pool_payload),
         ],
+        "pool_truth_stats": pool_truth_stats,
         "summary": {
             "acceptance_status": status,
             "registry_candidate_count": truth_summary.get("registry_candidate_count"),
@@ -372,6 +419,7 @@ def build_payload(trade_date: str, write_chain: bool) -> JsonObject:
             "truth_in_pool_row_count": truth_summary.get("in_pool_row_count"),
             "high_conviction_pool_count": pool_summary.get("high_conviction_pool_count"),
             "truth_status_counts": truth_summary.get("status_counts", {}),
+            "pool_truth_stats": pool_truth_stats,
             "failed_check_count": sum(1 for check in checks if check.get("passed") is not True),
             "prediction_success_claimed": False,
         },

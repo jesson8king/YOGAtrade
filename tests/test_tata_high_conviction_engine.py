@@ -12,6 +12,7 @@ from pathlib import Path
 
 import tata_high_conviction_candidate_registry as registry
 import tata_high_conviction_contracts as contracts
+import tata_daily_brief as daily_brief
 import tata_high_conviction_daily as daily
 import tata_high_conviction_fangtang_notify as fangtang_notify
 import tata_high_conviction_pool as pool
@@ -44,6 +45,10 @@ class HighConvictionTempBase:
             "scorecard_kaipanla": scorecard.KAIPANLA_TRACK_PATH,
             "daily_base": daily.BASE_PATH,
             "daily_track": daily.TRACK_PATH,
+            "brief_base": daily_brief.BASE_PATH,
+            "brief_track": daily_brief.TRACK_PATH,
+            "brief_tata_v1": daily_brief.TATA_V1_PATH,
+            "brief_daily_cache": daily_brief.DAILY_CACHE_PATH,
             "notify_base": fangtang_notify.BASE_PATH,
             "notify_track": fangtang_notify.TRACK_PATH,
             "runner_base": postclose_runner.BASE_PATH,
@@ -64,6 +69,10 @@ class HighConvictionTempBase:
         scorecard.KAIPANLA_TRACK_PATH = self.track_path / "kaipanla"
         daily.BASE_PATH = self.base_path
         daily.TRACK_PATH = self.track_path
+        daily_brief.BASE_PATH = self.base_path
+        daily_brief.TRACK_PATH = self.track_path
+        daily_brief.TATA_V1_PATH = self.track_path / "tata_v1"
+        daily_brief.DAILY_CACHE_PATH = self.daily_cache_path
         fangtang_notify.BASE_PATH = self.base_path
         fangtang_notify.TRACK_PATH = self.track_path
         postclose_runner.BASE_PATH = self.base_path
@@ -95,6 +104,10 @@ class HighConvictionTempBase:
         scorecard.KAIPANLA_TRACK_PATH = self.originals["scorecard_kaipanla"]
         daily.BASE_PATH = self.originals["daily_base"]
         daily.TRACK_PATH = self.originals["daily_track"]
+        daily_brief.BASE_PATH = self.originals["brief_base"]
+        daily_brief.TRACK_PATH = self.originals["brief_track"]
+        daily_brief.TATA_V1_PATH = self.originals["brief_tata_v1"]
+        daily_brief.DAILY_CACHE_PATH = self.originals["brief_daily_cache"]
         fangtang_notify.BASE_PATH = self.originals["notify_base"]
         fangtang_notify.TRACK_PATH = self.originals["notify_track"]
         postclose_runner.BASE_PATH = self.originals["runner_base"]
@@ -703,6 +716,62 @@ class TestTataHighConvictionDaily(unittest.TestCase):
         self.assertEqual(payload["summary"]["failed_check_count"], 0)
         self.assertEqual(payload["summary"]["truth_candidate_row_count"], 2)
 
+    def test_daily_summary_includes_cumulative_pool_truth_stats(self) -> None:
+        payloads = self.valid_daily_payloads()
+        truth_summary = payloads["truth"]["summary"]
+        self.assertIsInstance(truth_summary, dict)
+        truth_summary["registry_candidate_count"] = 2
+        truth_summary["candidate_row_count"] = 2
+        truth_summary["in_pool_row_count"] = 1
+        truth_summary["empty_pool_count"] = 0
+        truth_summary["resolved_count"] = 2
+        truth_summary["status_counts"] = {"resolved": 2}
+        payloads["truth"]["rows"] = [
+            {"truth_status": "resolved", "in_pool": True, "hit_3pct_t1_t2": True, "prediction_success_claimed": False},
+            {"truth_status": "resolved", "in_pool": False, "hit_3pct_t1_t2": False, "prediction_success_claimed": False},
+        ]
+        self.write_daily_payloads(payloads)
+        write_json(
+            self.tmp.track_path / "high_conviction_truth_resolution_20260608.json",
+            {
+                "schema_version": "tata_high_conviction_truth_resolver_v2",
+                "signal_date": "20260608",
+                "read_only": True,
+                "manual_decision_only": True,
+                "auto_trade_eligible": False,
+                "trading_chain_connected": False,
+                "summary": {
+                    "registry_validation_status": "ok",
+                    "registry_candidate_count": 1,
+                    "pool_candidate_count": 1,
+                    "candidate_row_count": 1,
+                    "in_pool_row_count": 1,
+                    "empty_pool_count": 0,
+                    "status_counts": {"resolved": 1},
+                    "prediction_success_claimed": False,
+                },
+                "rows": [
+                    {
+                        "truth_status": "resolved",
+                        "in_pool": True,
+                        "hit_3pct_t1_t2": True,
+                        "prediction_success_claimed": False,
+                    }
+                ],
+            },
+        )
+
+        payload = daily.build_payload("20260609", False)
+
+        self.assertEqual(payload["pool_truth_stats"]["pool"]["sample_count"], 2)
+        self.assertEqual(payload["pool_truth_stats"]["pool"]["hit3_count"], 2)
+        self.assertEqual(payload["pool_truth_stats"]["pool"]["hit3_rate"], 1.0)
+        self.assertEqual(payload["pool_truth_stats"]["registry_baseline"]["sample_count"], 3)
+        self.assertEqual(payload["pool_truth_stats"]["registry_baseline"]["hit3_count"], 2)
+        self.assertEqual(payload["pool_truth_stats"]["registry_baseline"]["hit3_rate"], 0.6667)
+        self.assertEqual(payload["pool_truth_stats"]["hit3_rate_lift_vs_registry"], 0.3333)
+        self.assertEqual(payload["summary"]["pool_truth_stats"]["pool"]["sample_count"], 2)
+
     def test_daily_fails_when_truth_does_not_cover_all_candidates(self) -> None:
         payloads = self.valid_daily_payloads()
         truth_summary = payloads["truth"]["summary"]
@@ -1062,6 +1131,91 @@ class TestTataHighConvictionFangtangNotify(unittest.TestCase):
         self.assertEqual(payload["notification_delivery_state"], "send_failed")
         self.assertTrue(Path(payload["written_paths"]["dated"]).exists())
         contracts.validate_no_trading_payload(payload)
+
+
+class TestTataDailyBrief(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = HighConvictionTempBase()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def write_daily_csv(self, trade_date: str) -> None:
+        csv_path = self.tmp.daily_cache_path / trade_date / "daily.csv"
+        csv_path.parent.mkdir(parents=True, exist_ok=True)
+        csv_path.write_text(
+            "\n".join(
+                [
+                    "ts_code,open,high,low,close,pct_chg",
+                    "600000.SH,10.0,10.5,9.9,10.2,1.0",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+    def test_holding_row_uses_trade_day_snapshot_age(self) -> None:
+        for trade_date in ("20260602", "20260603", "20260604", "20260605", "20260608"):
+            self.write_daily_csv(trade_date)
+
+        row = daily_brief.holding_row(
+            {
+                "ts_code": "600000.SH",
+                "name": "甲",
+                "quantity": 100,
+                "cost_price": 10.0,
+                "source_trade_date": "20260602",
+            },
+            {"close": 10.2, "pct_chg": 1.0},
+            [],
+            None,
+            "20260608",
+        )
+
+        self.assertEqual(row["snapshot_age_trade_days"], 4)
+        self.assertEqual(row["snapshot_age_text"], "券商快照过期 4 交易日")
+        self.assertTrue(row["snapshot_warning"])
+        self.assertIn("snapshot_stale_4td", row["risk_flags"])
+
+    def test_render_markdown_adds_snapshot_warning_line(self) -> None:
+        markdown = daily_brief.render_markdown(
+            {
+                "trade_date": "20260608",
+                "holdings": [
+                    {
+                        "ts_code": "600000.SH",
+                        "name": "甲",
+                        "snapshot_date": "20260602",
+                        "snapshot_age_trade_days": 4,
+                        "snapshot_age_text": "券商快照过期 4 交易日",
+                        "snapshot_warning": True,
+                        "close": 10.2,
+                        "pct_chg": 1.0,
+                        "gain_pct": 2.0,
+                        "to_stop_pct": None,
+                        "to_target_pct": None,
+                        "risk_flags": ["snapshot_stale_4td"],
+                        "board_hits": [],
+                        "signal_families": [],
+                    }
+                ],
+                "watchlist": [],
+                "new_candidates": [],
+                "summary": {
+                    "holding_count": 1,
+                    "holding_risk_flag_count": 1,
+                    "watch_count": 0,
+                    "watch_invalidated_count": 0,
+                    "watch_signal_hit_count": 0,
+                    "new_candidate_count": 0,
+                    "prediction_success_claimed": False,
+                },
+            }
+        )
+
+        self.assertIn("警示：券商快照过期超过 3 个交易日：600000.SH(4交易日)", markdown)
+        self.assertIn("| 代码 | 名称 | 快照日 | 快照状态 | 收盘 |", markdown)
+        self.assertIn("券商快照过期 4 交易日", markdown)
 
 
 if __name__ == "__main__":

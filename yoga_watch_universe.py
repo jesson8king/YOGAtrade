@@ -11,6 +11,7 @@ from typing import Any, TypedDict
 
 CATALYST_SHADOW_MAX_AGE_DAYS = 5
 THS_SELF_SELECTED_PATH = "ths_self_selected_watchlist.json"
+_TRADE_DATE_CACHE: dict[str, list[str]] = {}
 
 
 class UniverseItem(TypedDict, total=False):
@@ -94,6 +95,33 @@ def date_age_days(current_date: str, source_date: str) -> int | None:
     except ValueError:
         return None
     return (current - source).days
+
+
+def known_trade_dates_from_daily_cache(base_path: Path) -> list[str]:
+    cache_key = str(base_path.resolve())
+    cached = _TRADE_DATE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    daily_cache_path = base_path / "daily_cache"
+    dates: set[str] = set()
+    for path in sorted(daily_cache_path.glob("*/daily.csv")):
+        trade_date = path.parent.name
+        if len(trade_date) == 8 and trade_date.isdigit():
+            dates.add(trade_date)
+    ordered = sorted(dates)
+    _TRADE_DATE_CACHE[cache_key] = ordered
+    return ordered
+
+
+def trade_day_age(base_path: Path, current_date: str, source_date: str) -> int | None:
+    trade_dates = known_trade_dates_from_daily_cache(base_path)
+    if current_date not in trade_dates or source_date not in trade_dates:
+        return None
+    current_index = trade_dates.index(current_date)
+    source_index = trade_dates.index(source_date)
+    if source_index > current_index:
+        return None
+    return current_index - source_index
 
 
 def latest_manual_position_snapshot_path(base_path: Path, trade_date: str) -> Path | None:
