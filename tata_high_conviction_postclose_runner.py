@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 import tata_high_conviction_daily as daily
+import tata_high_conviction_fangtang_notify as fangtang_notify
 from tata_high_conviction_contracts import HighConvictionContractError
 from tata_high_conviction_contracts import validate_no_trading_payload
 from yoga_three_line_contracts import append_jsonl
@@ -209,11 +210,16 @@ def write_payload(payload: JsonObject) -> JsonObject:
     trade_date = str(payload["trade_date"])
     dated_path = TRACK_PATH / f"high_conviction_daily_run_{trade_date}.json"
     latest_path = TRACK_PATH / "high_conviction_daily_run_latest.json"
-    log_path = LOG_PATH / "high_conviction_daily_runner.jsonl"
     write_json(dated_path, payload)
     write_json(latest_path, payload)
+    return {"dated": str(dated_path), "latest": str(latest_path)}
+
+
+def append_runner_log(payload: JsonObject) -> str:
+    validate_no_trading_payload(payload)
+    log_path = LOG_PATH / "high_conviction_daily_runner.jsonl"
     append_jsonl(log_path, payload)
-    return {"dated": str(dated_path), "latest": str(latest_path), "log": str(log_path)}
+    return str(log_path)
 
 
 def write_log_only(payload: JsonObject) -> JsonObject:
@@ -223,12 +229,64 @@ def write_log_only(payload: JsonObject) -> JsonObject:
     return {"log": str(log_path)}
 
 
+def notification_failure_state(exc: Exception) -> str:
+    if isinstance(exc, HighConvictionContractError):
+        return "contract_validation_failed"
+    return "notification_exception"
+
+
+def attach_notification_result(payload: JsonObject, notification_payload: JsonObject) -> JsonObject:
+    message = notification_payload.get("message") if isinstance(notification_payload.get("message"), dict) else {}
+    payload["notification"] = {
+        "channel": "fangtang",
+        "notification_only": True,
+        "delivery_state": notification_payload.get("notification_delivery_state"),
+        "artifact_path": notification_payload.get("written_paths", {}).get("dated")
+        if isinstance(notification_payload.get("written_paths"), dict)
+        else None,
+        "title": message.get("title"),
+    }
+    summary = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
+    summary["notification_delivery_state"] = notification_payload.get("notification_delivery_state")
+    payload["summary"] = summary
+    validate_no_trading_payload(payload)
+    return payload
+
+
+def attach_notification_failure(payload: JsonObject, exc: Exception) -> JsonObject:
+    payload["notification"] = {
+        "channel": "fangtang",
+        "notification_only": True,
+        "delivery_state": "send_failed",
+        "failure_reason": notification_failure_state(exc),
+        "failure_detail": f"{type(exc).__name__}: {exc}",
+    }
+    summary = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
+    summary["notification_delivery_state"] = "send_failed"
+    payload["summary"] = summary
+    validate_no_trading_payload(payload)
+    return payload
+
+
+def run_notification(trade_date: str) -> JsonObject:
+    return fangtang_notify.run_cli_payload(trade_date, True, True, fangtang_notify.fangtang_notify)
+
+
 def run_and_write(requested_date: str, now_provider: NowProvider) -> JsonObject:
     start_time = now_provider()
     started_at = start_time.isoformat(timespec="seconds")
     try:
         payload = build_payload(requested_date, True, now_provider)
-        payload["written_paths"] = write_payload(payload)
+        written_paths = write_payload(payload)
+        trade_date = str(payload["trade_date"])
+        try:
+            notification_payload = run_notification(trade_date)
+            payload = attach_notification_result(payload, notification_payload)
+        except (HighConvictionContractError, RuntimeError, TypeError, ValueError, KeyError, json.JSONDecodeError, OSError) as exc:
+            payload = attach_notification_failure(payload, exc)
+        written_paths = write_payload(payload)
+        written_paths["log"] = append_runner_log(payload)
+        payload["written_paths"] = written_paths
         return payload
     except HighConvictionPostcloseRunnerError as exc:
         trade_date = resolve_requested_date(requested_date, start_time)

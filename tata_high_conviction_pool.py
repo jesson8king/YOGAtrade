@@ -16,13 +16,16 @@ from typing import Any, Sequence
 
 BASE_PATH = Path(os.environ.get("YOGA_BASE_PATH", Path(__file__).resolve().parent))
 TRACK_PATH = BASE_PATH / "track"
-SCHEMA_VERSION = "tata_high_conviction_pool_v1"
+SCHEMA_VERSION = "tata_high_conviction_pool_v2"
 PROJECT_NAME = "TATA High-Conviction Engine"
 REGISTRY_SCHEMA_VERSION = "tata_high_conviction_candidate_registry_v1"
-SCORECARD_SCHEMA_VERSION = "tata_signal_family_scorecard_v1"
+SCORECARD_SCHEMA_VERSION = "tata_signal_family_scorecard_v2"
 MAX_POOL_SIZE = 2
-MIN_CLEAN_CORE_FAMILY_COUNT = 2
-MIN_AGGREGATE_SCORE = 80.0
+# v2: entry requires at least one scorecard-eligible family GROUP (kpl_lock_king
+# and three_line are one group due to 100% candidate overlap). Ranking uses the
+# sum of best historical hit_3pct rate per eligible group, replacing the
+# engineering aggregate_score which was permanently 0 under family blockers.
+MIN_ELIGIBLE_FAMILY_GROUPS = 1
 
 sys.path.insert(0, str(BASE_PATH))
 
@@ -100,59 +103,85 @@ def family_status_by_id(scorecard: JsonObject) -> dict[str, JsonObject]:
     return {str(item.get("family_id")): item for item in families if isinstance(item, dict)}
 
 
-def candidate_gate_reasons(candidate: JsonObject, families: dict[str, JsonObject]) -> list[str]:
-    reasons: list[str] = []
-    clean_families = candidate.get("clean_core_source_families")
-    if not isinstance(clean_families, list):
-        reasons.append("clean_core_source_families_missing")
-        clean_families = []
-    if len(clean_families) < MIN_CLEAN_CORE_FAMILY_COUNT:
-        reasons.append(f"clean_core_family_count_below_threshold:{len(clean_families)}<{MIN_CLEAN_CORE_FAMILY_COUNT}")
-    aggregate_score = float(candidate.get("aggregate_score") or 0.0)
-    if aggregate_score < MIN_AGGREGATE_SCORE:
-        reasons.append(f"aggregate_score_below_threshold:{aggregate_score}<{MIN_AGGREGATE_SCORE}")
-    if candidate.get("pool_eligible") is not True:
-        reasons.append("registry_pool_eligible_false")
-    candidate_blockers = candidate.get("blockers") if isinstance(candidate.get("blockers"), list) else []
-    if candidate_blockers:
-        reasons.append("candidate_blockers_present")
-    for family_id in clean_families:
+def eligible_family_info(candidate: JsonObject, families: dict[str, JsonObject]) -> list[JsonObject]:
+    info: list[JsonObject] = []
+    source_families = candidate.get("source_families") if isinstance(candidate.get("source_families"), list) else []
+    for family_id in source_families:
         family = families.get(str(family_id))
         if not isinstance(family, dict):
-            reasons.append(f"family_missing_in_scorecard:{family_id}")
             continue
         if family.get("readiness_status") != "eligible_for_conviction_input":
-            reasons.append(f"family_not_eligible:{family_id}")
-        blockers = family.get("blockers") if isinstance(family.get("blockers"), list) else []
-        if blockers:
-            reasons.append(f"family_blockers_present:{family_id}")
-    return sorted(set(reasons))
+            continue
+        performance = (
+            family.get("prediction_performance") if isinstance(family.get("prediction_performance"), dict) else {}
+        )
+        info.append(
+            {
+                "family_id": str(family_id),
+                "family_group": str(family.get("family_group") or family_id),
+                "hit_3pct_t1_t2_rate": performance.get("hit_3pct_t1_t2_rate"),
+                "stop_2pct_t1_t2_rate": performance.get("stop_2pct_t1_t2_rate"),
+                "sample_count": performance.get("sample_count"),
+            }
+        )
+    return info
+
+
+def conviction_score(info: list[JsonObject]) -> float:
+    best_by_group: dict[str, float] = {}
+    for item in info:
+        group = str(item.get("family_group"))
+        rate = float(item.get("hit_3pct_t1_t2_rate") or 0.0)
+        if rate > best_by_group.get(group, -1.0):
+            best_by_group[group] = rate
+    return round(sum(best_by_group.values()), 4)
 
 
 def build_pool_candidates(registry: JsonObject, scorecard: JsonObject) -> tuple[list[JsonObject], list[JsonObject]]:
     families = family_status_by_id(scorecard)
-    selected: list[JsonObject] = []
-    rejected: list[JsonObject] = []
     candidates = registry.get("candidates") if isinstance(registry.get("candidates"), list) else []
-    sorted_candidates = sorted(candidates, key=lambda item: float(item.get("aggregate_score") or 0.0), reverse=True)
-    for candidate in sorted_candidates:
+    records: list[JsonObject] = []
+    for candidate in candidates:
         if not isinstance(candidate, dict):
             continue
-        reasons = candidate_gate_reasons(candidate, families)
-        record = {
-            "code": candidate.get("code"),
-            "ts_code": candidate.get("ts_code"),
-            "name": candidate.get("name"),
-            "clean_core_source_families": candidate.get("clean_core_source_families", []),
-            "aggregate_score": candidate.get("aggregate_score"),
-            "gate_reasons": reasons,
-            "source_evidence_paths": candidate.get("evidence_paths", []),
-            "read_only": True,
-            "manual_decision_only": True,
-            "auto_trade_eligible": False,
-            "trading_chain_connected": False,
-        }
-        if reasons:
+        info = eligible_family_info(candidate, families)
+        groups = sorted({str(item.get("family_group")) for item in info})
+        score = conviction_score(info)
+        reasons: list[str] = []
+        if len(groups) < MIN_ELIGIBLE_FAMILY_GROUPS:
+            reasons.append(
+                f"eligible_family_group_count_below_threshold:{len(groups)}<{MIN_ELIGIBLE_FAMILY_GROUPS}"
+            )
+        records.append(
+            {
+                "code": candidate.get("code"),
+                "ts_code": candidate.get("ts_code"),
+                "name": candidate.get("name"),
+                "source_families": candidate.get("source_families", []),
+                "eligible_families": info,
+                "eligible_family_groups": groups,
+                "conviction_score": score,
+                "conviction_score_semantics": "sum_of_best_rolling_hit_3pct_rate_per_eligible_family_group",
+                "legacy_aggregate_score": candidate.get("aggregate_score"),
+                "gate_reasons": sorted(set(reasons)),
+                "source_evidence_paths": candidate.get("evidence_paths", []),
+                "read_only": True,
+                "manual_decision_only": True,
+                "auto_trade_eligible": False,
+                "trading_chain_connected": False,
+            }
+        )
+    records.sort(
+        key=lambda item: (
+            -float(item.get("conviction_score") or 0.0),
+            -sum(int(fam.get("sample_count") or 0) for fam in item.get("eligible_families", [])),
+            str(item.get("code", "")),
+        )
+    )
+    selected: list[JsonObject] = []
+    rejected: list[JsonObject] = []
+    for record in records:
+        if record["gate_reasons"]:
             rejected.append(record)
             continue
         if len(selected) < MAX_POOL_SIZE:
@@ -204,9 +233,10 @@ def build_payload(trade_date: str) -> JsonObject:
         },
         "gate_policy": {
             "max_pool_size": MAX_POOL_SIZE,
-            "min_clean_core_family_count": MIN_CLEAN_CORE_FAMILY_COUNT,
-            "min_aggregate_score": MIN_AGGREGATE_SCORE,
-            "requires_registry_pool_eligible": True,
+            "min_eligible_family_groups": MIN_ELIGIBLE_FAMILY_GROUPS,
+            "family_eligibility_source": "scorecard_rolling_truth_gate",
+            "ranking": "sum_of_best_rolling_hit_3pct_rate_per_eligible_family_group",
+            "gate_calibration_basis": "174_resolved_truth_samples_20260528_20260609",
             "requires_scorecard_family_eligible": True,
             "prediction_success_claimed": False,
         },

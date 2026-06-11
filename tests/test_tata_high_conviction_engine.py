@@ -50,6 +50,7 @@ class HighConvictionTempBase:
             "runner_track": postclose_runner.TRACK_PATH,
             "runner_log": postclose_runner.LOG_PATH,
             "runner_daily_build_payload": postclose_runner.daily.build_payload,
+            "runner_run_notification": postclose_runner.run_notification,
         }
         registry.BASE_PATH = self.base_path
         registry.TRACK_PATH = self.track_path
@@ -68,6 +69,18 @@ class HighConvictionTempBase:
         postclose_runner.BASE_PATH = self.base_path
         postclose_runner.TRACK_PATH = self.track_path
         postclose_runner.LOG_PATH = self.base_path / "logs"
+
+        # Default to a stub so no test ever sends a real Fangtang push;
+        # individual tests override with their own fakes when needed.
+        def stub_run_notification(trade_date: str) -> dict[str, object]:
+            return {
+                "trade_date": trade_date,
+                "notification_delivery_state": "dry_run_not_sent",
+                "written_paths": {},
+                "message": {"title": "stub"},
+            }
+
+        postclose_runner.run_notification = stub_run_notification
 
     def cleanup(self) -> None:
         registry.BASE_PATH = self.originals["registry_base"]
@@ -88,6 +101,7 @@ class HighConvictionTempBase:
         postclose_runner.TRACK_PATH = self.originals["runner_track"]
         postclose_runner.LOG_PATH = self.originals["runner_log"]
         postclose_runner.daily.build_payload = self.originals["runner_daily_build_payload"]
+        postclose_runner.run_notification = self.originals["runner_run_notification"]
         self.tempdir.cleanup()
 
 
@@ -199,7 +213,61 @@ class TestTataHighConvictionTruthResolver(unittest.TestCase):
 
         self.assertEqual(payload["summary"]["registry_validation_status"], "ok")
         self.assertEqual(payload["summary"]["empty_pool_count"], 1)
+        self.assertEqual(payload["summary"]["candidate_row_count"], 0)
         self.assertEqual(payload["rows"][0]["truth_status"], "empty_pool")
+
+    def test_all_registry_candidates_resolved_with_in_pool_flag(self) -> None:
+        write_json(
+            self.tmp.track_path / "high_conviction_candidate_registry_20260609.json",
+            {
+                "schema_version": "tata_high_conviction_candidate_registry_v1",
+                "trade_date": "20260609",
+                "candidates": [
+                    {"ts_code": "600000.SH", "code": "600000", "name": "甲", "source_families": ["three_line"]},
+                    {"ts_code": "000001.SZ", "code": "000001", "name": "乙", "source_families": ["hunter_v2", "kpl_lock_king"]},
+                ],
+                "high_conviction_pool": [
+                    {"ts_code": "600000.SH", "code": "600000", "name": "甲"},
+                ],
+            },
+        )
+        daily_rows = {
+            "20260610": [
+                "ts_code,open,high,low,close,pre_close",
+                "600000.SH,10.0,10.5,9.9,10.2,9.8",
+                "000001.SZ,20.0,20.4,19.3,19.5,19.9",
+            ],
+            "20260611": [
+                "ts_code,open,high,low,close,pre_close",
+                "600000.SH,10.2,10.6,10.0,10.4,10.2",
+                "000001.SZ,19.5,19.8,19.0,19.2,19.5",
+            ],
+        }
+        for trade_date, lines in daily_rows.items():
+            csv_path = self.tmp.daily_cache_path / trade_date / "daily.csv"
+            csv_path.parent.mkdir(parents=True, exist_ok=True)
+            csv_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        payload = truth_resolver.build_payload("20260609")
+
+        summary = payload["summary"]
+        self.assertEqual(summary["registry_validation_status"], "ok")
+        self.assertEqual(summary["candidate_row_count"], 2)
+        self.assertEqual(summary["in_pool_row_count"], 1)
+        self.assertEqual(summary["pool_candidate_count"], 1)
+        self.assertEqual(summary["empty_pool_count"], 0)
+        self.assertEqual(summary["resolved_count"], 2)
+        rows_by_code = {row["ts_code"]: row for row in payload["rows"]}
+        self.assertEqual(len(rows_by_code), 2)
+        self.assertTrue(rows_by_code["600000.SH"]["in_pool"])
+        self.assertFalse(rows_by_code["000001.SZ"]["in_pool"])
+        self.assertEqual(rows_by_code["600000.SH"]["t1_high_pct"], 5.0)
+        self.assertTrue(rows_by_code["600000.SH"]["hit_3pct_t1_t2"])
+        self.assertTrue(rows_by_code["600000.SH"]["hit_5pct_t1_t2"])
+        self.assertFalse(rows_by_code["600000.SH"]["stop_2pct_t1_t2"])
+        self.assertFalse(rows_by_code["000001.SZ"]["hit_3pct_t1_t2"])
+        self.assertTrue(rows_by_code["000001.SZ"]["stop_2pct_t1_t2"])
+        self.assertEqual(rows_by_code["000001.SZ"]["source_families"], ["hunter_v2", "kpl_lock_king"])
 
 
 class TestTataHighConvictionContract(unittest.TestCase):
@@ -268,19 +336,25 @@ class TestTataHighConvictionPool(unittest.TestCase):
             },
         )
 
-    def write_scorecard(self, family_statuses: dict[str, str]) -> None:
+    def write_scorecard(self, family_statuses: dict[str, str], hit_rates: dict[str, float] | None = None) -> None:
         families = [
             {
                 "family_id": family_id,
+                "family_group": family_id,
                 "readiness_status": readiness_status,
-                "blockers": [] if readiness_status == "eligible_for_conviction_input" else ["blocked"],
+                "prediction_performance": {
+                    "status": "rolling_truth_resolved",
+                    "sample_count": 40,
+                    "hit_3pct_t1_t2_rate": (hit_rates or {}).get(family_id, 0.6),
+                    "stop_2pct_t1_t2_rate": 0.5,
+                },
             }
             for family_id, readiness_status in family_statuses.items()
         ]
         write_json(
             self.tmp.track_path / "signal_family_scorecard_20260609.json",
             {
-                "schema_version": "tata_signal_family_scorecard_v1",
+                "schema_version": "tata_signal_family_scorecard_v2",
                 "trade_date": "20260609",
                 "families": families,
             },
@@ -291,9 +365,10 @@ class TestTataHighConvictionPool(unittest.TestCase):
             "code": code,
             "ts_code": f"{code}.SH",
             "name": code,
-            "clean_core_source_families": ["family_a", "family_b"],
+            "source_families": ["family_a", "family_b"],
+            "clean_core_source_families": [],
             "aggregate_score": score,
-            "pool_eligible": True,
+            "pool_eligible": False,
             "blockers": [],
             "evidence_paths": [],
         }
@@ -325,11 +400,11 @@ class TestTataHighConvictionPool(unittest.TestCase):
         self.assertEqual([item["code"] for item in payload["high_conviction_pool"]], ["600001", "600002"])
         self.assertEqual(payload["rejected_candidates"][0]["gate_reasons"], ["pool_size_limit_reached"])
 
-    def test_family_blocker_rejects_candidate(self) -> None:
+    def test_candidate_without_eligible_family_group_is_rejected(self) -> None:
         self.write_registry([self.clean_candidate("600001", 95.0)])
         self.write_scorecard(
             {
-                "family_a": "eligible_for_conviction_input",
+                "family_a": "not_ready_for_high_conviction_pool",
                 "family_b": "not_ready_for_high_conviction_pool",
             }
         )
@@ -337,8 +412,41 @@ class TestTataHighConvictionPool(unittest.TestCase):
         payload = pool.build_payload("20260609")
 
         self.assertEqual(payload["summary"]["high_conviction_pool_count"], 0)
-        self.assertIn("family_not_eligible:family_b", payload["rejected_candidates"][0]["gate_reasons"])
-        self.assertIn("family_blockers_present:family_b", payload["rejected_candidates"][0]["gate_reasons"])
+        self.assertIn(
+            "eligible_family_group_count_below_threshold:0<1",
+            payload["rejected_candidates"][0]["gate_reasons"],
+        )
+
+    def test_one_eligible_family_group_admits_and_ranks_by_hit_rate(self) -> None:
+        self.write_registry(
+            [
+                self.clean_candidate("600001", 0.0),
+                {
+                    "code": "600002",
+                    "ts_code": "600002.SH",
+                    "name": "600002",
+                    "source_families": ["family_b"],
+                    "aggregate_score": 0.0,
+                    "evidence_paths": [],
+                },
+            ]
+        )
+        self.write_scorecard(
+            {
+                "family_a": "not_ready_for_high_conviction_pool",
+                "family_b": "eligible_for_conviction_input",
+            },
+            hit_rates={"family_b": 0.73},
+        )
+
+        payload = pool.build_payload("20260609")
+
+        self.assertEqual(payload["summary"]["high_conviction_pool_count"], 2)
+        codes = {item["code"] for item in payload["high_conviction_pool"]}
+        self.assertEqual(codes, {"600001", "600002"})
+        for item in payload["high_conviction_pool"]:
+            self.assertEqual(item["conviction_score"], 0.73)
+            self.assertEqual(item["eligible_family_groups"], ["family_b"])
 
 
 class TestTataHighConvictionDaily(unittest.TestCase):
@@ -371,7 +479,7 @@ class TestTataHighConvictionDaily(unittest.TestCase):
                 "summary": {"high_conviction_pool_count": 0},
             },
             "truth": {
-                "schema_version": "tata_high_conviction_truth_resolver_v1",
+                "schema_version": "tata_high_conviction_truth_resolver_v2",
                 "signal_date": "20260609",
                 "read_only": True,
                 "manual_decision_only": True,
@@ -381,6 +489,8 @@ class TestTataHighConvictionDaily(unittest.TestCase):
                     "registry_validation_status": "ok",
                     "registry_candidate_count": 0,
                     "pool_candidate_count": 0,
+                    "candidate_row_count": 0,
+                    "in_pool_row_count": 0,
                     "empty_pool_count": 1,
                     "status_counts": {"empty_pool": 1},
                     "prediction_success_claimed": False,
@@ -388,7 +498,7 @@ class TestTataHighConvictionDaily(unittest.TestCase):
                 "rows": [{"truth_status": "empty_pool", "prediction_success_claimed": False}],
             },
             "scorecard": {
-                "schema_version": "tata_signal_family_scorecard_v1",
+                "schema_version": "tata_signal_family_scorecard_v2",
                 "trade_date": "20260609",
                 "read_only": True,
                 "manual_decision_only": True,
@@ -399,7 +509,7 @@ class TestTataHighConvictionDaily(unittest.TestCase):
                 "families": [],
             },
             "pool": {
-                "schema_version": "tata_high_conviction_pool_v1",
+                "schema_version": "tata_high_conviction_pool_v2",
                 "trade_date": "20260609",
                 "read_only": True,
                 "manual_decision_only": True,
@@ -437,6 +547,69 @@ class TestTataHighConvictionDaily(unittest.TestCase):
         self.assertEqual(payload["summary"]["truth_status_counts"], {"empty_pool": 1})
         self.assertEqual(payload["summary"]["failed_check_count"], 0)
         contracts.validate_no_trading_payload(payload)
+
+    def test_daily_write_chain_backfills_previous_truth(self) -> None:
+        write_json(
+            self.tmp.track_path / "catalyst_walk_forward_latest.json",
+            {
+                "summary": {
+                    "ready_count": 0,
+                    "live_date_count": 0,
+                    "hit_3pct_t2_rate": None,
+                    "stop_3pct_t2_rate": None,
+                },
+                "acceptance_thresholds": {"min_ready_samples": 20, "min_live_dates": 8},
+            },
+        )
+        write_json(
+            self.tmp.track_path / "high_conviction_candidate_registry_20260605.json",
+            {
+                "schema_version": "tata_high_conviction_candidate_registry_v1",
+                "trade_date": "20260605",
+                "candidates": [
+                    {"ts_code": "600000.SH", "code": "600000", "name": "甲", "source_families": ["three_line"]},
+                ],
+                "high_conviction_pool": [],
+            },
+        )
+        daily_rows = {
+            "20260608": [
+                "ts_code,open,high,low,close,pre_close",
+                "600000.SH,10.0,10.5,9.9,10.2,9.8",
+            ],
+            "20260609": [
+                "ts_code,open,high,low,close,pre_close",
+                "600000.SH,10.2,10.6,10.0,10.4,10.2",
+            ],
+        }
+        for trade_date, lines in daily_rows.items():
+            csv_path = self.tmp.daily_cache_path / trade_date / "daily.csv"
+            csv_path.parent.mkdir(parents=True, exist_ok=True)
+            csv_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        payload = daily.build_payload("20260609", True)
+
+        self.assertEqual(
+            payload["truth_backfill"],
+            [
+                {
+                    "signal_date": "20260605",
+                    "candidate_row_count": 1,
+                    "resolved_count": 1,
+                    "pending_count": 0,
+                    "missing_data_count": 0,
+                }
+            ],
+        )
+        backfilled = json.loads(
+            (self.tmp.track_path / "high_conviction_truth_resolution_20260605.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(backfilled["rows"][0]["truth_status"], "resolved")
+        self.assertTrue(backfilled["rows"][0]["hit_3pct_t1_t2"])
+        latest = json.loads(
+            (self.tmp.track_path / "high_conviction_truth_resolution_latest.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(latest["signal_date"], "20260609")
 
     def test_daily_existing_artifact_acceptance_fails_when_registry_missing(self) -> None:
         payload = daily.build_payload("20260609", False)
@@ -508,6 +681,44 @@ class TestTataHighConvictionDaily(unittest.TestCase):
         failed_checks = [check["name"] for check in payload["checks"] if check["passed"] is not True]
         self.assertEqual(failed_checks, ["truth_empty_pool_semantics_when_pool_empty"])
 
+    def test_daily_pool_empty_with_resolved_candidates_passes(self) -> None:
+        payloads = self.valid_daily_payloads()
+        truth_summary = payloads["truth"]["summary"]
+        self.assertIsInstance(truth_summary, dict)
+        truth_summary["registry_candidate_count"] = 2
+        truth_summary["candidate_row_count"] = 2
+        truth_summary["in_pool_row_count"] = 0
+        truth_summary["empty_pool_count"] = 0
+        truth_summary["resolved_count"] = 2
+        truth_summary["status_counts"] = {"resolved": 2}
+        payloads["truth"]["rows"] = [
+            {"truth_status": "resolved", "in_pool": False, "prediction_success_claimed": False},
+            {"truth_status": "resolved", "in_pool": False, "prediction_success_claimed": False},
+        ]
+        self.write_daily_payloads(payloads)
+
+        payload = daily.build_payload("20260609", False)
+
+        self.assertEqual(payload["summary"]["acceptance_status"], "PASS_EMPTY_POOL")
+        self.assertEqual(payload["summary"]["failed_check_count"], 0)
+        self.assertEqual(payload["summary"]["truth_candidate_row_count"], 2)
+
+    def test_daily_fails_when_truth_does_not_cover_all_candidates(self) -> None:
+        payloads = self.valid_daily_payloads()
+        truth_summary = payloads["truth"]["summary"]
+        self.assertIsInstance(truth_summary, dict)
+        truth_summary["registry_candidate_count"] = 3
+        truth_summary["candidate_row_count"] = 1
+        truth_summary["empty_pool_count"] = 0
+        truth_summary["status_counts"] = {"resolved": 1}
+        self.write_daily_payloads(payloads)
+
+        payload = daily.build_payload("20260609", False)
+
+        self.assertEqual(payload["summary"]["acceptance_status"], "FAIL")
+        failed_checks = [check["name"] for check in payload["checks"] if check["passed"] is not True]
+        self.assertIn("truth_covers_all_registry_candidates", failed_checks)
+
     def test_daily_fails_on_nested_prediction_success_claim(self) -> None:
         payloads = self.valid_daily_payloads()
         payloads["scorecard"]["families"] = [{"prediction_success_claimed": True}]
@@ -549,7 +760,6 @@ class TestTataHighConvictionPostcloseRunner(unittest.TestCase):
         self.assertEqual(payload["summary"]["acceptance_status"], "PASS_EMPTY_POOL")
         self.assertTrue(Path(written_paths["dated"]).exists())
         self.assertTrue(Path(written_paths["latest"]).exists())
-        self.assertTrue(Path(written_paths["log"]).exists())
         contracts.validate_no_trading_payload(payload)
 
     def test_postclose_runner_daily_fail_becomes_run_fail(self) -> None:
@@ -656,6 +866,84 @@ class TestTataHighConvictionPostcloseRunner(unittest.TestCase):
 
         self.assertEqual(payload["summary"]["runner_status"], "RUN_OK")
         self.assertEqual(payload["summary"]["acceptance_status"], "PASS_EMPTY_POOL")
+
+    def test_postclose_runner_sends_fangtang_and_records_result(self) -> None:
+        def unsafe_time() -> dt.datetime:
+            return dt.datetime(2026, 6, 9, 21, 6, 0)
+
+        write_json(
+            self.tmp.track_path / "catalyst_walk_forward_latest.json",
+            {
+                "summary": {
+                    "ready_count": 0,
+                    "live_date_count": 0,
+                    "hit_3pct_t2_rate": None,
+                    "stop_3pct_t2_rate": None,
+                },
+                "acceptance_thresholds": {"min_ready_samples": 20, "min_live_dates": 8},
+            },
+        )
+
+        def fake_run_notification(trade_date: str) -> dict[str, object]:
+            write_json(
+                self.tmp.track_path / f"high_conviction_fangtang_notification_{trade_date}.json",
+                {
+                    "trade_date": trade_date,
+                    "notification_delivery_state": "sent",
+                    "written_paths": {
+                        "dated": str(self.tmp.track_path / f"high_conviction_fangtang_notification_{trade_date}.json"),
+                    },
+                    "message": {"title": "notify"},
+                },
+            )
+            return {
+                "trade_date": trade_date,
+                "notification_delivery_state": "sent",
+                "written_paths": {
+                    "dated": str(self.tmp.track_path / f"high_conviction_fangtang_notification_{trade_date}.json"),
+                },
+                "message": {"title": "notify"},
+            }
+
+        postclose_runner.run_notification = fake_run_notification
+
+        payload = postclose_runner.run_and_write("20260609", unsafe_time)
+
+        self.assertEqual(payload["summary"]["runner_status"], "RUN_OK")
+        self.assertEqual(payload["summary"]["notification_delivery_state"], "sent")
+        self.assertEqual(payload["notification"]["delivery_state"], "sent")
+        self.assertTrue(Path(payload["written_paths"]["dated"]).exists())
+        self.assertTrue(Path(payload["written_paths"]["log"]).exists())
+
+    def test_postclose_runner_notification_failure_does_not_hide_run_result(self) -> None:
+        def unsafe_time() -> dt.datetime:
+            return dt.datetime(2026, 6, 9, 21, 6, 0)
+
+        write_json(
+            self.tmp.track_path / "catalyst_walk_forward_latest.json",
+            {
+                "summary": {
+                    "ready_count": 0,
+                    "live_date_count": 0,
+                    "hit_3pct_t2_rate": None,
+                    "stop_3pct_t2_rate": None,
+                },
+                "acceptance_thresholds": {"min_ready_samples": 20, "min_live_dates": 8},
+            },
+        )
+
+        def broken_run_notification(trade_date: str) -> dict[str, object]:
+            raise OSError(f"notify failed for {trade_date}")
+
+        postclose_runner.run_notification = broken_run_notification
+
+        payload = postclose_runner.run_and_write("20260609", unsafe_time)
+
+        self.assertEqual(payload["summary"]["runner_status"], "RUN_OK")
+        self.assertEqual(payload["summary"]["notification_delivery_state"], "send_failed")
+        self.assertEqual(payload["notification"]["failure_reason"], "notification_exception")
+        self.assertTrue(Path(payload["written_paths"]["dated"]).exists())
+        self.assertTrue(Path(payload["written_paths"]["log"]).exists())
 
 
 class TestTataHighConvictionFangtangNotify(unittest.TestCase):

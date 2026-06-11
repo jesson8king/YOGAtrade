@@ -7,12 +7,16 @@
 
     <key>ProgramArguments</key>
     <array>
-        <string>/bin/bash</string>
-        <string>/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base/deploy/high_conviction_daily_launchd/run_high_conviction_daily.sh</string>
+        <string>/Users/guard-pig/Documents/YOGA_SYSTEM/.venv/bin/python</string>
+        <string>/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base/tata_high_conviction_postclose_runner.py</string>
+        <string>build</string>
+        <string>--date</string>
+        <string>today</string>
+        <string>--write</string>
     </array>
 
     <key>WorkingDirectory</key>
-    <string>/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base</string>
+    <string>/Users/guard-pig</string>
 
     <key>EnvironmentVariables</key>
     <dict>

@@ -253,6 +253,39 @@ def build_chain(base_path: Path, target_date: str) -> dict[str, object]:
             (python, script_name, "build", "--date", target_date, "--write"),
         )
 
+    # Runner catches its own failures (RUN_FAIL artifact + fangtang notify),
+    # so a high-conviction problem never blocks the board chain.
+    run_step(
+        base_path,
+        "high_conviction_postclose_runner",
+        (
+            python,
+            "tata_high_conviction_postclose_runner.py",
+            "build",
+            "--date",
+            target_date,
+            "--write",
+        ),
+    )
+    run_step(
+        base_path,
+        "tata_daily_brief",
+        (python, "tata_daily_brief.py", "build", "--date", target_date, "--write"),
+    )
+    run_step(
+        base_path,
+        "tata_daily_brief_fangtang_notify",
+        (
+            python,
+            "tata_daily_brief_fangtang_notify.py",
+            "build",
+            "--date",
+            target_date,
+            "--write",
+            "--send",
+        ),
+    )
+
     track_path = base_path / "track" / "tata_v1"
     acceptance = json.loads(
         (track_path / f"tata_phase11_manual_review_board_acceptance_{target_date}.json").read_text(encoding="utf-8")
@@ -268,9 +301,21 @@ def build_chain(base_path: Path, target_date: str) -> dict[str, object]:
     checks_all_pass = isinstance(checks, list) and all(
         isinstance(item, dict) and item.get("passed") is True for item in checks
     )
+
+    hc_run_path = base_path / "track" / f"high_conviction_daily_run_{target_date}.json"
+    hc_summary: dict[str, object] = {}
+    if hc_run_path.exists():
+        hc_run = json.loads(hc_run_path.read_text(encoding="utf-8"))
+        if isinstance(hc_run, dict) and isinstance(hc_run.get("summary"), dict):
+            hc_summary = hc_run["summary"]
+
     return {
         "date": target_date,
         "phase3_dates": phase3_dates,
+        "high_conviction_runner_status": str(hc_summary.get("runner_status", "RUN_ARTIFACT_MISSING")),
+        "high_conviction_acceptance_status": str(hc_summary.get("acceptance_status", "")),
+        "high_conviction_pool_count": hc_summary.get("high_conviction_pool_count"),
+        "high_conviction_run_json": str(hc_run_path),
         "phase11_acceptance_overall": acceptance.get("overall_status", ""),
         "phase11_acceptance_checks_all_pass": checks_all_pass,
         "board_summary": board.get("summary", {}),
@@ -281,6 +326,8 @@ def build_chain(base_path: Path, target_date: str) -> dict[str, object]:
         "report_export_json": str(track_path / f"tata_phase11_manual_review_report_export_{target_date}.json"),
         "report_export_md": str(track_path / f"tata_phase11_manual_review_report_export_{target_date}.md"),
         "report_export_csv": str(track_path / f"tata_phase11_manual_review_report_export_{target_date}.csv"),
+        "daily_brief_json": str(track_path / f"tata_daily_brief_{target_date}.json"),
+        "daily_brief_md": str(track_path / f"tata_daily_brief_{target_date}.md"),
     }
 
 

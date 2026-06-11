@@ -17,9 +17,22 @@ from typing import Any, Sequence
 BASE_PATH = Path(os.environ.get("YOGA_BASE_PATH", Path(__file__).resolve().parent))
 TRACK_PATH = BASE_PATH / "track"
 KAIPANLA_TRACK_PATH = TRACK_PATH / "kaipanla"
-SCHEMA_VERSION = "tata_signal_family_scorecard_v1"
+SCHEMA_VERSION = "tata_signal_family_scorecard_v2"
 PROJECT_NAME = "TATA High-Conviction Engine"
 ENGINEERING_READY_THRESHOLD = 80.0
+# v2: family eligibility is decided by rolling truth performance, calibrated on
+# 174 resolved samples (20260528~20260609). Stop rates are reported but not
+# gated: every family sits near 50% close-based / 75% touch-based stop_2pct,
+# so a stop gate would block all families regardless of hit quality.
+TRUTH_WINDOW_TRADE_DATES = 60
+MIN_FAMILY_TRUTH_SAMPLES = 30
+MIN_FAMILY_HIT3_RATE = 0.55
+DEMOTION_RECENT_SAMPLES = 30
+DEMOTION_MIN_HIT3_RATE = 0.40
+# kpl_lock_king and three_line adjudicate the same candidate list (100%
+# structural overlap in truth data), so they count as one family group.
+FAMILY_GROUPS = {"kpl_lock_king": "kpl_three_line", "three_line": "kpl_three_line"}
+SUPPORT_ONLY_FAMILIES = {"accelerated_evolution"}
 
 sys.path.insert(0, str(BASE_PATH))
 
@@ -103,6 +116,96 @@ def pct(value: object) -> float | None:
     if number is None:
         return None
     return round(number, 4)
+
+
+def rolling_family_truth_stats(trade_date: str) -> dict[str, JsonObject]:
+    dated_paths: list[tuple[str, Path]] = []
+    for path in sorted(TRACK_PATH.glob("high_conviction_truth_resolution_*.json")):
+        match = re.fullmatch(r"high_conviction_truth_resolution_(\d{8})\.json", path.name)
+        if match and match.group(1) < trade_date:
+            dated_paths.append((match.group(1), path))
+    samples: dict[str, list[JsonObject]] = {}
+    for _, path in dated_paths[-TRUTH_WINDOW_TRADE_DATES:]:
+        payload = read_json(path)
+        rows = payload.get("rows") if isinstance(payload.get("rows"), list) else []
+        for row in rows:
+            if not isinstance(row, dict) or row.get("truth_status") != "resolved":
+                continue
+            families = row.get("source_families") if isinstance(row.get("source_families"), list) else []
+            for family in families:
+                samples.setdefault(str(family), []).append(row)
+
+    def rate(rows: list[JsonObject], key: str) -> float | None:
+        if not rows:
+            return None
+        return round(sum(1 for row in rows if bool(row.get(key))) / len(rows), 4)
+
+    stats: dict[str, JsonObject] = {}
+    for family, rows in samples.items():
+        recent = rows[-DEMOTION_RECENT_SAMPLES:]
+        stats[family] = {
+            "sample_count": len(rows),
+            "window_trade_dates": TRUTH_WINDOW_TRADE_DATES,
+            "hit_3pct_t1_t2_rate": rate(rows, "hit_3pct_t1_t2"),
+            "hit_5pct_t1_t2_rate": rate(rows, "hit_5pct_t1_t2"),
+            "stop_2pct_t1_t2_rate": rate(rows, "stop_2pct_t1_t2"),
+            "recent_sample_count": len(recent),
+            "recent_hit_3pct_rate": rate(recent, "hit_3pct_t1_t2"),
+        }
+    return stats
+
+
+def truth_gate(family_id: str, stats: JsonObject | None) -> JsonObject:
+    thresholds = {
+        "min_samples": MIN_FAMILY_TRUTH_SAMPLES,
+        "min_hit_3pct_rate": MIN_FAMILY_HIT3_RATE,
+        "demotion_recent_samples": DEMOTION_RECENT_SAMPLES,
+        "demotion_min_recent_hit_3pct_rate": DEMOTION_MIN_HIT3_RATE,
+        "stop_rate_reported_not_gated": True,
+    }
+    result = {"passed": False, "thresholds": thresholds}
+    if family_id in SUPPORT_ONLY_FAMILIES:
+        result["status"] = "support_only_family_policy_excluded"
+        return result
+    sample_count = int((stats or {}).get("sample_count") or 0)
+    if sample_count < MIN_FAMILY_TRUTH_SAMPLES:
+        result["status"] = f"insufficient_truth_samples:{sample_count}<{MIN_FAMILY_TRUTH_SAMPLES}"
+        return result
+    hit3 = float((stats or {}).get("hit_3pct_t1_t2_rate") or 0.0)
+    if hit3 < MIN_FAMILY_HIT3_RATE:
+        result["status"] = f"hit_3pct_rate_below_threshold:{hit3}<{MIN_FAMILY_HIT3_RATE}"
+        return result
+    recent_count = int((stats or {}).get("recent_sample_count") or 0)
+    recent_hit3 = (stats or {}).get("recent_hit_3pct_rate")
+    if recent_count >= DEMOTION_RECENT_SAMPLES and float(recent_hit3 or 0.0) < DEMOTION_MIN_HIT3_RATE:
+        result["status"] = f"demoted_recent_hit_3pct_below_threshold:{recent_hit3}<{DEMOTION_MIN_HIT3_RATE}"
+        return result
+    result["passed"] = True
+    result["status"] = "passed"
+    return result
+
+
+def apply_rolling_truth(cards: list[JsonObject], stats: dict[str, JsonObject]) -> list[JsonObject]:
+    for card in cards:
+        family_id = str(card.get("family_id"))
+        family_stats = stats.get(family_id)
+        gate = truth_gate(family_id, family_stats)
+        eligible = bool(gate.get("passed"))
+        card["family_group"] = FAMILY_GROUPS.get(family_id, family_id)
+        card["truth_gate"] = gate
+        card["readiness_status"] = (
+            "eligible_for_conviction_input" if eligible else "not_ready_for_high_conviction_pool"
+        )
+        if family_stats:
+            card["prediction_performance"] = {"status": "rolling_truth_resolved", **family_stats}
+        else:
+            card["prediction_performance"] = {
+                "status": "insufficient_truth_resolution",
+                "hit_3pct_t1_t2_rate": None,
+                "hit_5pct_t1_t2_rate": None,
+                "stop_2pct_t1_t2_rate": None,
+            }
+    return cards
 
 
 def family_card(
@@ -424,6 +527,7 @@ def build_payload(trade_date: str) -> JsonObject:
         accelerated_evolution_card(trade_date),
     ]
     cards = apply_truth_resolution(cards, truth_status)
+    cards = apply_rolling_truth(cards, rolling_family_truth_stats(trade_date))
     blocker_counts: dict[str, int] = {}
     for card in cards:
         for blocker in card.get("blockers", []):
@@ -447,6 +551,18 @@ def build_payload(trade_date: str) -> JsonObject:
             "trading_instruction_generated": False,
         },
         "truth_resolution": truth_status,
+        "truth_gate_policy": {
+            "eligibility_source": "rolling_truth_performance",
+            "window_trade_dates": TRUTH_WINDOW_TRADE_DATES,
+            "min_samples": MIN_FAMILY_TRUTH_SAMPLES,
+            "min_hit_3pct_rate": MIN_FAMILY_HIT3_RATE,
+            "demotion_recent_samples": DEMOTION_RECENT_SAMPLES,
+            "demotion_min_recent_hit_3pct_rate": DEMOTION_MIN_HIT3_RATE,
+            "stop_rate_reported_not_gated": True,
+            "family_groups": dict(sorted(FAMILY_GROUPS.items())),
+            "support_only_families": sorted(SUPPORT_ONLY_FAMILIES),
+            "engineering_blockers_informational_only": True,
+        },
         "summary": {
             "family_count": len(cards),
             "eligible_for_conviction_input_count": eligible_count,

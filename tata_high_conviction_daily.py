@@ -27,6 +27,8 @@ BASE_PATH = Path(os.environ.get("YOGA_BASE_PATH", Path(__file__).resolve().paren
 TRACK_PATH = BASE_PATH / "track"
 SCHEMA_VERSION = "tata_high_conviction_daily_acceptance_v1"
 PROJECT_NAME = "TATA High-Conviction Engine"
+TRUTH_BACKFILL_LIMIT = 3
+REGISTRY_FILE_PATTERN = re.compile(r"high_conviction_candidate_registry_(\d{8})\.json")
 
 
 JsonObject = dict[str, Any]
@@ -152,7 +154,38 @@ def artifact_record(role: str, path: Path, payload: JsonObject) -> JsonObject:
     }
 
 
-def run_read_only_chain(trade_date: str) -> None:
+def previous_registry_dates(trade_date: str, limit: int = TRUTH_BACKFILL_LIMIT) -> list[str]:
+    dates: list[str] = []
+    for path in sorted(TRACK_PATH.glob("high_conviction_candidate_registry_*.json")):
+        match = REGISTRY_FILE_PATTERN.fullmatch(path.name)
+        if match and match.group(1) < trade_date:
+            dates.append(match.group(1))
+    return dates[-limit:]
+
+
+def backfill_previous_truth(trade_date: str) -> list[JsonObject]:
+    # T+1/T+2 OHLC for a signal date only lands in daily_cache on later evenings,
+    # so each run re-resolves truth for recent prior registry dates.
+    results: list[JsonObject] = []
+    for signal_date in previous_registry_dates(trade_date):
+        truth_payload = truth_resolver.build_payload(signal_date)
+        truth_resolver.write_payload(truth_payload)
+        summary = truth_payload.get("summary") if isinstance(truth_payload.get("summary"), dict) else {}
+        results.append(
+            {
+                "signal_date": signal_date,
+                "candidate_row_count": summary.get("candidate_row_count"),
+                "resolved_count": summary.get("resolved_count"),
+                "pending_count": summary.get("pending_count"),
+                "missing_data_count": summary.get("missing_data_count"),
+            }
+        )
+    return results
+
+
+def run_read_only_chain(trade_date: str) -> list[JsonObject]:
+    backfill_results = backfill_previous_truth(trade_date)
+
     registry_payload = candidate_registry.build_payload(trade_date)
     candidate_registry.write_payload(registry_payload)
 
@@ -165,15 +198,26 @@ def run_read_only_chain(trade_date: str) -> None:
     pool_payload = conviction_pool.build_payload(trade_date)
     conviction_pool.write_payload(pool_payload)
 
+    # Re-resolve today's truth after the pool exists so in_pool flags reflect
+    # the authoritative truth-gated pool instead of the registry preview.
+    truth_payload = truth_resolver.build_payload(trade_date)
+    truth_resolver.write_payload(truth_payload)
 
-def truth_is_empty_pool(truth_summary: JsonObject) -> bool:
-    status_counts = truth_summary.get("status_counts")
-    return (
-        truth_summary.get("registry_validation_status") == "ok"
-        and int(truth_summary.get("pool_candidate_count") or 0) == 0
-        and int(truth_summary.get("empty_pool_count") or 0) == 1
-        and status_counts == {"empty_pool": 1}
-    )
+    return backfill_results
+
+
+def truth_pool_empty_consistent(truth_summary: JsonObject) -> bool:
+    if truth_summary.get("registry_validation_status") != "ok":
+        return False
+    if int(truth_summary.get("pool_candidate_count") or 0) != 0:
+        return False
+    candidate_row_count = int(truth_summary.get("candidate_row_count") or 0)
+    if candidate_row_count == 0:
+        return (
+            int(truth_summary.get("empty_pool_count") or 0) == 1
+            and truth_summary.get("status_counts") == {"empty_pool": 1}
+        )
+    return int(truth_summary.get("empty_pool_count") or 0) == 0
 
 
 def acceptance_status(checks: list[JsonObject], truth_summary: JsonObject, pool_payload: JsonObject) -> str:
@@ -185,15 +229,16 @@ def acceptance_status(checks: list[JsonObject], truth_summary: JsonObject, pool_
             return "FAIL_TRUTH_NOT_EMPTY_POOL"
         return "FAIL"
     if pool_count == 0:
-        if truth_is_empty_pool(truth_summary):
+        if truth_pool_empty_consistent(truth_summary):
             return "PASS_EMPTY_POOL"
         return "FAIL_TRUTH_NOT_EMPTY_POOL"
     return "PASS_POOL_READY"
 
 
 def build_payload(trade_date: str, write_chain: bool) -> JsonObject:
+    truth_backfill: list[JsonObject] = []
     if write_chain:
-        run_read_only_chain(trade_date)
+        truth_backfill = run_read_only_chain(trade_date)
 
     registry_path = TRACK_PATH / f"high_conviction_candidate_registry_{trade_date}.json"
     truth_path = TRACK_PATH / f"high_conviction_truth_resolution_{trade_date}.json"
@@ -263,12 +308,22 @@ def build_payload(trade_date: str, write_chain: bool) -> JsonObject:
                 f"summary={pool_summary.get('high_conviction_pool_count')} items={len(pool_items)}",
             ),
             artifact_check(
+                "truth_covers_all_registry_candidates",
+                truth_summary.get("registry_validation_status") != "ok"
+                or int(truth_summary.get("candidate_row_count") or 0) == int(truth_summary.get("registry_candidate_count") or 0),
+                (
+                    f"candidate_row_count={truth_summary.get('candidate_row_count')} "
+                    f"registry_candidate_count={truth_summary.get('registry_candidate_count')}"
+                ),
+            ),
+            artifact_check(
                 "truth_empty_pool_semantics_when_pool_empty",
-                pool_count > 0 or truth_is_empty_pool(truth_summary),
+                pool_count > 0 or truth_pool_empty_consistent(truth_summary),
                 (
                     f"pool_count={pool_count} "
                     f"registry_validation_status={truth_summary.get('registry_validation_status')} "
                     f"pool_candidate_count={truth_summary.get('pool_candidate_count')} "
+                    f"candidate_row_count={truth_summary.get('candidate_row_count')} "
                     f"empty_pool_count={truth_summary.get('empty_pool_count')} "
                     f"status_counts={truth_summary.get('status_counts')}"
                 ),
@@ -287,12 +342,14 @@ def build_payload(trade_date: str, write_chain: bool) -> JsonObject:
         "auto_trade_eligible": False,
         "trading_chain_connected": False,
         "chain_order": [
+            "truth_backfill_previous_dates",
             "candidate_registry",
             "truth_resolver",
             "signal_family_scorecard",
             "high_conviction_pool",
             "daily_acceptance",
         ],
+        "truth_backfill": truth_backfill,
         "data_policy": {
             "uses_postclose_daily_only_for_truth": True,
             "uses_tushare_minute": False,
@@ -311,6 +368,8 @@ def build_payload(trade_date: str, write_chain: bool) -> JsonObject:
             "acceptance_status": status,
             "registry_candidate_count": truth_summary.get("registry_candidate_count"),
             "pool_candidate_count": truth_summary.get("pool_candidate_count"),
+            "truth_candidate_row_count": truth_summary.get("candidate_row_count"),
+            "truth_in_pool_row_count": truth_summary.get("in_pool_row_count"),
             "high_conviction_pool_count": pool_summary.get("high_conviction_pool_count"),
             "truth_status_counts": truth_summary.get("status_counts", {}),
             "failed_check_count": sum(1 for check in checks if check.get("passed") is not True),

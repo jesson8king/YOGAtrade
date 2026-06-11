@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Resolve read-only T+1/T+2 truth for TATA high-conviction candidates."""
+"""Resolve read-only T+1/T+2 truth for all TATA high-conviction registry candidates.
+
+Truth is resolved for every registry candidate (not only pool members) so that
+signal-family hit rates can accumulate even while the pool is empty.
+Pool membership is recorded per row via ``in_pool``.
+"""
 
 from __future__ import annotations
 
@@ -18,7 +23,7 @@ from typing import Any, Sequence
 BASE_PATH = Path(os.environ.get("YOGA_BASE_PATH", Path(__file__).resolve().parent))
 TRACK_PATH = BASE_PATH / "track"
 DAILY_CACHE_PATH = BASE_PATH / "daily_cache"
-SCHEMA_VERSION = "tata_high_conviction_truth_resolver_v1"
+SCHEMA_VERSION = "tata_high_conviction_truth_resolver_v2"
 PROJECT_NAME = "TATA High-Conviction Engine"
 
 sys.path.insert(0, str(BASE_PATH))
@@ -95,17 +100,12 @@ def pct_change(base: float | None, value: float | None) -> float | None:
 
 
 def known_trade_dates() -> list[str]:
+    # Only dates backed by daily_cache OHLC count: sbvb pkl / port summary
+    # artifacts also exist on weekends, which previously pushed T1/T2 onto
+    # non-trading days and made every Friday signal resolve as missing_data.
     dates: set[str] = set()
     for path in sorted(DAILY_CACHE_PATH.glob("*/daily.csv")):
         dates.add(path.parent.name)
-    for path in sorted((TRACK_PATH / "sbvb_cache").glob("ths_daily_*.pkl")):
-        match = re.fullmatch(r"ths_daily_(\d{8})\.pkl", path.name)
-        if match:
-            dates.add(match.group(1))
-    for path in sorted(TRACK_PATH.glob("daily_market_data_port_summary_*.json")):
-        match = re.fullmatch(r"daily_market_data_port_summary_(\d{8})\.json", path.name)
-        if match:
-            dates.add(match.group(1))
     return sorted(dates)
 
 
@@ -115,31 +115,52 @@ def next_trade_dates(signal_date: str, count: int) -> list[str]:
     return future_dates[:count]
 
 
-def load_daily_ohlc(trade_date: str, ts_code: str) -> tuple[JsonObject | None, str]:
+_DAILY_OHLC_CACHE: dict[str, dict[str, JsonObject]] = {}
+
+
+def load_daily_ohlc_table(trade_date: str) -> tuple[dict[str, JsonObject] | None, str]:
     csv_path = DAILY_CACHE_PATH / trade_date / "daily.csv"
     if not csv_path.exists():
         return None, f"postclose_daily_ohlc_missing:{artifact_ref(csv_path)}"
+    cache_key = str(csv_path)
+    cached = _DAILY_OHLC_CACHE.get(cache_key)
+    if cached is not None:
+        return cached, artifact_ref(csv_path)
     import csv
 
-    with csv_path.open("r", encoding="utf-8") as handle:
+    table: dict[str, JsonObject] = {}
+    # utf-8-sig: daily.csv may carry a BOM, which would corrupt the first fieldname
+    with csv_path.open("r", encoding="utf-8-sig") as handle:
         for row in csv.DictReader(handle):
-            if normalize_ts_code(row.get("ts_code")) == normalize_ts_code(ts_code):
-                return {
-                    "trade_date": trade_date,
-                    "ts_code": normalize_ts_code(row.get("ts_code")),
-                    "open": numeric(row.get("open")),
-                    "high": numeric(row.get("high")),
-                    "low": numeric(row.get("low")),
-                    "close": numeric(row.get("close")),
-                    "pre_close": numeric(row.get("pre_close")),
-                }, artifact_ref(csv_path)
-    return None, f"postclose_daily_ohlc_row_missing:{artifact_ref(csv_path)}"
+            row_ts_code = normalize_ts_code(row.get("ts_code"))
+            table[row_ts_code] = {
+                "trade_date": trade_date,
+                "ts_code": row_ts_code,
+                "open": numeric(row.get("open")),
+                "high": numeric(row.get("high")),
+                "low": numeric(row.get("low")),
+                "close": numeric(row.get("close")),
+                "pre_close": numeric(row.get("pre_close")),
+            }
+    _DAILY_OHLC_CACHE[cache_key] = table
+    return table, artifact_ref(csv_path)
+
+
+def load_daily_ohlc(trade_date: str, ts_code: str) -> tuple[JsonObject | None, str]:
+    table, source = load_daily_ohlc_table(trade_date)
+    if table is None:
+        return None, source
+    row = table.get(normalize_ts_code(ts_code))
+    if row is None:
+        return None, f"postclose_daily_ohlc_row_missing:{source}"
+    return row, source
 
 
 def empty_pool_row(signal_date: str) -> JsonObject:
     return {
         "registry_row_id": "",
         "candidate_key": "empty_pool",
+        "in_pool": False,
         "source_families": [],
         "signal_date": signal_date,
         "t1_trade_date": "",
@@ -159,7 +180,7 @@ def empty_pool_row(signal_date: str) -> JsonObject:
         "hit_5pct_t1_t2": False,
         "stop_2pct_t1_t2": False,
         "truth_status": "empty_pool",
-        "unresolved_reason": "high_conviction_pool_empty",
+        "unresolved_reason": "registry_candidates_empty",
         "truth_data_source": "none",
         "truth_data_freshness": "not_applicable",
         "prediction_success_claimed": False,
@@ -174,6 +195,7 @@ def registry_error_row(signal_date: str, truth_status: str, reason: str) -> Json
     return {
         "registry_row_id": "",
         "candidate_key": truth_status,
+        "in_pool": False,
         "source_families": [],
         "signal_date": signal_date,
         "t1_trade_date": "",
@@ -218,10 +240,9 @@ def validate_registry(registry_path: Path, registry: JsonObject, signal_date: st
     return "ok", ""
 
 
-def resolve_candidate(signal_date: str, candidate: JsonObject) -> JsonObject:
+def resolve_candidate(signal_date: str, candidate: JsonObject, trade_dates: list[str], in_pool: bool) -> JsonObject:
     ts_code = normalize_ts_code(candidate.get("ts_code") or candidate.get("code"))
     code = normalize_code(ts_code)
-    trade_dates = next_trade_dates(signal_date, 2)
     t1_date = trade_dates[0] if len(trade_dates) >= 1 else ""
     t2_date = trade_dates[1] if len(trade_dates) >= 2 else ""
     base = {
@@ -230,6 +251,7 @@ def resolve_candidate(signal_date: str, candidate: JsonObject) -> JsonObject:
         "code": code,
         "ts_code": ts_code,
         "name": str(candidate.get("name", "")),
+        "in_pool": in_pool,
         "source_families": list(candidate.get("source_families", [])) if isinstance(candidate.get("source_families"), list) else [],
         "signal_date": signal_date,
         "t1_trade_date": t1_date,
@@ -306,12 +328,43 @@ def build_payload(signal_date: str) -> JsonObject:
     registry_path = TRACK_PATH / f"high_conviction_candidate_registry_{signal_date}.json"
     registry = read_json(registry_path)
     registry_status, registry_error = validate_registry(registry_path, registry, signal_date)
-    pool = registry.get("high_conviction_pool") if registry_status == "ok" and isinstance(registry.get("high_conviction_pool"), list) else []
-    rows = [resolve_candidate(signal_date, candidate) for candidate in pool if isinstance(candidate, dict)] if registry_status == "ok" else []
+    # The authoritative pool is the pool artifact (truth-gated, v2); the
+    # registry's internal preview uses legacy engineering gates and stays as
+    # fallback only.
+    pool_artifact_path = TRACK_PATH / f"high_conviction_pool_{signal_date}.json"
+    pool_artifact = read_json(pool_artifact_path)
+    if registry_status == "ok" and isinstance(pool_artifact.get("high_conviction_pool"), list):
+        pool = pool_artifact["high_conviction_pool"]
+        in_pool_source = artifact_ref(pool_artifact_path)
+    elif registry_status == "ok" and isinstance(registry.get("high_conviction_pool"), list):
+        pool = registry["high_conviction_pool"]
+        in_pool_source = "registry_preview_fallback"
+    else:
+        pool = []
+        in_pool_source = "none"
+    candidates = registry.get("candidates") if registry_status == "ok" and isinstance(registry.get("candidates"), list) else []
+    pool_ts_codes = {
+        normalize_ts_code(item.get("ts_code") or item.get("code"))
+        for item in pool
+        if isinstance(item, dict)
+    }
+    trade_dates = next_trade_dates(signal_date, 2)
+    candidate_rows = [
+        resolve_candidate(
+            signal_date,
+            candidate,
+            trade_dates,
+            normalize_ts_code(candidate.get("ts_code") or candidate.get("code")) in pool_ts_codes,
+        )
+        for candidate in candidates
+        if isinstance(candidate, dict)
+    ]
     if registry_status != "ok":
         rows = [registry_error_row(signal_date, registry_status, registry_error)]
-    elif not rows:
+    elif not candidate_rows:
         rows = [empty_pool_row(signal_date)]
+    else:
+        rows = candidate_rows
     status_counts: dict[str, int] = {}
     for row in rows:
         status = str(row.get("truth_status", "unknown"))
@@ -341,6 +394,9 @@ def build_payload(signal_date: str) -> JsonObject:
             "registry_validation_status": registry_status,
             "registry_validation_error": registry_error,
             "pool_candidate_count": len(pool),
+            "in_pool_source": in_pool_source,
+            "candidate_row_count": len(candidate_rows),
+            "in_pool_row_count": sum(1 for row in candidate_rows if row.get("in_pool") is True),
             "resolved_count": len(resolved_rows),
             "pending_count": sum(1 for row in rows if str(row.get("truth_status", "")).startswith("pending")),
             "missing_data_count": sum(1 for row in rows if str(row.get("truth_status")) == "missing_data"),
