@@ -162,6 +162,32 @@ def load_registry_signals(trade_date: str) -> tuple[dict[str, JsonObject], bool]
     return signals, registry_path.exists()
 
 
+def load_high_conviction_pool(trade_date: str) -> tuple[list[JsonObject], bool]:
+    path = TRACK_PATH / f"high_conviction_pool_{trade_date}.json"
+    if not path.exists():
+        return [], False
+    payload = read_json(path)
+    items = payload.get("high_conviction_pool")
+    if not isinstance(items, list):
+        return [], True
+    rows: list[JsonObject] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        code = str(item.get("code") or "")
+        rows.append(
+            {
+                "ts_code": str(item.get("ts_code") or ""),
+                "code": code,
+                "name": str(item.get("name") or ""),
+                "conviction_score": item.get("conviction_score"),
+                "eligible_family_groups": item.get("eligible_family_groups"),
+                "tradable_restriction": "无科创板权限" if code.startswith("688") else None,
+            }
+        )
+    return rows, True
+
+
 def pct_of(base: float | None, value: float | None) -> float | None:
     if base is None or value is None or base <= 0:
         return None
@@ -340,6 +366,7 @@ def build_payload(trade_date: str) -> JsonObject:
     quotes, quotes_exists = load_daily_quotes(trade_date)
     board_hits, board_exists = load_board_hits(trade_date)
     signals, registry_exists = load_registry_signals(trade_date)
+    pool_rows, pool_exists = load_high_conviction_pool(trade_date)
 
     held_codes = {normalize_ts_code(item.get("ts_code")) for item in position_items}
     holding_rows = [
@@ -397,11 +424,14 @@ def build_payload(trade_date: str) -> JsonObject:
             "daily_quotes_available": quotes_exists,
             "board_available": board_exists,
             "registry_available": registry_exists,
+            "pool_available": pool_exists,
         },
+        "high_conviction_pool": pool_rows,
         "holdings": holding_rows,
         "watchlist": watch_rows,
         "new_candidates": new_candidates,
         "summary": {
+            "high_conviction_pool_count": len(pool_rows),
             "holding_count": len(holding_rows),
             "holding_risk_flag_count": sum(1 for row in holding_rows if row["risk_flags"]),
             "watch_count": len(watch_rows),
@@ -450,12 +480,30 @@ def render_markdown(payload: JsonObject) -> str:
         "",
         f"- 持仓 {summary['holding_count']} 只（风险标记 {summary['holding_risk_flag_count']}）"
         f" | 关注 {summary['watch_count']} 只（失效 {summary['watch_invalidated_count']}，"
-        f"信号命中 {summary['watch_signal_hit_count']}） | 新候选 {summary['new_candidate_count']}",
+        f"信号命中 {summary['watch_signal_hit_count']}） | 新候选 {summary['new_candidate_count']}"
+        f" | 高置信池 {summary.get('high_conviction_pool_count', 0)}",
         "- 只读简报，仅供人工决策；无任何交易指令。",
         "",
-        "## A. 持仓（券商快照 + Gemini 战术）",
+        "## 高置信池（次日只读预告）",
         "",
     ]
+    pool_rows = payload.get("high_conviction_pool") if isinstance(payload.get("high_conviction_pool"), list) else []
+    if pool_rows:
+        for row in pool_rows:
+            restriction = f"｜{row['tradable_restriction']}，不可买" if row.get("tradable_restriction") else ""
+            lines.append(
+                f"- {row.get('code') or row.get('ts_code')} {row.get('name')} "
+                f"信心{fmt(row.get('conviction_score'))}{restriction}"
+            )
+    else:
+        lines.append("- 空池（当日无合格候选）")
+    lines.extend(
+        [
+            "",
+            "## A. 持仓（券商快照 + Gemini 战术）",
+            "",
+        ]
+    )
     if snapshot_warnings:
         warning_parts = [
             f"{row['ts_code']}({row.get('snapshot_age_trade_days')}交易日)"

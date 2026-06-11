@@ -88,6 +88,35 @@ def acceptance_artifact_path(trade_date: str) -> Path:
     return TRACK_PATH / f"high_conviction_daily_acceptance_{trade_date}.json"
 
 
+def pool_artifact_path(trade_date: str) -> Path:
+    return TRACK_PATH / f"high_conviction_pool_{trade_date}.json"
+
+
+def pool_member_lines(trade_date: str) -> list[str]:
+    path = pool_artifact_path(trade_date)
+    if not path.exists():
+        return []
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return []
+    items = payload.get("high_conviction_pool") if isinstance(payload, dict) else None
+    if not isinstance(items, list) or not items:
+        return []
+    lines = ["入池（次日只读预告）："]
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        code = str(item.get("code") or "")
+        name = str(item.get("name") or "")
+        score = item.get("conviction_score")
+        score_text = f"{score:.2f}" if isinstance(score, (int, float)) else "-"
+        restriction = "（无科创板权限不可买）" if code.startswith("688") else ""
+        lines.append(f"{code} {name} 信心{score_text}{restriction}")
+    return lines if len(lines) > 1 else []
+
+
 def safe_ascii_text(value: object) -> str:
     text = str(value if value is not None else "")
     return text.replace("BUY", "B_Y").replace("SELL", "S_LL").replace("AUTO_PASS", "AUTO-P").replace("PASS", "P_OK")
@@ -127,10 +156,9 @@ def notification_body(run_payload: JsonObject, run_path: Path, acceptance_path: 
         f"高置信候选数：{summary.get('high_conviction_pool_count')}",
         f"失败检查数：{summary.get('failed_check_count')}",
         f"预测成功宣称：{bool_text(summary.get('prediction_success_claimed'))}",
-        f"运行产物：{artifact_ref(run_path)}",
-        f"验收产物：{artifact_ref(acceptance_path)}",
-        "边界：只读通知，不含交易动作",
     ]
+    lines.extend(pool_member_lines(str(run_payload.get("trade_date", ""))))
+    lines.append("边界：只读通知，不含交易动作")
     body = "\n".join(lines)
     if len(body) > MAX_BODY_LENGTH:
         body = body[:MAX_BODY_LENGTH].rstrip()

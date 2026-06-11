@@ -13,6 +13,7 @@ from pathlib import Path
 import tata_high_conviction_candidate_registry as registry
 import tata_high_conviction_contracts as contracts
 import tata_daily_brief as daily_brief
+import tata_daily_brief_fangtang_notify as brief_notify
 import tata_high_conviction_daily as daily
 import tata_high_conviction_fangtang_notify as fangtang_notify
 import tata_high_conviction_pool as pool
@@ -51,6 +52,9 @@ class HighConvictionTempBase:
             "brief_daily_cache": daily_brief.DAILY_CACHE_PATH,
             "notify_base": fangtang_notify.BASE_PATH,
             "notify_track": fangtang_notify.TRACK_PATH,
+            "brief_notify_base": brief_notify.BASE_PATH,
+            "brief_notify_track": brief_notify.TRACK_PATH,
+            "brief_notify_tata_v1": brief_notify.TATA_V1_PATH,
             "runner_base": postclose_runner.BASE_PATH,
             "runner_track": postclose_runner.TRACK_PATH,
             "runner_log": postclose_runner.LOG_PATH,
@@ -75,6 +79,9 @@ class HighConvictionTempBase:
         daily_brief.DAILY_CACHE_PATH = self.daily_cache_path
         fangtang_notify.BASE_PATH = self.base_path
         fangtang_notify.TRACK_PATH = self.track_path
+        brief_notify.BASE_PATH = self.base_path
+        brief_notify.TRACK_PATH = self.track_path
+        brief_notify.TATA_V1_PATH = self.track_path / "tata_v1"
         postclose_runner.BASE_PATH = self.base_path
         postclose_runner.TRACK_PATH = self.track_path
         postclose_runner.LOG_PATH = self.base_path / "logs"
@@ -110,6 +117,9 @@ class HighConvictionTempBase:
         daily_brief.DAILY_CACHE_PATH = self.originals["brief_daily_cache"]
         fangtang_notify.BASE_PATH = self.originals["notify_base"]
         fangtang_notify.TRACK_PATH = self.originals["notify_track"]
+        brief_notify.BASE_PATH = self.originals["brief_notify_base"]
+        brief_notify.TRACK_PATH = self.originals["brief_notify_track"]
+        brief_notify.TATA_V1_PATH = self.originals["brief_notify_tata_v1"]
         postclose_runner.BASE_PATH = self.originals["runner_base"]
         postclose_runner.TRACK_PATH = self.originals["runner_track"]
         postclose_runner.LOG_PATH = self.originals["runner_log"]
@@ -1079,6 +1089,27 @@ class TestTataHighConvictionFangtangNotify(unittest.TestCase):
         self.assertTrue(Path(paths["dated"]).exists())
         contracts.validate_no_trading_payload(payload)
 
+    def test_fangtang_notification_body_includes_pool_preview_with_restriction(self) -> None:
+        self.write_run_artifact()
+        write_json(
+            self.tmp.track_path / "high_conviction_pool_20260609.json",
+            {
+                "high_conviction_pool": [
+                    {"code": "603938", "name": "三孚股份", "conviction_score": 0.7333},
+                    {"code": "688256", "name": "寒武纪", "conviction_score": 0.7},
+                ],
+            },
+        )
+
+        payload = fangtang_notify.build_payload("20260609")
+        body = payload["message"]["body"]
+
+        self.assertIn("入池（次日只读预告）：", body)
+        self.assertIn("603938 三孚股份 信心0.73\n", body)
+        self.assertIn("688256 寒武纪 信心0.70（无科创板权限不可买）", body)
+        self.assertIn("边界：只读通知，不含交易动作", body)
+        contracts.validate_no_trading_payload(payload)
+
     def test_fangtang_notification_send_uses_injected_notifier(self) -> None:
         self.write_run_artifact()
         calls: list[tuple[str, str]] = []
@@ -1130,6 +1161,78 @@ class TestTataHighConvictionFangtangNotify(unittest.TestCase):
 
         self.assertEqual(payload["notification_delivery_state"], "send_failed")
         self.assertTrue(Path(payload["written_paths"]["dated"]).exists())
+        contracts.validate_no_trading_payload(payload)
+
+
+class TestTataDailyBriefFangtangNotify(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = HighConvictionTempBase()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_brief_notification_body_includes_pool_preview_with_restriction(self) -> None:
+        write_json(
+            self.tmp.track_path / "tata_v1" / "tata_daily_brief_20260609.json",
+            {
+                "schema_version": "tata_daily_brief_v1",
+                "trade_date": "20260609",
+                "read_only": True,
+                "manual_decision_only": True,
+                "auto_trade_eligible": False,
+                "trading_chain_connected": False,
+                "summary": {
+                    "high_conviction_pool_count": 2,
+                    "holding_count": 1,
+                    "holding_risk_flag_count": 1,
+                    "watch_count": 10,
+                    "watch_signal_hit_count": 0,
+                    "watch_invalidated_count": 0,
+                    "new_candidate_count": 1,
+                    "prediction_success_claimed": False,
+                },
+                "high_conviction_pool": [
+                    {"code": "603938", "name": "三孚股份", "conviction_score": 0.7333, "tradable_restriction": None},
+                    {"code": "688256", "name": "寒武纪", "conviction_score": 0.7, "tradable_restriction": "no_star_market_permission"},
+                ],
+                "holdings": [
+                    {
+                        "ts_code": "600000.SH",
+                        "name": "浦发银行",
+                        "close": 10.5,
+                        "pct_chg": -1.2,
+                        "gain_pct": 3.4,
+                        "risk_flags": ["stale_snapshot"],
+                    },
+                ],
+                "watchlist": [],
+                "new_candidates": [
+                    {
+                        "ts_code": "000001.SZ",
+                        "name": "平安银行",
+                        "close": 12.0,
+                        "pct_chg": 2.1,
+                        "signal_families": ["kpl_three_line"],
+                    },
+                ],
+            },
+        )
+
+        payload = brief_notify.build_payload("20260609")
+        body = payload["message"]["body"]
+
+        self.assertEqual(
+            payload["message"]["title"],
+            "TATA简报 20260609 池2|持仓1(风险1)|命中0|新候选1",
+        )
+        self.assertEqual(payload["notification_delivery_state"], "dry_run_not_sent")
+        self.assertIn("高置信池（次日只读预告）：", body)
+        self.assertIn("603938 三孚股份 信心0.73\n", body)
+        self.assertIn("688256 寒武纪 信心0.70（无科创板权限不可买）", body)
+        self.assertIn("600000.SH 浦发银行 收10.50 日-1.20% 浮3.40% [stale_snapshot]", body)
+        self.assertIn("今日无信号命中/状态变化", body)
+        self.assertIn("000001.SZ 平安银行 收12.00 日2.10% 家族:kpl_three_line", body)
+        self.assertIn("边界：只读简报，仅供人工决策，不含交易动作", body)
         contracts.validate_no_trading_payload(payload)
 
 

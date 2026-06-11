@@ -93,11 +93,28 @@ def notification_title(brief: JsonObject) -> str:
     summary = brief.get("summary") if isinstance(brief.get("summary"), dict) else {}
     return (
         f"TATA简报 {brief.get('trade_date', '')} "
-        f"持仓{summary.get('holding_count', 0)}"
+        f"池{summary.get('high_conviction_pool_count', 0)}"
+        f"|持仓{summary.get('holding_count', 0)}"
         f"(风险{summary.get('holding_risk_flag_count', 0)})"
         f"|命中{summary.get('watch_signal_hit_count', 0)}"
         f"|新候选{summary.get('new_candidate_count', 0)}"
     )
+
+
+def pool_lines(brief: JsonObject) -> list[str]:
+    pool = brief.get("high_conviction_pool") if isinstance(brief.get("high_conviction_pool"), list) else []
+    if not pool:
+        return ["高置信池：空"]
+    lines = ["高置信池（次日只读预告）："]
+    for row in pool:
+        if not isinstance(row, dict):
+            continue
+        restriction = "（无科创板权限不可买）" if row.get("tradable_restriction") else ""
+        lines.append(
+            f"{row.get('code') or row.get('ts_code', '')} {row.get('name', '')} "
+            f"信心{fmt(row.get('conviction_score'))}{restriction}"
+        )
+    return lines
 
 
 def holding_lines(brief: JsonObject) -> list[str]:
@@ -176,10 +193,10 @@ def candidate_lines(brief: JsonObject) -> list[str]:
 
 def notification_body(brief: JsonObject, brief_path: Path) -> str:
     lines = [f"TATA 每日简报（{brief.get('trade_date', '')}）"]
+    lines.extend(pool_lines(brief))
     lines.extend(holding_lines(brief))
     lines.extend(watch_lines(brief))
     lines.extend(candidate_lines(brief))
-    lines.append(f"产物：{artifact_ref(brief_path)}")
     lines.append("边界：只读简报，仅供人工决策，不含交易动作")
     body = "\n".join(lines)
     if len(body) > MAX_BODY_LENGTH:
@@ -215,6 +232,7 @@ def build_payload(trade_date: str) -> JsonObject:
         "notification_delivery_state": "dry_run_not_sent",
         "input_brief_artifact": artifact_ref(brief_path),
         "summary": {
+            "high_conviction_pool_count": summary.get("high_conviction_pool_count"),
             "holding_count": summary.get("holding_count"),
             "holding_risk_flag_count": summary.get("holding_risk_flag_count"),
             "watch_count": summary.get("watch_count"),

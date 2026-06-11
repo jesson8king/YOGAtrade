@@ -1,0 +1,18 @@
+{
+  "taskId": "tsk-fb8d91",
+  "status": "in_progress",
+  "lastActiveAt": "2026-06-11T14:28:38.394Z",
+  "currentState": "Codex三任务审核通过+commit 7558720: 扩窗189样本数字/价格/周五T1全部核验吻合, kpl_three_line扩到n=76/84后hit3稳在72.4%(gate验证成立), catalyst n=210后49.5%维持blocked, pool_truth_stats上线(baseline 363样本hit3=59.2%, pool样本0待积累), brief快照警示7交易日生效, 28产物扫描无合同漂移, 41测试过",
+  "nextAction": "核验明晚20260612的21:05自动跑: v2阈值首次全自动验证+pool_truth_stats随真值积累开始出lift数字",
+  "keyDecisions": [
+    "本周全部投入指向'入池是否比不筛强'",
+    "lift为正才谈扩池",
+    "持仓快照20260611已更新: 换仓为300255常山药业1400股+000400许继电气4000股",
+    "自20260612简报起生效"
+  ],
+  "activeAgent": {
+    "type": "claude",
+    "sessionId": "20260611202409",
+    "lastSeenAt": "2026-06-11T14:28:38.394Z"
+  }
+}
