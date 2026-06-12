@@ -27,7 +27,8 @@ SCHEMA_VERSION = "opening_scenario_forecast_v1"
 
 sys.path.insert(0, str(BASE_PATH))
 
-from jaeger_core import get_tushare_pro, push_wechat, urgent_push_wechat
+from jaeger_core import push_wechat, urgent_push_wechat
+from yoga_relay_market_context import fetch_relay_kline
 from yoga_runtime import write_task_status
 from yoga_watch_universe import load_manual_position_universe, load_market_watch_universe, load_market_intel_prior_context
 import yoga_alert_state as alert_state
@@ -377,12 +378,16 @@ def load_local_port_bars(ts_code: str, trade_date: str) -> list[MinuteBar]:
 
 
 def fetch_live_bars(ts_code: str) -> list[MinuteBar]:
-    pro = get_tushare_pro()
-    dataframe = pro.rt_min_daily(ts_code=ts_code, freq="1MIN")
-    if dataframe is None or bool(getattr(dataframe, "empty", True)):
+    """当日实时验证走 relay closed 5min bars（Tushare 1min 链路已退役 2026-06）。"""
+    result = fetch_relay_kline(ts_code, klt=5, lmt=48)
+    if str(result.get("status") or "") != "ok":
         return []
     rows: list[MinuteBar] = []
-    for row in dataframe.to_dict(orient="records"):
+    for row in result.get("rows", []):
+        if not isinstance(row, dict):
+            continue
+        if "vol" not in row and "volume" in row:
+            row = {**row, "vol": row.get("volume")}
         rows.append(normalize_bar(row, ts_code))
     return sorted(rows, key=lambda item: item["time"])
 
@@ -1176,7 +1181,7 @@ def build_report(args: argparse.Namespace) -> dict[str, Any]:
         source = "local_tushare_port"
         if not bars and bool(args.fetch_live):
             bars = fetch_live_bars(ts_code)
-            source = "tushare_rt_min_daily_live"
+            source = "relay_closed_5min_live"
         redball_summary = fetch_kpl_redball_summary(
             ts_code,
             trade_date,
@@ -1212,7 +1217,7 @@ def build_report(args: argparse.Namespace) -> dict[str, Any]:
         source = "local_tushare_port"
         if not bars and bool(args.fetch_live):
             bars = fetch_live_bars(ts_code)
-            source = "tushare_rt_min_daily_live"
+            source = "relay_closed_5min_live"
         redball_summary = fetch_kpl_redball_summary(
             ts_code,
             trade_date,

@@ -11,7 +11,7 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Any, Mapping, Sequence, TypedDict
+from typing import Any, Sequence, TypedDict
 
 
 BASE_PATH = Path(os.environ.get("YOGA_BASE_PATH", Path(__file__).resolve().parent))
@@ -24,7 +24,7 @@ DEFAULT_POLL_SECONDS = 30
 
 sys.path.insert(0, str(BASE_PATH))
 
-from jaeger_core import get_tushare_pro, urgent_push_wechat
+from jaeger_core import urgent_push_wechat
 from kpl_nextday_minute_confirm import auction_payload_day
 from kpl_nextday_minute_confirm import auction_payload_day_status
 from kpl_nextday_minute_confirm import auction_rows
@@ -109,31 +109,6 @@ def pct(price: float, base: float) -> float:
 
 def code6(ts_code: str) -> str:
     return str(ts_code).split(".")[0].strip()
-
-
-def normalize_bar(row: Mapping[str, Any]) -> MinuteBar:
-    ts_code = str(row.get("ts_code") or row.get("code") or "").strip().upper()
-    if not ts_code:
-        raise ValueError(f"missing ts_code/code in minute row: {row}")
-    return {
-        "ts_code": ts_code,
-        "time": str(row.get("time") or ""),
-        "open": float_value(row.get("open")),
-        "high": float_value(row.get("high")),
-        "low": float_value(row.get("low")),
-        "close": float_value(row.get("close")),
-        "vol": float_value(row.get("vol")),
-        "amount": float_value(row.get("amount")),
-    }
-
-
-def dataframe_rows(dataframe: Any) -> list[MinuteBar]:
-    if dataframe is None or bool(getattr(dataframe, "empty", True)):
-        return []
-    rows: list[MinuteBar] = []
-    for row in dataframe.to_dict(orient="records"):
-        rows.append(normalize_bar(row))
-    return rows
 
 
 def candidate_rows(ledger: dict[str, Any]) -> list[Candidate]:
@@ -229,15 +204,9 @@ def group_daily_bars(rows: list[MinuteBar]) -> dict[str, list[MinuteBar]]:
 
 
 def fetch_minute_bars(ts_codes: list[str]) -> tuple[list[MinuteBar], list[MinuteBar]]:
-    pro = get_tushare_pro()
-    latest_dataframe = pro.rt_min(ts_code=",".join(ts_codes), freq="1MIN")
-    latest_rows = dataframe_rows(latest_dataframe)
-    daily_rows: list[MinuteBar] = []
-    for ts_code in ts_codes:
-        dataframe = pro.rt_min_daily(ts_code=ts_code, freq="1MIN")
-        daily_rows.extend(dataframe_rows(dataframe))
-        time.sleep(0.12)
-    return latest_rows, daily_rows
+    """Tushare 1min 链路已退役（2026-06）。opening 评分降级为 NO_DATA/等待，
+    待 §5.2 用 snapshot VWAP + closed 5min 量比重建 score_candidate。auction 阶段不受影响。"""
+    return [], []
 
 
 def latest_auction_path(target_date: str) -> Path:

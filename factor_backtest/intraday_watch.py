@@ -59,7 +59,6 @@ ASSIST_DIR = cfg.TRACK_DIR / "assist"
 PUSH_STATE_PATH = INTRADAY_DIR / "_push_state.json"  # 跨进程冷却记录
 KPL_WATCH_LOOKBACK_DATES = 2
 CATALYST_SHADOW_LOOKBACK_DATES = 5
-CATALYST_SUMMARY_TOP_N = 5
 
 DEEPSEEK_ENDPOINT = "https://api.deepseek.com/chat/completions"
 DEEPSEEK_MODEL = "deepseek-v4-flash"
@@ -71,10 +70,6 @@ PRO_REVIEW_MIN_REMAINING_SECONDS = 20.0
 MAX_PRO_REVIEWS_PER_RUN = 3
 
 # 规则层阈值
-VOL_BURST_RATIO = 2.5          # 本分钟量 > 前 N 分钟均量 × 该值 = 量能异动
-VOL_BURST_LOOKBACK = 30        # 前 N 分钟窗口
-FAST_DROP_PCT = -2.0           # 单分钟跌幅 (相对前分钟收盘) ≤ 该值 = 急跌
-FAST_RISE_PCT = 2.0            # 单分钟涨幅 ≥ 该值 = 急涨
 PRICE_BAND_PCT = 0.003         # 价位事件触发带宽 0.3%
 ALERT_COOLDOWN_MINUTES = 30    # 同票同类异动冷却
 DIAGNOSE_LOOKBACK_MINUTES = 30 # 诊断时给模型看的分时窗口长度
@@ -559,30 +554,26 @@ def load_lift_priors(lift_path: Path) -> dict[tuple[str, str], dict[str, Any]]:
 
 
 def fetch_minute_bars(ts_code: str, trade_date: str) -> pd.DataFrame:
-    """单只票当日 1min K。复用 YOGA 已有 tushare_pro 通道。"""
-    pro = get_tushare_pro()
-    # rt_min_daily: 单只票当日累计分时
-    # 如果是历史日,rt_min_daily 一般只返回最近一日,需要回退到 stk_mins (慎用,频控)
-    # 本 MVP:如果是今日复盘,用 rt_min_daily;如果是历史日,从 track 已有 port 文件读
+    """历史日 1min K（真值回填/复盘用）。当日 1min 链路已退役，盘中指导走 sentinel snapshot 轮询。"""
     today = datetime.now().strftime("%Y%m%d")
     if trade_date == today:
-        df = pro.rt_min_daily(ts_code=ts_code, freq="1MIN")
-    else:
-        # 回退:从 track 已有适配器产物里找;若没有,降级到 stk_mins
-        port_path = cfg.TRACK_DIR / f"tushare_minute_price_volume_port_{trade_date}.json"
-        if port_path.exists():
-            data = json.loads(port_path.read_text(encoding="utf-8"))
-            daily_bars = [b for b in data.get("daily_bars", []) if b.get("ts_code") == ts_code]
-            if daily_bars:
-                df = pd.DataFrame(daily_bars)
-            else:
-                df = pro.stk_mins(ts_code=ts_code, freq="1min",
-                                  start_date=f"{trade_date} 09:30:00",
-                                  end_date=f"{trade_date} 15:00:00")
+        return pd.DataFrame()
+    pro = get_tushare_pro()
+    # 回退:从 track 已有适配器产物里找;若没有,降级到 stk_mins (慎用,频控)
+    port_path = cfg.TRACK_DIR / f"tushare_minute_price_volume_port_{trade_date}.json"
+    if port_path.exists():
+        data = json.loads(port_path.read_text(encoding="utf-8"))
+        daily_bars = [b for b in data.get("daily_bars", []) if b.get("ts_code") == ts_code]
+        if daily_bars:
+            df = pd.DataFrame(daily_bars)
         else:
             df = pro.stk_mins(ts_code=ts_code, freq="1min",
                               start_date=f"{trade_date} 09:30:00",
                               end_date=f"{trade_date} 15:00:00")
+    else:
+        df = pro.stk_mins(ts_code=ts_code, freq="1min",
+                          start_date=f"{trade_date} 09:30:00",
+                          end_date=f"{trade_date} 15:00:00")
     if df is None or df.empty:
         return pd.DataFrame()
     # 规范字段
@@ -635,7 +626,6 @@ def detect_alerts_one(
     limit_down_price = None if not has_price_limit_context else round(pre_close * (1.0 - limit_pct), 2)
 
     bars["pct_chg_intra"] = (bars["close"] - bars["close"].shift(1)) / bars["close"].shift(1) * 100.0
-    bars["vol_ma"] = bars["vol"].rolling(VOL_BURST_LOOKBACK, min_periods=5).mean().shift(1)
 
     alerts: list[dict[str, Any]] = []
     cooldown: dict[str, pd.Timestamp] = {}
@@ -680,19 +670,6 @@ def detect_alerts_one(
         if limit_down_price is not None and close <= limit_down_price * (1 + PRICE_BAND_PCT):
             fire("structure", "hit_limit_down", row, {"limit_price": limit_down_price})
 
-        # 量能事件
-        if pd.notna(row["vol_ma"]) and row["vol_ma"] > 0:
-            ratio = float(row["vol"] / row["vol_ma"])
-            if ratio >= VOL_BURST_RATIO:
-                fire("volume", "burst", row, {"vol_burst_ratio": round(ratio, 2)})
-
-        # 急涨/急跌
-        if pd.notna(row["pct_chg_intra"]):
-            if row["pct_chg_intra"] <= FAST_DROP_PCT:
-                fire("structure", "fast_drop", row, {})
-            if row["pct_chg_intra"] >= FAST_RISE_PCT:
-                fire("structure", "fast_rise", row, {})
-
     # 封板被砸开:在 hit_limit_up 之后某根 close < limit_up_price 且 hit 持续过 ≥ 2 根
     hit_times = [pd.Timestamp(a["time"]) for a in alerts if a["sub_event"] == "hit_limit_up"]
     if hit_times:
@@ -731,16 +708,6 @@ def build_minute_window_summary(bars: pd.DataFrame, alert_time: pd.Timestamp, lo
     }
 
 
-def is_catalyst_watch_item(watch_item: dict[str, Any]) -> bool:
-    return str(watch_item.get("source_family") or "") == "s7_catalyst_shadow"
-
-
-def latest_bars_until_cutoff(bars: pd.DataFrame, cutoff: pd.Timestamp | None) -> pd.DataFrame:
-    if cutoff is None:
-        return bars.copy()
-    return bars[bars["time"] <= cutoff].copy()
-
-
 def safe_float(value: Any) -> float | None:
     try:
         number = float(value)
@@ -750,202 +717,6 @@ def safe_float(value: Any) -> float | None:
         return None
     return number
 
-
-def build_catalyst_watch_summary(
-    watch_item: dict[str, Any],
-    bars: pd.DataFrame,
-    cutoff: pd.Timestamp | None,
-) -> dict[str, Any] | None:
-    selected = latest_bars_until_cutoff(bars, cutoff)
-    if selected.empty:
-        return None
-    first = selected.iloc[0]
-    latest = selected.iloc[-1]
-    first_open = safe_float(first.get("open"))
-    latest_close = safe_float(latest.get("close"))
-    if first_open is None or first_open <= 0 or latest_close is None:
-        return None
-
-    day_high = float(selected["high"].max())
-    day_low = float(selected["low"].min())
-    price_range = max(day_high - day_low, 0.0)
-    range_position = 0.5 if price_range <= 0 else (latest_close - day_low) / price_range
-    pct_from_open = (latest_close - first_open) / first_open * 100.0
-    entry_low = safe_float(watch_item.get("entry_zone_low"))
-    entry_high = safe_float(watch_item.get("entry_zone_high"))
-    stop_loss = safe_float(watch_item.get("stop_loss"))
-    target = safe_float(watch_item.get("target"))
-    in_entry_zone = entry_low is not None and entry_high is not None and entry_low <= latest_close <= entry_high
-
-    head_vol = float(selected["vol"].head(5).mean()) if len(selected) >= 5 else 0.0
-    tail_vol = float(selected["vol"].tail(5).mean()) if len(selected) >= 5 else 0.0
-    vol_ratio = None if head_vol <= 0 else tail_vol / head_vol
-
-    score = 50
-    reasons: list[str] = []
-    risks: list[str] = []
-    if pct_from_open >= 1.5:
-        score += 18
-        reasons.append("开盘后涨幅较强")
-    elif pct_from_open >= 0.2:
-        score += 10
-        reasons.append("开盘后保持红盘")
-    elif pct_from_open <= -2.0:
-        score -= 20
-        risks.append("开盘后跌幅偏大")
-    elif pct_from_open <= -0.8:
-        score -= 10
-        risks.append("开盘后走弱")
-
-    if in_entry_zone:
-        score += 18
-        reasons.append("价格仍在观察区间")
-    elif entry_low is not None and latest_close < entry_low:
-        score -= 8
-        risks.append("低于观察区间")
-    elif entry_high is not None and latest_close > entry_high and pct_from_open <= 5.0:
-        score += 8
-        reasons.append("突破观察区间上沿")
-
-    if range_position >= 0.7:
-        score += 12
-        reasons.append("位于日内区间上方")
-    elif range_position <= 0.3:
-        score -= 12
-        risks.append("位于日内区间下方")
-
-    if vol_ratio is not None and vol_ratio >= 1.5 and pct_from_open >= 0:
-        score += 10
-        reasons.append("近端量能放大")
-    elif vol_ratio is not None and vol_ratio >= 1.5 and pct_from_open < 0:
-        score -= 10
-        risks.append("放量但价格偏弱")
-
-    if stop_loss is not None and latest_close < stop_loss:
-        score -= 30
-        risks.append("跌破风控价")
-    if target is not None and latest_close >= target:
-        score += 8
-        reasons.append("触及目标价附近")
-
-    bounded_score = max(0, min(100, score))
-    if bounded_score >= 75:
-        decision = "优先观察"
-    elif bounded_score >= 55:
-        decision = "继续观察"
-    else:
-        decision = "降权等待"
-
-    return {
-        "ts_code": watch_item["ts_code"],
-        "name": watch_item.get("name", ""),
-        "signal_date": watch_item.get("signal_date"),
-        "time": latest["time"].strftime("%Y-%m-%d %H:%M:%S"),
-        "close": round(latest_close, 2),
-        "pct_from_open": round(pct_from_open, 2),
-        "range_position": round(range_position, 3),
-        "vol_ratio_tail_vs_head": None if vol_ratio is None else round(vol_ratio, 2),
-        "entry_zone": [entry_low, entry_high],
-        "stop_loss": stop_loss,
-        "target": target,
-        "score": bounded_score,
-        "decision": decision,
-        "reasons": reasons[:3],
-        "risks": risks[:3],
-        "note": watch_item.get("note", ""),
-    }
-
-
-def render_catalyst_watch_summary(rows: list[dict[str, Any]], trade_date: str) -> str:
-    sorted_rows = sorted(rows, key=lambda item: int(item.get("score") or 0), reverse=True)
-    lines = [f"# S7 催化观察池盘中取舍 {trade_date}", ""]
-    lines.append(f"- 观察票数: {len(rows)}")
-    lines.append("- 边界: 只读观察建议; 不产生 BUY/AUTO_PASS/交易动作")
-    lines.append(f"- 生成时间: {datetime.now().isoformat(timespec='seconds')}")
-    lines.append("")
-    lines.append("## 排名")
-    lines.append("")
-    lines.append("排名 | 票 | 决策 | 分数 | 当前价 | 开盘后 | 量能 | 理由 | 风险")
-    lines.append("---: | --- | --- | ---: | ---: | ---: | ---: | --- | ---")
-    for idx, row in enumerate(sorted_rows, start=1):
-        reasons = "、".join(row.get("reasons") or []) or "-"
-        risks = "、".join(row.get("risks") or []) or "-"
-        vol_ratio = row.get("vol_ratio_tail_vs_head")
-        vol_text = "-" if vol_ratio is None else f"{vol_ratio:.2f}x"
-        lines.append(
-            " | ".join([
-                str(idx),
-                f"{row.get('ts_code')} {row.get('name', '')}",
-                str(row.get("decision") or ""),
-                str(row.get("score") or 0),
-                f"{float(row.get('close') or 0):.2f}",
-                f"{float(row.get('pct_from_open') or 0):+.2f}%",
-                vol_text,
-                reasons,
-                risks,
-            ])
-        )
-    lines.append("")
-    return "\n".join(lines)
-
-
-def push_catalyst_watch_summary(
-    rows: list[dict[str, Any]],
-    trade_date: str,
-    state: dict[str, str],
-    evidence_path: Path,
-    run_stamp: str,
-) -> bool:
-    if not rows:
-        return False
-    sorted_rows = sorted(rows, key=lambda item: int(item.get("score") or 0), reverse=True)
-    summary_time = str(sorted_rows[0].get("time") or "")
-    push_key = f"{trade_date}|s7_catalyst_watch_summary|{summary_time[:16]}"
-    if push_key in state:
-        return False
-    assist_signal = build_summary_assist_signal(
-        module="intraday_watch",
-        trading_day=trade_date,
-        reason_code="s7_catalyst_watch_summary",
-        human_reason="S7 催化观察池批量摘要",
-        source_chain=["intraday_watch_summary", "s7_catalyst_shadow"],
-        evidence_path=evidence_path,
-        run_stamp=run_stamp,
-    )
-    if not summary_signal_is_accepted(assist_signal, trade_date, run_stamp, "catalyst_watch_summary"):
-        return False
-    top_rows = sorted_rows[:CATALYST_SUMMARY_TOP_N]
-    top_count = sum(1 for row in sorted_rows if row.get("decision") == "优先观察")
-    wait_count = sum(1 for row in sorted_rows if row.get("decision") == "继续观察")
-    down_count = sum(1 for row in sorted_rows if row.get("decision") == "降权等待")
-    title = f"[观察] S7催化取舍 {trade_date} top={top_count}"
-    content_lines = [
-        f"## S7 催化观察池盘中取舍 {trade_date}",
-        "",
-        f"- 只读观察: 优先={top_count} / 等待={wait_count} / 降权={down_count}",
-        render_assist_card_block(assist_signal),
-        "",
-        "### 前排",
-    ]
-    for idx, row in enumerate(top_rows, start=1):
-        reasons = "、".join(row.get("reasons") or []) or "-"
-        risks = "、".join(row.get("risks") or []) or "-"
-        content_lines.append(
-            f"{idx}. {row.get('name')}({row.get('ts_code')}) "
-            f"{row.get('decision')} score={row.get('score')} "
-            f"价={row.get('close')} 开盘后={row.get('pct_from_open')}% "
-            f"理由={reasons} 风险={risks}"
-        )
-    ok = push_wechat(
-        title=title,
-        content="\n".join(content_lines),
-        module="intraday_watch",
-        retry=True,
-    )
-    if ok:
-        state[push_key] = datetime.now().isoformat(timespec="seconds")
-        print(f"[push] {title}")
-    return bool(ok)
 
 
 def push_run_degradation_summary(
@@ -2110,7 +1881,6 @@ def main() -> None:
 
     INTRADAY_DIR.mkdir(parents=True, exist_ok=True)
     all_records: list[dict[str, Any]] = []
-    catalyst_watch_summaries: list[dict[str, Any]] = []
     opening_scenario_context = load_opening_scenario_context(trade_date)
     llm_budget_exhausted = False
     llm_budget_started_at = time.monotonic()
@@ -2129,10 +1899,6 @@ def main() -> None:
         if bars.empty:
             print(f"[warn] no minute bars for {ts_code} on {trade_date}", file=sys.stderr)
             continue
-        if is_catalyst_watch_item(item):
-            watch_summary = build_catalyst_watch_summary(item, bars, cutoff)
-            if watch_summary is not None:
-                catalyst_watch_summaries.append(watch_summary)
         alerts = detect_alerts_one(bars, item, cutoff)
         if not alerts:
             print(f"[info]   {ts_code}: 0 alerts")
@@ -2245,8 +2011,6 @@ def main() -> None:
     run_stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     jsonl_path = INTRADAY_DIR / f"intraday_watch_{trade_date}_{run_stamp}.jsonl"
     md_path = INTRADAY_DIR / f"intraday_watch_{trade_date}_{run_stamp}.md"
-    catalyst_summary_json_path = INTRADAY_DIR / f"intraday_watch_catalyst_summary_{trade_date}_{run_stamp}.json"
-    catalyst_summary_md_path = INTRADAY_DIR / f"intraday_watch_catalyst_summary_{trade_date}_{run_stamp}.md"
 
     with jsonl_path.open("w", encoding="utf-8") as fh:
         for rec in all_records:
@@ -2254,19 +2018,8 @@ def main() -> None:
             fh.write(json.dumps(normalized, ensure_ascii=False) + "\n")
 
     md_path.write_text(render_markdown(all_records, trade_date), encoding="utf-8")
-    if catalyst_watch_summaries:
-        catalyst_summary_json_path.write_text(
-            json.dumps(catalyst_watch_summaries, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        catalyst_summary_md_path.write_text(
-            render_catalyst_watch_summary(catalyst_watch_summaries, trade_date),
-            encoding="utf-8",
-        )
     print(f"[done] alerts={len(all_records)}  jsonl={jsonl_path}")
     print(f"[done] md={md_path}")
-    if catalyst_watch_summaries:
-        print(f"[done] catalyst_watch_summaries={len(catalyst_watch_summaries)} json={catalyst_summary_json_path}")
     if pro_review_stats is not None:
         print(f"[done] pro_review_stats={pro_review_stats}")
 
@@ -2281,9 +2034,8 @@ def main() -> None:
             jsonl_path,
             run_stamp,
         )
+        # catalyst watch summary 已退役（1min 链路下线）；--push-watch-summary 保留为 no-op
         summary_pushed = False
-        if args.push_watch_summary:
-            summary_pushed = push_catalyst_watch_summary(catalyst_watch_summaries, trade_date, push_state, jsonl_path, run_stamp)
         degradation_pushed = push_run_degradation_summary(all_records, pro_review_stats, trade_date, push_state, jsonl_path, run_stamp)
         pushed = 0
         for rec in all_records:

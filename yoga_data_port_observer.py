@@ -3,9 +3,9 @@
 """
 Read-only daily observer for YOGA data-port foundations.
 
-Runs the accepted Tushare realtime minute adapter and KPL HTTP adapter, then
-writes a compact summary for live observation. It does not change strategy
-inputs, AI prompts, relay routes, or production actions.
+Runs the KPL HTTP/catalog/enhancement adapters, then writes a compact summary
+for live observation. It does not change strategy inputs, AI prompts, relay
+routes, or production actions. (Tushare 1min port retired 2026-06.)
 """
 
 from __future__ import annotations
@@ -30,9 +30,13 @@ from yoga_data_port_adapters_kpl_enhancement import save_report as save_kpl_enha
 from yoga_data_port_adapters_kpl_enhancement import FALLBACK_SECTOR_PLATE_ID, FALLBACK_STOCK_ID
 from yoga_data_port_adapters_kpl_http import build_report as build_kpl_http_report
 from yoga_data_port_adapters_kpl_http import save_report as save_kpl_http_report
-from yoga_data_port_adapters_tushare_rt import build_report as build_tushare_report
-from yoga_data_port_adapters_tushare_rt import save_report as save_tushare_report
-from yoga_data_port_adapters_tushare_rt import split_ts_codes
+
+
+def split_ts_codes(raw_ts_code: str) -> list[str]:
+    codes: list[str] = [item.strip().upper() for item in raw_ts_code.split(",") if item.strip()]
+    if not codes:
+        raise ValueError("--ts-code must include at least one code")
+    return codes
 
 
 MODULE = "DataPortObserver"
@@ -140,92 +144,6 @@ def resolve_observer_ts_codes(raw_ts_code: str, observer_window: str, date_key: 
     return split_ts_codes(normalized)
 
 
-def freshness_rank(value: str) -> int:
-    ranks = {
-        "same_day_closed": 6,
-        "lunch_break": 5,
-        "live": 4,
-        "clock_skew_or_live": 4,
-        "same_day_lagged": 3,
-        "stale": 2,
-        "empty": 1,
-    }
-    return ranks.get(value, 0)
-
-
-def merge_latest_time(values: Sequence[str]) -> str:
-    present = [str(value) for value in values if str(value)]
-    return max(present) if present else ""
-
-
-def merge_first_time(values: Sequence[str]) -> str:
-    present = [str(value) for value in values if str(value)]
-    return min(present) if present else ""
-
-
-def build_midday_tushare_report(ts_codes: list[str], freq: str) -> dict[str, Any]:
-    per_code_reports = [build_tushare_report([code], freq) for code in ts_codes]
-    merged = dict(per_code_reports[0])
-    latest_bars: list[dict[str, Any]] = []
-    daily_bars: list[dict[str, Any]] = []
-    latest_times: list[str] = []
-    daily_first_times: list[str] = []
-    daily_latest_times: list[str] = []
-    freshness_values: list[str] = []
-    ready_ts_codes: list[str] = []
-    missing_ts_codes: list[str] = []
-    for code, report in zip(ts_codes, per_code_reports):
-        latest_bars.extend(list(report.get("latest_bars", [])))
-        daily_bars.extend(list(report.get("daily_bars", [])))
-        summary = dict(report.get("summary", {}))
-        latest_time = str(summary.get("latest_time", ""))
-        daily_window = summary.get("daily_window", {})
-        if isinstance(daily_window, dict):
-            daily_first_times.append(str(daily_window.get("first_time", "")))
-            daily_latest_times.append(str(daily_window.get("latest_time", "")))
-        latest_times.append(latest_time)
-        freshness_values.append(str(summary.get("freshness_class", "")))
-        if bool(summary.get("read_only_port_ready", False)):
-            ready_ts_codes.append(code)
-        else:
-            missing_ts_codes.append(code)
-    merged_summary = dict(merged.get("summary", {}))
-    merged_summary["read_only_port_ready"] = bool(ready_ts_codes)
-    merged_summary["latest_bar_count"] = len(latest_bars)
-    merged_summary["daily_bar_count"] = len(daily_bars)
-    merged_summary["latest_time"] = merge_latest_time(latest_times)
-    merged_summary["daily_window"] = {
-        "first_time": merge_first_time(daily_first_times),
-        "latest_time": merge_latest_time(daily_latest_times),
-    }
-    merged_summary["freshness_class"] = max(freshness_values, key=freshness_rank) if freshness_values else "empty"
-    merged_summary["selected_ts_codes"] = list(ts_codes)
-    merged_summary["ready_ts_codes"] = ready_ts_codes
-    merged_summary["missing_ts_codes"] = missing_ts_codes
-    merged["ts_codes"] = list(ts_codes)
-    merged["latest_bars"] = latest_bars
-    merged["daily_bars"] = daily_bars
-    merged["summary"] = merged_summary
-    return merged
-
-
-def tushare_component(report: dict[str, Any], output_path: str) -> ComponentStatus:
-    summary = dict(report.get("summary", {}))
-    freshness_class = str(summary.get("freshness_class", "unknown"))
-    return {
-        "name": "tushare_minute_price_volume",
-        "generated_at": str(report.get("generated_at", "")),
-        "ready": bool(summary.get("read_only_port_ready", False)),
-        "freshness_class": freshness_class,
-        "production_behavior_changed": bool(report.get("production_behavior_changed", True)),
-        "promotion_use_allowed": bool(report.get("promotion_use_allowed", True)),
-        "output_path": output_path,
-        "error_type": "",
-        "error_message": "",
-        "summary": summary,
-    }
-
-
 def kpl_http_component(report: dict[str, Any], output_path: str) -> ComponentStatus:
     summary = dict(report.get("summary", {}))
     freshness_class = str(summary.get("freshness_scope", "unknown"))
@@ -328,16 +246,6 @@ def build_observer_report(ts_codes: list[str], freq: str, stock_id: str, observe
 
     components: list[ComponentStatus] = []
     try:
-        if observer_window == "midday_pre_review":
-            tushare_report = build_midday_tushare_report(ts_codes, freq)
-        else:
-            tushare_report = build_tushare_report(ts_codes, freq)
-        tushare_output = save_tushare_report(tushare_report)
-        components.append(tushare_component(dict(tushare_report), tushare_output))
-    except Exception as exc:
-        components.append(failed_component("tushare_minute_price_volume", exc))
-
-    try:
         kpl_report = build_kpl_http_report(stock_id)
         kpl_output = save_kpl_http_report(kpl_report)
         components.append(kpl_http_component(dict(kpl_report), kpl_output))
@@ -372,7 +280,6 @@ def build_observer_report(ts_codes: list[str], freq: str, stock_id: str, observe
             "relay_routes_not_changed": True,
             "production_actions_not_changed": True,
             "socket_route_paused": True,
-            "tushare_price_volume_only": True,
             "kpl_http_ecology_only": True,
             "kpl_catalog_track_only": True,
             "kpl_enhancement_shadow_only": True,

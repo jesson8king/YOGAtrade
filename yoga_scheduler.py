@@ -339,7 +339,6 @@ SCHEDULE = [
     # [V23.1精简] Copilot盯盘: 4次→2次 (10:30+14:00足够)
     # ("10:30", "Copilot盯盘摘要",  "intel",  "copilot-summary"),    # 停用: 摘要类方糖降噪
     # ("14:00", "Copilot盯盘摘要",  "intel",  "copilot-summary"),    # 停用: 摘要类方糖降噪
-    ("10:33", "Tushare分钟价量确认", "direct", "yoga_data_port_adapters_tushare_rt.py build --from-accelerated-watch-set --freq 1MIN"),
     ("11:28", "KPL HTTP午间探针", "direct", "kpl_http_realtime_smoke.py"),
     ("11:29", "KPL HTTP午间探针(复验)", "direct", "kpl_http_realtime_smoke.py"),
     ("11:31", "数据港午间数据口刷新", "direct", "yoga_data_port_observer.py build --observer-window midday_pre_review --ts-code AUTO --freq 1MIN --stock-id AUTO"),
@@ -347,8 +346,6 @@ SCHEDULE = [
     ("11:34", "KPL板块竞价午间留痕", "direct", "kaipanla_collector.py sector_auction"),
     ("11:46", "关注股消息证据层(午间)", "direct", "yoga_focus_news_context.py build --date today --session midday --write --gateway"),
     ("13:05", "KPL全量接口探针(下午开盘)", "direct", "yoga_kpl_interface_deep_review.py probe --window afternoon_open --write"),
-    ("14:33", "Tushare分钟价量确认", "direct", "yoga_data_port_adapters_tushare_rt.py build --from-accelerated-watch-set --freq 1MIN"),
-    ("15:02", "Tushare分钟价量确认", "direct", "yoga_data_port_adapters_tushare_rt.py build --from-accelerated-watch-set --freq 1MIN"),
     ("17:15", "预测验证(V20)",   "intel",  "prediction-verify"),  # V20.0 Phase3
     # [V23.1删除] Copilot收盘复盘 — 与晚间战报重复
     ("23:00", "训练数据编译(V20)",  "intel",  "training-compile"),   # V20: 等投喂文件就位后编译
@@ -514,7 +511,6 @@ TASK_TIMEOUT = {
     "yoga_accelerated_evolution_dashboard.py build --write": 120,
     "kpl_lock_king_execution_ledger.py build --write": 90,
     "yoga_truth_ledger.py build --write": 120,
-    "yoga_data_port_adapters_tushare_rt.py build --from-accelerated-watch-set --freq 1MIN": 90,
     "factor_backtest/intraday_truth_loop.py --date today": 120,
     "yoga_gemini_scenario_accuracy_tracker.py build --date today --fetch-live --write": 120,
     "yoga_opening_scenario_prior_compare_summary.py build --date today --lookback-days 5 --write": 60,
