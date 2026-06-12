@@ -29,12 +29,6 @@ These tasks are the TATA V1 spine.
 | 09:26 | Gemini剧本校验基线 | `yoga_opening_scenario_validator.py run --date today --phase t0925 --write` |
 | 09:36 | Gemini剧本校验快照 | `yoga_opening_scenario_validator.py run --date today --phase t0935 --fetch-live --write --push --push-policy critical` |
 | 09:46 | Gemini剧本校验汇总 | `yoga_opening_scenario_validator.py run --date today --phase t0945 --fetch-live --write --push --push-policy summary` |
-| 10:06 | Gemini剧本前瞻(10:05) | `yoga_opening_scenario_validator.py run --date today --phase t1005 --fetch-live --write --push --push-policy balanced` |
-| 10:36 | Gemini剧本前瞻(10:35) | `yoga_opening_scenario_validator.py run --date today --phase t1035 --fetch-live --write --push --push-policy balanced` |
-| 11:06 | Gemini剧本前瞻(11:05) | `yoga_opening_scenario_validator.py run --date today --phase t1105 --fetch-live --write --push --push-policy balanced` |
-| 13:36 | Gemini剧本前瞻(13:35) | `yoga_opening_scenario_validator.py run --date today --phase t1335 --fetch-live --write --push --push-policy balanced` |
-| 14:06 | Gemini剧本前瞻(14:05) | `yoga_opening_scenario_validator.py run --date today --phase t1405 --fetch-live --write --push --push-policy balanced` |
-| 14:51 | Gemini剧本前瞻(14:50) | `yoga_opening_scenario_validator.py run --date today --phase t1450 --fetch-live --write --push --push-policy balanced` |
 | 09:33 | 盘中紧急事件哨兵 | `yoga_intraday_urgent_sentinel.py run --date today --write --push` |
 | 09:41 | 盘中紧急事件哨兵 | `yoga_intraday_urgent_sentinel.py run --date today --write --push` |
 | 09:49 | 盘中紧急事件哨兵 | `yoga_intraday_urgent_sentinel.py run --date today --write --push` |
@@ -76,13 +70,6 @@ These tasks are visible to TATA V1 but should be labeled as supporting or conser
 | 09:30 | KPL采集启动 | `intel.kpl-collector-start` | KPL data collection |
 | 09:31 | KPL锁王形成提醒 | `kpl_lock_king_live_guard.py run --phase LOCK_FORMING --write` | manual-only KPL execution watch |
 | 09:35 | KPL锁王执行提醒 | `kpl_lock_king_live_guard.py run --phase LOCK_EXECUTION --write` | manual-only KPL execution watch |
-| 09:35 | 持仓盘中监控 | `factor_backtest/intraday_watch.py --date today --push-watch-summary --auto-pro-review` | position observation line |
-| 10:05 | 持仓盘中监控 | `factor_backtest/intraday_watch.py --date today --auto-pro-review` | position observation line |
-| 10:35 | 持仓盘中监控 | `factor_backtest/intraday_watch.py --date today --auto-pro-review` | position observation line |
-| 11:05 | 持仓盘中监控 | `factor_backtest/intraday_watch.py --date today --auto-pro-review` | position observation line |
-| 13:35 | 持仓盘中监控 | `factor_backtest/intraday_watch.py --date today --auto-pro-review` | position observation line |
-| 14:05 | 持仓盘中监控 | `factor_backtest/intraday_watch.py --date today --auto-pro-review` | position observation line |
-| 14:50 | 持仓盘中监控(尾盘) | `factor_backtest/intraday_watch.py --date today --auto-pro-review` | position observation line |
 | 09:46 | KPL观察验收(分时) | `kpl_observation_acceptance.py confirm --stage minute --write` | KPL observation line |
 | 09:47 | KPL锁王确认提醒 | `kpl_lock_king_live_guard.py run --phase LOCK_CONFIRMED --write` | manual-only KPL execution watch |
 | 09:50 | KPL观察验收(补跑) | `kpl_observation_acceptance.py confirm --stage minute-late --write` | KPL observation line |
