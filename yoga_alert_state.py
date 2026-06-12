@@ -114,6 +114,18 @@ SENTINEL_EVENT_TO_STATE: dict[str, str] = {
     "break_gemini_abort": STATE_RISK_CONFIRMED,
     "break_support_two_bars": STATE_RISK_CONFIRMED,
     "break_support_latest": STATE_RISK_WARNING,
+    # intraday guidance families (F1-F6, snapshot-driven sentinel)
+    "exit_now_manual": STATE_RISK_CONFIRMED,
+    "reduce_or_exit": STATE_RISK_CONFIRMED,
+    "reduce_structural": STATE_RISK_CONFIRMED,
+    "target_hit_consider_reduce": STATE_REALIZATION_CONFIRMED,
+    "target_hit_fading_reduce": STATE_REALIZATION_CONFIRMED,
+    "limit_up_sealing_hold": STATE_ACCELERATION_WATCH,
+    "limit_up_broken_reduce": STATE_RISK_WARNING,
+    "weakening_reduce_watch": STATE_RISK_WARNING,
+    "manual_entry_condition_met": STATE_REPAIR_CONFIRMED,
+    "breakout_failed_stand_aside": STATE_RISK_WARNING,
+    "momentum_lost_drop": STATE_RISK_WARNING,
 }
 
 
