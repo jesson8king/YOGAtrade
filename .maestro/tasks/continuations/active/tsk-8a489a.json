@@ -1,0 +1,13 @@
+{
+  "taskId": "tsk-8a489a",
+  "status": "in_progress",
+  "lastActiveAt": "2026-06-12T07:53:32.218Z",
+  "currentState": "Close supplement scheduler hook and 2-day truth rerun hook landed; targeted scheduler coverage and resolver tests pass, with one pre-existing broad DAG fixture failure unrelated to this patch.",
+  "nextAction": "When 20260612/next-trade-day daily_cache lands, let the 17:06 scheduler hook rerun build-window and then extend scorecard consumption in tsk-d63214.",
+  "keyDecisions": [],
+  "activeAgent": {
+    "type": "codex",
+    "sessionId": "019eb6f1-02af-78f3-89d9-86a9d441dab7",
+    "lastSeenAt": "2026-06-12T07:53:32.218Z"
+  }
+}

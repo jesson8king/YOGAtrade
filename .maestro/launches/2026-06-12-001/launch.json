@@ -1,0 +1,30 @@
+{
+  "id": "2026-06-12-001",
+  "createdAt": "2026-06-12T05:48:49.664Z",
+  "task": "回测校准盘中指导 F4 突破参与阈值: 用 Tushare 历史 5min 数据统计 breakout bar 量比/主动买占比/距涨停空间三个维度的分布, 评估当前初始值(1.5x/0.50/2%)的分位位置并给出建议值. 只产出报告(md+json)到 factor_backtest/reports/, 不修改 yoga_intraday_guidance_engine.py. 工作目录 /Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base",
+  "name": "F4阈值历史回测校准",
+  "agent": "codex",
+  "model": "gpt-5.4",
+  "status": "launched",
+  "wait": false,
+  "sourceDir": "/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base",
+  "targetDir": "/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base",
+  "promptPath": ".maestro/launches/2026-06-12-001/prompt.md",
+  "outputPath": ".maestro/launches/2026-06-12-001/output.log",
+  "command": [
+    "codex",
+    "exec",
+    "--cd",
+    "/Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base",
+    "--full-auto",
+    "--model",
+    "gpt-5.4",
+    "## Task\n\n回测校准盘中指导 F4 突破参与阈值: 用 Tushare 历史 5min 数据统计 breakout bar 量比/主动买占比/距涨停空间三个维度的分布, 评估当前初始值(1.5x/0.50/2%)的分位位置并给出建议值. 只产出报告(md+json)到 factor_backtest/reports/, 不修改 yoga_intraday_guidance_engine.py. 工作目录 /Users/guard-pig/Documents/YOGA_SYSTEM/jaeger_base\n\n## Context\n\n- This handoff was created from the current repository state without a single active mission feature to anchor it.\n- Use the task description plus the current branch and changed files to recover the exact working context.\n\n## Relevant Files\n\n- `maestro/tasks/tasks.jsonl` — Changed locally in the current branch; inspect it before editing related code.\n- `regime_today.json` — Changed locally in the current branch; inspect it before editing related code.\n- `.maestro/tasks/batches/` — Changed locally in the current branch; inspect it before editing related code.\n- `.maestro/tasks/candidates/` — Changed locally in the current branch; inspect it before editing related code.\n- `.maestro/tasks/continuations/active/tsk-28ffec.json` — Changed locally in the current branch; inspect it before editing related code.\n- `.maestro/tasks/continuations/completed/` — Changed locally in the current branch; inspect it before editing related code.\n- `.maestro/tasks/local-history/tsk-28ffec.jsonl` — Changed locally in the current branch; inspect it before editing related code.\n- `.maestro/tasks/local-history/tsk-5e4f4a.jsonl` — Changed locally in the current branch; inspect it before editing related code.\n- `factor_backtest/reports/intraday_watch/intraday_watch_20260612_20260612_093915.jsonl` — Changed locally in the current branch; inspect it before editing related code.\n- `factor_backtest/reports/intraday_watch/intraday_watch_20260612_20260612_093915.md` — Changed locally in the current branch; inspect it before editing related code.\n- `factor_backtest/reports/intraday_watch/intraday_watch_20260612_20260612_101005.jsonl` — Changed locally in the current branch; inspect it before editing related code.\n- `factor_backtest/reports/intraday_watch/intraday_watch_20260612_20260612_101005.md` — Changed locally in the current branch; inspect it before editing related code.\n\n## Current State\n\n- engine 已落地: yoga_intraday_guidance_engine.py 行41-43 定义 F4 初始阈值 F4_MIN_VOLUME_RATIO=1.5(量比,vs 5日同时段均量), F4_MIN_ACTIVE_BUY_RATIO=0.50(KPL主动买占比), F4_MIN_LIMIT_HEADROOM_PCT=2.0(距涨停空间%). 39项冒烟测试通过. 本地仅有1只票的5min历史(factor_backtest/data/minute_5min/000006.SZ.parquet, 2025-12-16~2026-05-15)\n- Next action: 用历史5min数据回测三个F4阈值的分布: 对样本池(近60交易日内出现过5min收盘突破日内前高的票) 统计 breakout bar 的量比分布/当日资金占比分布/突破时距涨停空间分布, 给出各阈值的分位数位置和建议值. 数据获取: jaeger_core.get_tushare_pro().stk_mins(ts_code,freq='5min',start_date,end_date), 注意频控(参考 factor_backtest/intraday_watch.py:561 的用法). 产出: factor_backtest/reports/ 下校准报告(md+json), 不要直接改 engine 阈值\n- Git branch: codex/yoga-20260508\n- Working tree: dirty (+7 -1)\n- Recent commits: 4fedfb8 auto-backup: 2026-06-11 23:59:00 | 7558720 feat: add cumulative pool lift metric and trade-day snapshot staleness warning | 643a2fe feat: land TATA high-conviction v2 and daily brief\n- Changed files: maestro/tasks/tasks.jsonl, regime_today.json, .maestro/tasks/batches/, .maestro/tasks/candidates/, .maestro/tasks/continuations/active/tsk-28ffec.json, .maestro/tasks/continuations/completed/, .maestro/tasks/local-history/tsk-28ffec.jsonl, .maestro/tasks/local-history/tsk-5e4f4a.jsonl\n\n## What Was Tried\n\n- Snapshot: Claimed by claude-intraday-redesign-20260612\n- Snapshot: Started work\n- Next action: Next action updated\n- Decision: Decision added: 量比口径=breakout bar volume / 前5个交易日同时段bar均量(engine.same_slot_volume_baseline 同口径)\n- No structured mission or agent report was available for this handoff.\n- Start by inspecting the changed files and recent commits before editing.\n\n## Decisions\n\n- 量比口径=breakout bar volume / 前5个交易日同时段bar均量(engine.same_slot_volume_baseline 同口径)\n- No prior Maestro-specific decisions were attached to this handoff.\n- Preserve the current workspace intent rather than broadening scope.\n\n## Acceptance Criteria\n\n- [ ] Complete the task described in the Task section.\n- [ ] Verify the touched surface area before stopping.\n\n## Constraints\n\n- The source workspace already has uncommitted changes. Preserve unrelated edits and do not revert work you did not make.\n- Do not broaden scope beyond the task described above.\n- Match the existing repo conventions and keep edits scoped to the task."
+  ],
+  "refs": {
+    "taskId": "tsk-28ffec"
+  },
+  "createdByAgent": "claude",
+  "createdBySessionId": "intraday-redesign-20260612",
+  "pid": 10938
+}

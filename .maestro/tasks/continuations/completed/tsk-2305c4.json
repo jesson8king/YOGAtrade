@@ -1,0 +1,8 @@
+{
+  "taskId": "tsk-2305c4",
+  "status": "completed",
+  "lastActiveAt": "2026-06-12T06:40:26.941Z",
+  "currentState": "Completed: 1min链路清理完成: intraday_watch删catalyst评分/分钟规则/今日fetch路径; opening_guard的fetch_minute_bars退役(评分降级NO_DATA,待§5.2重建); scenario_validator的fetch_live_bars改relay closed 5min; observer/scheduler已去tushare_rt; acceptance无调度无需动. 39项回归通过(2失败为历史遗留与本次无关)",
+  "nextAction": "Review the completed task and decide whether follow-up work is needed.",
+  "keyDecisions": []
+}

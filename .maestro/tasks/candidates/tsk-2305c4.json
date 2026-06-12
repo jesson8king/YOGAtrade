@@ -1,0 +1,30 @@
+{
+  "id": "tsk-2305c4",
+  "sourceTaskId": "tsk-2305c4",
+  "sourceType": "task-close",
+  "title": "清理 Tushare 1min 链路（4文件+适配器退役）",
+  "reason": "1min链路清理完成: intraday_watch删catalyst评分/分钟规则/今日fetch路径; opening_guard的fetch_minute_bars退役(评分降级NO_DATA,待§5.2重建); scenario_validator的fetch_live_bars改relay closed 5min; observer/scheduler已去tushare_rt; acceptance无调度无需动. 39项回归通过(2失败为历史遗留与本次无关)",
+  "keywords": [
+    "tushare",
+    "1min",
+    "intraday",
+    "watch",
+    "catalyst",
+    "fetch",
+    "opening",
+    "guard",
+    "minute",
+    "bars",
+    "data",
+    "scenario",
+    "validator",
+    "live",
+    "relay",
+    "closed",
+    "5min",
+    "observer",
+    "scheduler",
+    "acceptance"
+  ],
+  "capturedAt": "2026-06-12T06:40:26.943Z"
+}

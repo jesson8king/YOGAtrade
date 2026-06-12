@@ -1,0 +1,27 @@
+{
+  "id": "tsk-28ffec",
+  "sourceTaskId": "tsk-28ffec",
+  "sourceType": "task-close",
+  "title": "Codex：用历史 5min 数据回测 F4 阈值（量比1.5x/资金比0.50/空间2%）分布校准",
+  "reason": "重放校准完成并落地gate调整: F4阈值保持不变; engine新增effective_prior(hunter_plan仅F4解封prior=2)+风险向警报默认manual_review可推; F5保持observe; KPL硬挡保留; s7维持封禁; 报告见factor_backtest/reports/guidance_replay_20260317_20260612_*.md",
+  "keywords": [
+    "codex",
+    "5min",
+    "gate",
+    "engine",
+    "effective",
+    "prior",
+    "hunter",
+    "plan",
+    "manual",
+    "review",
+    "observe",
+    "kpl",
+    "factor",
+    "backtest",
+    "reports",
+    "guidance",
+    "replay"
+  ],
+  "capturedAt": "2026-06-12T07:28:34.473Z"
+}

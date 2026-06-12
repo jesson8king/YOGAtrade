@@ -1,0 +1,17 @@
+{
+  "id": "tsk-5e4f4a",
+  "sourceTaskId": "tsk-5e4f4a",
+  "sourceType": "task-close",
+  "title": "盘中指导落盘器 yoga_intraday_guidance_recorder.py（schema+静默对照+收盘补记）",
+  "reason": "recorder+engine 落地并通过39项合成数据冒烟测试（F1-F6+三层gating）",
+  "keywords": [
+    "yoga",
+    "intraday",
+    "guidance",
+    "recorder",
+    "schema",
+    "engine",
+    "gating"
+  ],
+  "capturedAt": "2026-06-12T05:46:31.154Z"
+}

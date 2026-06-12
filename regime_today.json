@@ -1,39 +1,39 @@
 {
-  "detect_date": "20260611",
-  "detect_time": "20:10:30",
-  "regime_score": 40,
-  "regime_type": "OSCILLATION",
-  "regime": "OSCILLATION",
-  "score": 40,
+  "detect_date": "20260612",
+  "detect_time": "20:10:17",
+  "regime_score": 39,
+  "regime_type": "BEAR_WEAK",
+  "regime": "BEAR_WEAK",
+  "score": 39,
   "dimensions": {
     "index_trend": 7,
     "breadth_trend": 5,
     "volume_trend": 8,
     "volatility": 8,
-    "sector_rotation": 8,
-    "fund_flow": 4
+    "sector_rotation": 5,
+    "fund_flow": 6
   },
   "dimension_details": {
-    "index_trend": "上证:20(斜率-1.6%) | 深成:45(斜率-0.7%) | 创业板:55(斜率+1.8%)",
-    "breadth_trend": "均比36% 趋势↑",
-    "volume_trend": "量比0.92x",
-    "volatility": "ATR%:1.5% 收膨比:1.05",
-    "sector_rotation": "集中度26% 热点:半导体/化工原料",
-    "fund_flow": "融资9527亿(-0.3%近5日) | 量价1/5日偏多"
+    "index_trend": "上证:20(斜率-1.8%) | 深成:35(斜率-1.1%) | 创业板:55(斜率+1.1%)",
+    "breadth_trend": "均比33% 趋势↑",
+    "volume_trend": "量比0.94x",
+    "volatility": "ATR%:1.6% 收膨比:1.09",
+    "sector_rotation": "集中度18% 热点:电气设备/软件服务",
+    "fund_flow": "融资9509亿(-0.2%近5日) | 量价2/5日偏多"
   },
   "adaptive_params": {
-    "hunter_max_picks": 2,
-    "hunter_min_amount": 5000,
-    "hunter_fund_net_pct": 2.0,
-    "confirm_skip_above_pct": 0.015,
-    "trend_rider_min_score": 35,
-    "dragon_return_min_score": 30,
-    "max_total_position": 40,
-    "single_position_max": 20,
-    "stop_loss_atr_mult": 1.5,
-    "env_desc_prefix": "⚪震荡"
+    "hunter_max_picks": 1,
+    "hunter_min_amount": 6000,
+    "hunter_fund_net_pct": 3.0,
+    "confirm_skip_above_pct": 0.01,
+    "trend_rider_min_score": 55,
+    "dragon_return_min_score": 50,
+    "max_total_position": 25,
+    "single_position_max": 15,
+    "stop_loss_atr_mult": 1.3,
+    "env_desc_prefix": "🟠偏空"
   },
-  "substate": "一般震荡",
-  "substate_desc": "OSCILLATION/一般震荡",
-  "updated_by_state": "2026-06-11 20:10:34"
+  "substate": "抵抗下跌",
+  "substate_desc": "BEAR_WEAK/抵抗下跌",
+  "updated_by_state": "2026-06-12 20:10:22"
 }

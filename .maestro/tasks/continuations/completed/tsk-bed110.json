@@ -1,0 +1,8 @@
+{
+  "taskId": "tsk-bed110",
+  "status": "completed",
+  "lastActiveAt": "2026-06-12T06:10:22.945Z",
+  "currentState": "Completed: sentinel run_once rewritten: snapshot-batch driven, F1-F6 engine detections -> legacy event envelope -> push chain unchanged; guidance records written to track/intraday_guidance with delivery reasons; live --write run verified (335 scanned, 2 events recorded); 48 regression tests pass",
+  "nextAction": "Review the completed task and decide whether follow-up work is needed.",
+  "keyDecisions": []
+}

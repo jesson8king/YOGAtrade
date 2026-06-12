@@ -1,0 +1,35 @@
+{
+  "batchId": "intraday-guidance-redesign-20260612",
+  "created": [
+    {
+      "name": "recorder",
+      "id": "tsk-5e4f4a",
+      "status": "pending"
+    },
+    {
+      "name": "resolver",
+      "id": "tsk-8a489a",
+      "status": "pending"
+    },
+    {
+      "name": "scorecard",
+      "id": "tsk-d63214",
+      "status": "pending"
+    },
+    {
+      "name": "sentinel",
+      "id": "tsk-bed110",
+      "status": "pending"
+    },
+    {
+      "name": "cleanup",
+      "id": "tsk-2305c4",
+      "status": "pending"
+    },
+    {
+      "name": "backtest",
+      "id": "tsk-28ffec",
+      "status": "pending"
+    }
+  ]
+}

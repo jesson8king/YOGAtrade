@@ -1,0 +1,11 @@
+{
+  "taskId": "tsk-28ffec",
+  "status": "completed",
+  "lastActiveAt": "2026-06-12T07:28:34.472Z",
+  "currentState": "Completed: 重放校准完成并落地gate调整: F4阈值保持不变; engine新增effective_prior(hunter_plan仅F4解封prior=2)+风险向警报默认manual_review可推; F5保持observe; KPL硬挡保留; s7维持封禁; 报告见factor_backtest/reports/guidance_replay_20260317_20260612_*.md",
+  "nextAction": "Review the completed task and decide whether follow-up work is needed.",
+  "keyDecisions": [
+    "量比口径=breakout bar volume / 前5个交易日同时段bar均量(engine.same_slot_volume_baseline 同口径)",
+    "s7_catalyst_shadow保持封禁(探针0/11胜率)"
+  ]
+}

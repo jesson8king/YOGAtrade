@@ -1,0 +1,302 @@
+{
+  "report_type": "f4_breakout_threshold_calibration",
+  "status": "partial_offline_proxy",
+  "generated_at": "2026-06-12T13:59:38",
+  "current_thresholds": {
+    "volume_ratio": 1.5,
+    "active_buy_ratio": 0.5,
+    "limit_headroom_pct": 2.0
+  },
+  "recommended_values_primary": {
+    "volume_ratio": 1.5,
+    "active_buy_ratio_proxy": 0.5,
+    "limit_headroom_pct": 2.0,
+    "decision": "hold_current_values"
+  },
+  "recommended_values_observe_only": {
+    "volume_ratio": 1.5,
+    "active_buy_ratio_proxy": 0.49,
+    "limit_headroom_pct": 2.0,
+    "decision": "slightly_higher_recall_proxy_only"
+  },
+  "coverage": {
+    "intraday_watch_report_files": 135,
+    "relay_context_records": 3711,
+    "relay_context_files": 40,
+    "deduped_5m_bars": 24394,
+    "deduped_latest_bar_records": 1628,
+    "breakout_samples_total": 63,
+    "breakout_samples_with_volume_baseline": 30,
+    "breakout_samples_all_three_dimensions": 30,
+    "baseline_days_distribution": {
+      "1": 11,
+      "2": 7,
+      "3": 3,
+      "4": 5,
+      "5": 4
+    },
+    "breakout_by_trade_date": {
+      "20260605": 3,
+      "20260608": 9,
+      "20260609": 9,
+      "20260611": 4,
+      "20260612": 38
+    },
+    "breakout_alert_mix": {
+      "burst": 42,
+      "fast_rise": 16,
+      "fast_drop": 5
+    },
+    "report_span": {
+      "report_file_start": "20260519",
+      "report_file_end": "20260612",
+      "breakout_sample_start": "20260605",
+      "breakout_sample_end": "20260612"
+    },
+    "local_tushare_minute_cache": {
+      "json_files": 31,
+      "unique_dates": 31,
+      "unique_codes": 2,
+      "codes": [
+        "510300.SH",
+        "600000.SH"
+      ]
+    }
+  },
+  "limitations": [
+    "当前沙箱内 api.waditu.com 与 api.tushare.pro 均 DNS 失败，无法在线回拉 stk_mins。",
+    "本次 volume_ratio 基于 intraday_watch 已落盘 relay 5m 历史拼接，baseline 常见仅 1-2 个前序交易日，不等同于完整 5 日 Tushare 历史。",
+    "active_buy_ratio 无历史落盘，使用 kpl_redball.buy_pressure_pct / 100 作为代理口径，仅能做方向性参考，不能直接视为 engine 口径真值。",
+    "breakout 实际样本窗口仅覆盖本地可读 archive 内的 20260605-20260612，不足 60 交易日。"
+  ],
+  "metrics": {
+    "volume_ratio": {
+      "definition": "breakout bar volume / local archived same-slot mean volume over previous up to 5 sessions",
+      "current_threshold": 1.5,
+      "stats_all_available": {
+        "sample_n": 30,
+        "mean": 3.5876,
+        "min": 0.1596,
+        "p10": 0.717,
+        "p25": 1.1567,
+        "p50": 2.6673,
+        "p75": 4.3115,
+        "p90": 6.1587,
+        "max": 25.355,
+        "threshold_percentile": 0.3667,
+        "pass_rate": 0.6333
+      },
+      "stats_consistent_sample": {
+        "sample_n": 30,
+        "mean": 3.5876,
+        "min": 0.1596,
+        "p10": 0.717,
+        "p25": 1.1567,
+        "p50": 2.6673,
+        "p75": 4.3115,
+        "p90": 6.1587,
+        "max": 25.355,
+        "threshold_percentile": 0.3667,
+        "pass_rate": 0.6333
+      },
+      "recommended_value": 1.5,
+      "observe_only_value": 1.5,
+      "comment": "当前 1.5x 位于离线样本约 36.7% 分位，单维保留约 63.3% breakout bars；在 baseline 多为 1-2 日的前提下，不建议据此大改。"
+    },
+    "buy_pressure_ratio_proxy": {
+      "definition": "kpl_redball.buy_pressure_pct / 100, used as proxy for active_buy_ratio",
+      "current_threshold": 0.5,
+      "stats_all_available": {
+        "sample_n": 63,
+        "mean": 0.5204,
+        "min": 0.33,
+        "p10": 0.4218,
+        "p25": 0.468,
+        "p50": 0.51,
+        "p75": 0.5665,
+        "p90": 0.613,
+        "max": 1.0,
+        "threshold_percentile": 0.4127,
+        "pass_rate": 0.5873
+      },
+      "stats_consistent_sample": {
+        "sample_n": 30,
+        "mean": 0.5103,
+        "min": 0.421,
+        "p10": 0.4414,
+        "p25": 0.472,
+        "p50": 0.505,
+        "p75": 0.5523,
+        "p90": 0.5771,
+        "max": 0.669,
+        "threshold_percentile": 0.4667,
+        "pass_rate": 0.5333
+      },
+      "recommended_value": 0.5,
+      "observe_only_value": 0.49,
+      "comment": "0.50 位于代理分布约 41%-47% 分位；考虑到这是 proxy，不建议先动真阈值，如需提召回可先观察 0.49。"
+    },
+    "headroom_pct": {
+      "definition": "(limit_up - breakout_close) / breakout_close * 100",
+      "current_threshold": 2.0,
+      "stats_all_available": {
+        "sample_n": 63,
+        "mean": 7.2877,
+        "min": 0.0,
+        "p10": 1.0244,
+        "p25": 3.7328,
+        "p50": 7.1839,
+        "p75": 9.2256,
+        "p90": 15.2727,
+        "max": 18.5586,
+        "threshold_percentile": 0.1587,
+        "pass_rate": 0.8413
+      },
+      "stats_consistent_sample": {
+        "sample_n": 30,
+        "mean": 5.6932,
+        "min": 0.0,
+        "p10": 0.1546,
+        "p25": 2.0885,
+        "p50": 5.1116,
+        "p75": 8.3585,
+        "p90": 11.72,
+        "max": 13.9158,
+        "threshold_percentile": 0.2333,
+        "pass_rate": 0.7667
+      },
+      "recommended_value": 2.0,
+      "observe_only_value": 2.0,
+      "comment": "2% 在单维上偏宽，但在三维联立样本里仍把 10 个 volume+buy 候选压到 6 个，现阶段没有足够离线证据支持上调。"
+    }
+  },
+  "joint_gate": {
+    "consistent_sample_n": 30,
+    "current_threshold_pass_count": 6,
+    "current_threshold_pass_rate": 0.2,
+    "observe_only_pass_count": 7,
+    "observe_only_pass_rate": 0.2333
+  },
+  "sample_examples": [
+    {
+      "ts_code": "600869.SH",
+      "bar_time": "2026-06-05 14:10:00",
+      "trade_date": "20260605",
+      "alert_sub_event": "fast_rise",
+      "breakout_pct": 0.1721,
+      "volume_ratio": 6.6865,
+      "headroom_pct": 0.1718,
+      "buy_pressure_ratio_proxy": 0.532,
+      "baseline_days": 1,
+      "report_file": "intraday_watch_20260605_20260605_140851.jsonl"
+    },
+    {
+      "ts_code": "600726.SH",
+      "bar_time": "2026-06-08 09:40:00",
+      "trade_date": "20260608",
+      "alert_sub_event": "fast_rise",
+      "breakout_pct": 2.1882,
+      "volume_ratio": 1.7578,
+      "headroom_pct": 10.1713,
+      "buy_pressure_ratio_proxy": 0.482,
+      "baseline_days": 1,
+      "report_file": "intraday_watch_20260608_20260608_093730.jsonl"
+    },
+    {
+      "ts_code": "600396.SH",
+      "bar_time": "2026-06-08 09:40:00",
+      "trade_date": "20260608",
+      "alert_sub_event": "fast_drop",
+      "breakout_pct": 1.1994,
+      "volume_ratio": 1.1372,
+      "headroom_pct": 8.6914,
+      "buy_pressure_ratio_proxy": 0.532,
+      "baseline_days": 1,
+      "report_file": "intraday_watch_20260608_20260608_093730.jsonl"
+    },
+    {
+      "ts_code": "688017.SH",
+      "bar_time": "2026-06-08 10:10:00",
+      "trade_date": "20260608",
+      "alert_sub_event": "fast_rise",
+      "breakout_pct": 0.8256,
+      "volume_ratio": 6.1001,
+      "headroom_pct": 13.9158,
+      "buy_pressure_ratio_proxy": 0.471,
+      "baseline_days": 1,
+      "report_file": "intraday_watch_20260608_20260608_100755.jsonl"
+    },
+    {
+      "ts_code": "603005.SH",
+      "bar_time": "2026-06-08 10:10:00",
+      "trade_date": "20260608",
+      "alert_sub_event": "fast_rise",
+      "breakout_pct": 0.4421,
+      "volume_ratio": 0.8064,
+      "headroom_pct": 5.5963,
+      "buy_pressure_ratio_proxy": 0.475,
+      "baseline_days": 1,
+      "report_file": "intraday_watch_20260608_20260608_100755.jsonl"
+    },
+    {
+      "ts_code": "600487.SH",
+      "bar_time": "2026-06-08 10:10:00",
+      "trade_date": "20260608",
+      "alert_sub_event": "fast_drop",
+      "breakout_pct": 0.3183,
+      "volume_ratio": 0.7745,
+      "headroom_pct": 8.208,
+      "buy_pressure_ratio_proxy": 0.501,
+      "baseline_days": 1,
+      "report_file": "intraday_watch_20260608_20260608_100755.jsonl"
+    },
+    {
+      "ts_code": "601869.SH",
+      "bar_time": "2026-06-08 10:10:00",
+      "trade_date": "20260608",
+      "alert_sub_event": "fast_rise",
+      "breakout_pct": 0.5979,
+      "volume_ratio": 0.5007,
+      "headroom_pct": 12.3563,
+      "buy_pressure_ratio_proxy": 0.461,
+      "baseline_days": 1,
+      "report_file": "intraday_watch_20260608_20260608_100755.jsonl"
+    },
+    {
+      "ts_code": "002735.SZ",
+      "bar_time": "2026-06-08 10:40:00",
+      "trade_date": "20260608",
+      "alert_sub_event": "fast_rise",
+      "breakout_pct": 0.8139,
+      "volume_ratio": 1.2154,
+      "headroom_pct": 6.7277,
+      "buy_pressure_ratio_proxy": 0.564,
+      "baseline_days": 1,
+      "report_file": "intraday_watch_20260608_20260608_103851.jsonl"
+    },
+    {
+      "ts_code": "002896.SZ",
+      "bar_time": "2026-06-08 14:55:00",
+      "trade_date": "20260608",
+      "alert_sub_event": "fast_rise",
+      "breakout_pct": 1.5341,
+      "volume_ratio": 4.7272,
+      "headroom_pct": 1.5642,
+      "buy_pressure_ratio_proxy": 0.476,
+      "baseline_days": 2,
+      "report_file": "intraday_watch_20260608_20260608_145357.jsonl"
+    },
+    {
+      "ts_code": "301013.SZ",
+      "bar_time": "2026-06-09 10:10:00",
+      "trade_date": "20260609",
+      "alert_sub_event": "burst",
+      "breakout_pct": 1.8484,
+      "volume_ratio": 1.4464,
+      "headroom_pct": 12.9074,
+      "buy_pressure_ratio_proxy": 0.559,
+      "baseline_days": 2,
+      "report_file": "intraday_watch_20260609_20260609_100759.jsonl"
+    }
+  ]
+}

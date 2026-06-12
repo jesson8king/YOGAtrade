@@ -167,6 +167,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
             "forward-candidates",
             "collect-relay-snapshot",
             "forward-shadow-status",
+            "repair-relay-snapshots",
         ),
     )
     parser.add_argument("--start-date", required=False, default="")
@@ -1640,6 +1641,37 @@ def stage_expected_minutes(stage: str) -> int:
     return 30
 
 
+def stage_cutoff_timestamp(entry_date: str, stage: str) -> pd.Timestamp:
+    date_text: str = str(entry_date)
+    stage_text: str = str(stage).zfill(4)
+    return pd.Timestamp(
+        datetime(
+            int(date_text[0:4]),
+            int(date_text[4:6]),
+            int(date_text[6:8]),
+            int(stage_text[0:2]),
+            int(stage_text[2:4]),
+        )
+    )
+
+
+def filter_relay_bars_to_entry_stage(frame: pd.DataFrame, entry_date: str, stage: str) -> pd.DataFrame:
+    if frame.empty:
+        return pd.DataFrame()
+    cutoff: pd.Timestamp = stage_cutoff_timestamp(entry_date, stage)
+    session_start: pd.Timestamp = stage_cutoff_timestamp(entry_date, "0930")
+    work: pd.DataFrame = frame.copy()
+    work["bar_trade_date"] = work["time"].dt.strftime("%Y%m%d")
+    filtered: pd.DataFrame = work[
+        (work["bar_trade_date"] == entry_date)
+        & (work["time"] >= session_start)
+        & (work["time"] <= cutoff)
+    ].copy()
+    if "bar_trade_date" in filtered.columns:
+        filtered = filtered.drop(columns=["bar_trade_date"])
+    return filtered.sort_values("time").reset_index(drop=True)
+
+
 def relay_snapshot_candidate_row(candidate: Dict[str, Any], rows: List[Dict[str, Any]], stage: str, entry_date: str) -> Dict[str, Any]:
     signal_close: float = finite_float(candidate.get("signal_close"), 0.0)
     if not rows:
@@ -1653,7 +1685,36 @@ def relay_snapshot_candidate_row(candidate: Dict[str, Any], rows: List[Dict[str,
             "bar_count": 0,
             "bars": [],
         }
-    frame: pd.DataFrame = normalize_minute_bars(pd.DataFrame(rows), str(candidate.get("ts_code", "")))
+    raw_frame: pd.DataFrame = normalize_minute_bars(pd.DataFrame(rows), str(candidate.get("ts_code", "")))
+    raw_bar_trade_dates: List[str] = sorted({pd.Timestamp(value).strftime("%Y%m%d") for value in raw_frame["time"].tolist()})
+    frame: pd.DataFrame = filter_relay_bars_to_entry_stage(raw_frame, entry_date, stage)
+    if frame.empty:
+        raw_records: List[Dict[str, Any]] = []
+        for record in raw_frame.to_dict("records"):
+            clean_record: Dict[str, Any] = dict(record)
+            time_value: Any = clean_record.get("time")
+            if hasattr(time_value, "isoformat"):
+                clean_record["time"] = time_value.isoformat()
+            raw_records.append(clean_record)
+        return {
+            "ts_code": candidate.get("ts_code", ""),
+            "name": candidate.get("name", ""),
+            "signal_date": candidate.get("signal_date", ""),
+            "planned_entry_date": candidate.get("planned_entry_date", ""),
+            "stage": stage,
+            "snapshot_status": "stale_or_wrong_date",
+            "raw_bar_trade_dates": raw_bar_trade_dates,
+            "raw_bar_count": int(len(raw_frame)),
+            "bar_trade_dates": [],
+            "bar_date_match_entry_date": False,
+            "stage_expected_minutes": stage_expected_minutes(stage),
+            "stage_coverage_minutes": 0.0,
+            "stage_coverage_ok": False,
+            "bar_count": 0,
+            "excluded_bar_count": int(len(raw_frame)),
+            "raw_bars": raw_records,
+            "bars": [],
+        }
     first_bar: pd.Series = frame.iloc[0]
     latest_bar: pd.Series = frame.iloc[-1]
     first_time: pd.Timestamp = pd.Timestamp(first_bar.get("time"))
@@ -1683,12 +1744,15 @@ def relay_snapshot_candidate_row(candidate: Dict[str, Any], rows: List[Dict[str,
         "planned_entry_date": candidate.get("planned_entry_date", ""),
         "stage": stage,
         "snapshot_status": snapshot_status,
+        "raw_bar_trade_dates": raw_bar_trade_dates,
+        "raw_bar_count": int(len(raw_frame)),
         "bar_trade_dates": bar_trade_dates,
         "bar_date_match_entry_date": bar_date_match_entry_date,
         "stage_expected_minutes": expected_minutes,
         "stage_coverage_minutes": round(coverage_minutes, 4),
         "stage_coverage_ok": stage_coverage_ok,
         "bar_count": int(len(frame)),
+        "excluded_bar_count": int(len(raw_frame) - len(frame)),
         "first_time": first_time.isoformat(),
         "latest_time": latest_time.isoformat(),
         "first_open": round(first_open, 4),
@@ -1742,6 +1806,114 @@ def collect_relay_snapshot_report(signal_date: str, entry_date: str, stage: str)
         "stage_coverage_ok_count": sum(1 for row in snapshot_rows if bool(row.get("stage_coverage_ok"))),
         "gap_pass_count": sum(1 for row in snapshot_rows if bool(row.get("entry_gap_le_focus_limit"))),
         "rows": snapshot_rows,
+    }
+
+
+def relay_snapshot_artifact_paths(signal_date: str, entry_date: str, stage: str) -> List[str]:
+    paths: List[str] = sorted(
+        path
+        for path in glob.glob(os.path.join(TRACK_PATH, "limitup_pullback_relay_snapshot_*_from_*.json"))
+        if not path.endswith("_latest.json")
+    )
+    if not signal_date and not entry_date and not stage:
+        return paths
+    matched_paths: List[str] = []
+    for path in paths:
+        report: Dict[str, Any] = load_json_object(path)
+        if signal_date and str(report.get("signal_date", "")) != signal_date:
+            continue
+        if entry_date and str(report.get("entry_date", "")) != entry_date:
+            continue
+        if stage and str(report.get("stage", "")) != stage:
+            continue
+        matched_paths.append(path)
+    return matched_paths
+
+
+def repair_relay_snapshot_report(report: Dict[str, Any]) -> Dict[str, Any]:
+    signal_date: str = str(report.get("signal_date", ""))
+    entry_date: str = str(report.get("entry_date", ""))
+    stage: str = str(report.get("stage", ""))
+    candidate_report: Dict[str, Any] = load_forward_candidates_for_collection(signal_date)
+    selected_candidates: List[Dict[str, Any]] = [
+        row for row in candidate_report.get("selected_candidates", []) if isinstance(row, dict)
+    ]
+    candidate_by_key: Dict[str, Dict[str, Any]] = {
+        unique_forward_candidate_key(candidate): candidate
+        for candidate in selected_candidates
+    }
+    repaired_rows: List[Dict[str, Any]] = []
+    for row in [item for item in report.get("rows", []) if isinstance(item, dict)]:
+        candidate_key: str = unique_forward_candidate_key(
+            {
+                "signal_date": row.get("signal_date", signal_date),
+                "planned_entry_date": row.get("planned_entry_date", entry_date),
+                "ts_code": row.get("ts_code", ""),
+            }
+        )
+        candidate: Dict[str, Any] | None = candidate_by_key.get(candidate_key)
+        if candidate is None:
+            raise KeyError(
+                f"selected candidate missing for snapshot repair: key={candidate_key} artifact_signal_date={signal_date}"
+            )
+        source_rows: List[Dict[str, Any]] = [
+            bar for bar in row.get("raw_bars", row.get("bars", [])) if isinstance(bar, dict)
+        ]
+        repaired_rows.append(relay_snapshot_candidate_row(candidate, source_rows, stage, entry_date))
+    return {
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "mode": str(report.get("mode", "forward_shadow_relay_5min_snapshot_only")),
+        "source_family": str(report.get("source_family", MINUTE_SOURCE_FAMILY)),
+        "source_status": str(report.get("source_status", "")),
+        "shadow_governance_thresholds": shadow_governance_thresholds(),
+        "candidate_source_path": candidate_report.get("source_path", ""),
+        "signal_date": signal_date,
+        "entry_date": entry_date,
+        "stage": stage,
+        "selected_candidate_count": len(selected_candidates),
+        "snapshot_ok_count": sum(1 for row in repaired_rows if row.get("snapshot_status") == "ok"),
+        "snapshot_missing_count": sum(1 for row in repaired_rows if row.get("snapshot_status") == "missing"),
+        "snapshot_wrong_date_count": sum(1 for row in repaired_rows if row.get("snapshot_status") == "stale_or_wrong_date"),
+        "stage_coverage_ok_count": sum(1 for row in repaired_rows if bool(row.get("stage_coverage_ok"))),
+        "gap_pass_count": sum(1 for row in repaired_rows if bool(row.get("entry_gap_le_focus_limit"))),
+        "repair_metadata": {
+            "repaired_at": datetime.now().isoformat(timespec="seconds"),
+            "repair_mode": "artifact_row_bars_reclassified_with_entry_date_stage_filter",
+        },
+        "rows": repaired_rows,
+    }
+
+
+def repair_relay_snapshot_artifacts(signal_date: str, entry_date: str, stage: str, write: bool) -> Dict[str, Any]:
+    target_paths: List[str] = relay_snapshot_artifact_paths(signal_date, entry_date, stage)
+    repaired_paths: List[str] = []
+    latest_path: str = ""
+    for path in target_paths:
+        repaired_report: Dict[str, Any] = repair_relay_snapshot_report(load_json_object(path))
+        if write:
+            write_json_atomic(path, repaired_report)
+        repaired_paths.append(path)
+        latest_path = path
+    latest_written_paths: List[str] = []
+    if write and latest_path:
+        latest_report: Dict[str, Any] = load_json_object(latest_path)
+        latest_snapshot_path: str = os.path.join(TRACK_PATH, "limitup_pullback_relay_snapshot_latest.json")
+        write_json_atomic(latest_snapshot_path, latest_report)
+        latest_written_paths.append(latest_snapshot_path)
+        shadow_status_report: Dict[str, Any] = forward_shadow_status_report()
+        dated_status_path: str = os.path.join(
+            TRACK_PATH,
+            f"limitup_pullback_forward_shadow_status_{datetime.now().strftime('%Y%m%d')}.json",
+        )
+        latest_status_path: str = os.path.join(TRACK_PATH, "limitup_pullback_forward_shadow_status_latest.json")
+        write_json_atomic(dated_status_path, shadow_status_report)
+        write_json_atomic(latest_status_path, shadow_status_report)
+        latest_written_paths.extend([dated_status_path, latest_status_path])
+    return {
+        "target_artifact_count": len(target_paths),
+        "repaired_artifact_count": len(repaired_paths),
+        "repaired_paths": repaired_paths,
+        "latest_written_paths": latest_written_paths,
     }
 
 
@@ -2981,6 +3153,26 @@ def main(argv: Sequence[str]) -> int:
             write_json_atomic(dated_path, report)
             write_json_atomic(latest_path, report)
             print(json.dumps({"written": [dated_path, latest_path]}, ensure_ascii=False, indent=2))
+        return 0
+    if str(args.command) == "repair-relay-snapshots":
+        report = repair_relay_snapshot_artifacts(
+            str(args.signal_date),
+            str(args.entry_date),
+            str(args.stage),
+            bool(args.write),
+        )
+        print(
+            json.dumps(
+                {
+                    "target_artifact_count": report["target_artifact_count"],
+                    "repaired_artifact_count": report["repaired_artifact_count"],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        if bool(args.write):
+            print(json.dumps({"written": report["latest_written_paths"]}, ensure_ascii=False, indent=2))
         return 0
     if str(args.command) == "backfill-daily-basic":
         report: Dict[str, Any] = backfill_daily_basic(
