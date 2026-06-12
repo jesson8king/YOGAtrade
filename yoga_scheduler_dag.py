@@ -140,6 +140,10 @@ def _task_artifacts_for_method(scheduler, method: str) -> List[str]:
                 "track/data_harbor_ai_accuracy_report_latest.json",
             ]
         )
+    if method.startswith("yoga_intraday_guidance_recorder.py close-supplement"):
+        artifacts.append("track/intraday_guidance/guidance_{date}.jsonl")
+    if method.startswith("yoga_intraday_guidance_truth_resolver.py build"):
+        artifacts.append("track/intraday_guidance_truth/intraday_guidance_truth_{date}.json")
     deduped = []
     for item in artifacts:
         if item not in deduped:

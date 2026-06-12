@@ -203,6 +203,7 @@ SCHEDULE = [
     ("14:50", "持仓盘中监控(尾盘)","direct", "factor_backtest/intraday_watch.py --date today --auto-pro-review"),
     ("14:51", "Gemini剧本前瞻(14:50)", "direct", "yoga_opening_scenario_validator.py run --date today --phase t1450 --fetch-live --write --push --push-policy balanced"),
     ("14:52", "Gemini剧本先验对比(14:50)", "direct", "yoga_opening_scenario_validator.py run --date today --phase t1450 --fetch-live --write --compare-prior-context"),
+    ("15:01", "盘中指导收盘补写", "direct", "yoga_intraday_guidance_recorder.py close-supplement --date today --write"),
     ("15:03", "盘中异动真值回填", "direct", "factor_backtest/intraday_truth_loop.py --date today"),
     ("15:04", "Gemini剧本准确性追踪", "direct", "yoga_gemini_scenario_accuracy_tracker.py build --date today --fetch-live --write"),
     ("15:06", "Gemini剧本先验汇总(5日)", "direct", "yoga_opening_scenario_prior_compare_summary.py build --date today --lookback-days 5 --write"),
@@ -234,6 +235,7 @@ SCHEDULE = [
     ("07:48", "rsync盘前同步",     "intel",  "rsync-vps"),          # V18.1
     ("15:10", "rsync收盘同步",     "intel",  "rsync-vps"),          # V18.1
     ("17:00", "盘后数据刷新",    "intel",  "data"),
+    ("17:06", "盘中指导真值回填", "direct", "yoga_intraday_guidance_truth_resolver.py build-window --date today --lookback-trade-days 2 --write"),
     # ("17:18", "叙事选股挖掘",    "intel",  "narrative-mine"),  # 停用: narrative_mining 策略下线
     ("17:23", "信号验证写回",    "intel",  "pick-result"),  # V14.3++: 回填pick.json result      # Tushare 17:00后才有当日数据
     ("17:29", "SBVB真值回放",     "intel",  "sbvb-replay"),       # SBVB: shadow T+1/T+3/T+5 回放

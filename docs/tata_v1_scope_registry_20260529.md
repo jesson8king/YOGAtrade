@@ -87,6 +87,7 @@ These tasks are visible to TATA V1 but should be labeled as supporting or conser
 | 09:47 | KPL锁王确认提醒 | `kpl_lock_king_live_guard.py run --phase LOCK_CONFIRMED --write` | manual-only KPL execution watch |
 | 09:50 | KPL观察验收(补跑) | `kpl_observation_acceptance.py confirm --stage minute-late --write` | KPL observation line |
 | 09:51 | KPL锁王确认补提醒 | `kpl_lock_king_live_guard.py run --phase LOCK_CONFIRMED --write` | manual-only KPL execution watch |
+| 15:01 | 盘中指导收盘补写 | `yoga_intraday_guidance_recorder.py close-supplement --date today --write` | intraday guidance end-of-day supplement |
 | 09:52 | KPL全量接口探针(上午开盘) | `yoga_kpl_interface_deep_review.py probe --window morning_open --write` | data health |
 | 09:58 | 关注股消息证据层 | `yoga_focus_news_context.py build --date today --session morning --write --gateway` | context |
 | 09:47 | Gemini剧本先验对比(09:45) | `yoga_opening_scenario_validator.py run --date today --phase t0945 --fetch-live --write --compare-prior-context` | prior-context validation support |
@@ -113,6 +114,7 @@ These tasks are visible to TATA V1 but should be labeled as supporting or conser
 | 16:30 | 增减持监测(V14.1) | `intel.holder-monitor` | fundamental context placeholder |
 | 16:35 | 概念板块缓存(V14.1) | `intel.concept-cache` | data/context cache |
 | 17:00 | 盘后数据刷新 | `intel.data` | data refresh |
+| 17:06 | 盘中指导真值回填 | `yoga_intraday_guidance_truth_resolver.py build-window --date today --lookback-trade-days 2 --write` | intraday guidance truth backfill |
 | 18:20 | 情绪阶段判断 | `intel.emotion` | market context |
 | 18:25 | 波动率预测(P6.3) | `intel.volatility` | market context |
 | 19:00 | 盘后情报编译 | `intel.evening` | context |

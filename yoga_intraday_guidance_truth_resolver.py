@@ -41,8 +41,9 @@ _DAILY_OHLC_CACHE: dict[str, dict[str, JsonObject]] = {}
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Resolve T+0/T+1 truth for intraday guidance records.")
-    parser.add_argument("command", choices=("build",))
+    parser.add_argument("command", choices=("build", "build-window"))
     parser.add_argument("--date", required=False)
+    parser.add_argument("--lookback-trade-days", required=False, type=int, default=2)
     parser.add_argument("--write", action="store_true")
     return parser.parse_args(list(argv))
 
@@ -87,6 +88,15 @@ def guidance_file(trade_date: str) -> Path:
 
 def truth_file(trade_date: str) -> Path:
     return TRUTH_PATH / f"intraday_guidance_truth_{trade_date}.json"
+
+
+def guidance_trade_dates() -> list[str]:
+    dates: list[str] = []
+    for path in sorted(GUIDANCE_PATH.glob("guidance_*.jsonl")):
+        match = re.fullmatch(r"guidance_(\d{8})\.jsonl", path.name)
+        if match:
+            dates.append(match.group(1))
+    return sorted(set(dates))
 
 
 def read_guidance_records(trade_date: str) -> list[JsonObject]:
@@ -332,12 +342,45 @@ def build_truth(trade_date: str) -> JsonObject:
     return build_summary(trade_date, rows, source_path)
 
 
+def build_truth_window(anchor_date: str, lookback_trade_days: int, write: bool) -> JsonObject:
+    candidate_dates = [date for date in guidance_trade_dates() if date <= anchor_date]
+    target_dates = candidate_dates[-lookback_trade_days:]
+    summaries: list[JsonObject] = []
+    written_paths: list[str] = []
+    for trade_date in target_dates:
+        payload = build_truth(trade_date)
+        summaries.append({
+            "trade_date": trade_date,
+            "record_count": payload["record_count"],
+            "resolved_count": payload["resolved_count"],
+            "pending_count": payload["pending_count"],
+            "by_status": payload["by_status"],
+            "output_path": artifact_ref(truth_file(trade_date)),
+        })
+        if write:
+            output_path = truth_file(trade_date)
+            write_json(output_path, payload)
+            written_paths.append(artifact_ref(output_path))
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "command": "build-window",
+        "anchor_date": anchor_date,
+        "lookback_trade_days": lookback_trade_days,
+        "target_dates": target_dates,
+        "written_paths": written_paths,
+        "summaries": summaries,
+    }
+
+
 def main(argv: Sequence[str]) -> int:
     args = parse_args(argv)
     trade_date = normalize_date(args.date or "today")
-    payload = build_truth(trade_date)
-    if args.write:
-        write_json(truth_file(trade_date), payload)
+    if args.command == "build":
+        payload = build_truth(trade_date)
+        if args.write:
+            write_json(truth_file(trade_date), payload)
+    else:
+        payload = build_truth_window(trade_date, int(args.lookback_trade_days), bool(args.write))
     json.dump(payload, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
     sys.stdout.write("\n")
     return 0
