@@ -277,8 +277,10 @@ def run_and_write(requested_date: str, now_provider: NowProvider) -> JsonObject:
     started_at = start_time.isoformat(timespec="seconds")
     try:
         payload = build_payload(requested_date, True, now_provider)
-        written_paths = write_payload(payload)
         trade_date = str(payload["trade_date"])
+        acceptance_payload = daily.build_payload(trade_date, False)
+        daily.write_payload(acceptance_payload)
+        written_paths = write_payload(payload)
         try:
             notification_payload = run_notification(trade_date)
             payload = attach_notification_result(payload, notification_payload)

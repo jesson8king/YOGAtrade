@@ -39,6 +39,7 @@ from yoga_catalyst_shadow_action import bool_env as catalyst_bool_env
 from yoga_catalyst_shadow_action import contains_soft_forbidden, decide as decide_catalyst_shadow_action
 from yoga_decision_push_gate import urgent_decision_verdict
 from yoga_relay_market_context import (
+    fetch_relay_fundflow_batch,
     fetch_kpl_snapshot_batch,
     fetch_relay_kline,
     fetch_relay_snapshot_batch,
@@ -83,6 +84,13 @@ GUIDANCE_SEVERITY_OVERRIDES = {
 FORBIDDEN_OUTPUT_VALUES = ("BUY", "SELL", "AUTO_PASS", "AUTO_REJECT")
 CATALYST_TRANSLATOR_ENV = "CATALYST_SHADOW_ACTION_TRANSLATOR_ENABLED"
 TRANSLATOR_AUDIT_LOG = BASE_PATH / "logs" / "catalyst_shadow_action_translator.jsonl"
+
+# B: 第三层 fundflow fallback（东财分钟级），仅在 KPL snapshot + relay_fundflow 双失时启用
+# 严格 evidence-only：只挂在 event["relay_context"]["fundflow_em_minute"]，
+# 不改写 fundflow / kpl 任何一路，不影响 generated_ths_boundaries 与 decision_push_gate。
+EM_FUNDFLOW_THIRD_FALLBACK_ENV = "URGENT_SENTINEL_EM_FUNDFLOW_FALLBACK"
+EM_FUNDFLOW_THIRD_FALLBACK_DEFAULT = True
+EM_FUNDFLOW_AUDIT_LOG = BASE_PATH / "logs" / "urgent_em_fundflow_third_fallback.jsonl"
 
 
 def unmapped_alert_state_audit_path(trade_date: str) -> Path:
@@ -502,8 +510,87 @@ def event_title(event: dict[str, Any]) -> str:
         "pullback_holding_watch": "回踩企稳",
         "momentum_lost_drop": "动能消失",
         "kpl_escalated_watch_upgrade": "情绪升级",
+        "intraday_strength_confirm": "短脉冲提示",
     }.get(str(event["event_type"]), "紧急")
     return f"[URGENT·{label}] {event.get('name') or event['ts_code']} {event['close_at_fire']:.2f}"
+
+
+# 中文动作映射: event_type -> (emoji, action_template)
+# 模板里 {trigger}/{stop}/{target}/{support}/{abort} 由 event_action_line 填
+# 改动语义直接对齐操作手册 (manual_review = 看一眼盘口再动; high_conviction = 标准仓直接执行)
+GUIDANCE_ACTION_PLAYBOOK: dict[str, tuple[str, str]] = {
+    "exit_now_manual":              ("🛑", "**立刻清仓** — 跌破防守价 {abort}"),
+    "reduce_or_exit":               ("🛑", "**半仓减仓** — 跌破止损 {stop} (连续两次确认)"),
+    "reduce_structural":            ("⚠️", "**至少减半仓** — 收盘价连破支撑 {support}"),
+    "target_hit_fading_reduce":     ("💰", "**止盈 2/3** — 触及目标 {target} 后冲高回落"),
+    "limit_up_broken_reduce":       ("💰", "**直接出 2/3 以上** — 涨停被砸开"),
+    "limit_up_sealing_hold":        ("✅", "**继续持有** — 封单实, 板未破"),
+    "weakening_reduce_watch":       ("⚠️", "**减 1/3 仓** — 连 3 根棒 < VWAP + 主动买盘弱"),
+    "breakout_failed_stand_aside":  ("❌", "**别追, 已入场考虑止损** — 突破后跌回 trigger 下"),
+    "momentum_lost_drop":           ("⚠️", "**立刻减半仓** — 动能丢失 (历史 64% 概率继续跌≥2%)"),
+    "kpl_escalated_watch_upgrade":  ("📍", "**加进盯盘列表, 不入场** — 等 F4 / F4b 进一步确认"),
+    "intraday_strength_confirm":    ("⚡", "**短脉冲试探 (1/3 仓)** — 30min 内 +1.5% 止盈, 不到 +1% 直接出"),
+    # 以下两条需要按 gate_level / why_not_stronger 细分, 在函数里特判
+    "manual_entry_condition_met":   ("🟢", "**入场** — trigger {trigger} / stop {stop} / target {target}"),
+    "target_hit_consider_reduce":   ("⏸️", "**先不动, 等下个 tick** — 触及目标 {target} 但 KPL 缺数据"),
+}
+
+
+def _fmt_price(value: Any) -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "—"
+    if number != number or number == float("inf") or number == float("-inf"):
+        return "—"
+    return f"{number:.2f}"
+
+
+def event_action_line(event: dict[str, Any]) -> str:
+    """单行中文动作建议, 放在推送 body 最上面。"""
+    event_type = str(event.get("event_type") or "")
+    gate_level = str(event.get("gate_level") or "")
+    why_not = str(event.get("why_not_stronger") or "")
+
+    entry_zone = event.get("entry_zone")
+    entry_low = entry_zone[0] if isinstance(entry_zone, (list, tuple)) and len(entry_zone) > 0 else None
+    fields = {
+        "stop": _fmt_price(event.get("stop_loss")),
+        "abort": _fmt_price(event.get("abort_price") or event.get("stop_loss")),
+        "support": _fmt_price(event.get("support_low")),
+        "target": _fmt_price(event.get("target")),
+        "trigger": _fmt_price(event.get("ref_price") or entry_low or event.get("target")),
+    }
+
+    template = GUIDANCE_ACTION_PLAYBOOK.get(event_type)
+    if template is None:
+        return f"- 🔔 **动作**: 人工复核 ({event_type or '未知事件'})"
+    emoji, body = template
+
+    # F4 入场: 按 gate + why_not_stronger 细分仓位与依据
+    if event_type == "manual_entry_condition_met":
+        if gate_level == "high_conviction":
+            sub = "**入场 (标准仓)**"
+        elif why_not == "kpl_missing_used_fundflow_fallback":
+            sub = "**降档入场 (1/2 仓)** — KPL 缺, 用 fundflow 兜底"
+        elif why_not == "tape_only_no_money_corroboration":
+            sub = "**半仓试探** — 仅盘面强度, 看是否回踩 trigger 站稳"
+        else:
+            sub = "**入场 (1/2 仓)**"
+        body = f"{sub} — trigger {fields['trigger']} / stop {fields['stop']} / target {fields['target']}"
+
+    # F2 target_hit_consider_reduce: KPL stale = observe, fresh = manual_review
+    if event_type == "target_hit_consider_reduce":
+        if gate_level in {"manual_review", "high_conviction"}:
+            emoji = "💰"
+            body = f"**减仓 1/2** — 触及目标 {fields['target']}, KPL 资金面支持"
+        # 否则保持默认 (⏸️ 先不动)
+
+    try:
+        body_filled = body.format(**fields)
+    except (KeyError, IndexError):
+        body_filled = body
+    return f"- {emoji} **动作**: {body_filled}"
 
 
 def event_content(event: dict[str, Any]) -> str:
@@ -531,6 +618,7 @@ def event_content(event: dict[str, Any]) -> str:
         ])
     return "\n".join([
         f"## {event.get('name') or ''} ({event['ts_code']})",
+        event_action_line(event),
         f"- 时间: {event['fire_time']}",
         render_assist_card_block(assist_signal),
         f"- 紧急事件: {event['detail']}",
@@ -628,6 +716,173 @@ def first_context_row(result: Any, ts_code: str, kind: str) -> dict[str, Any]:
     return {"status": "missing", "reason": "missing_row", "ts_code": ts_code, "kind": kind}
 
 
+def should_fetch_fundflow_fallback(result: Any, expected_count: int) -> bool:
+    if not isinstance(result, dict):
+        return True
+    rows = result.get("rows")
+    if not isinstance(rows, list) or not rows:
+        return True
+    return len(rows) < expected_count
+
+
+# ---------------------------------------------------------------------------
+# B: 第三层 fundflow fallback - eastmoney fund_flow_minute (evidence-only)
+# ---------------------------------------------------------------------------
+
+def em_fundflow_third_fallback_enabled() -> bool:
+    raw = os.environ.get(EM_FUNDFLOW_THIRD_FALLBACK_ENV, "").strip().lower()
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    return EM_FUNDFLOW_THIRD_FALLBACK_DEFAULT
+
+
+def context_row_is_ok(row: Any) -> bool:
+    """`first_context_row` 命中真实行时 status 字段会被 normalize 设为 'ok'；
+    未命中时返回的合成行 status='missing'。"""
+    if not isinstance(row, dict):
+        return False
+    status = row.get("status")
+    if status is None:
+        # legacy rows that lacked an explicit status; presence of numeric ts/code is enough
+        return bool(row.get("ts_code") or row.get("code"))
+    return str(status).lower() == "ok"
+
+
+def should_use_em_fundflow_third_fallback(kpl_row: Any, fundflow_row: Any) -> bool:
+    """Only trigger when BOTH primary (KPL snapshot) and secondary (relay fundflow)
+    failed to deliver a real row. Never replaces existing data; merely supplements."""
+    if context_row_is_ok(kpl_row):
+        return False
+    if context_row_is_ok(fundflow_row):
+        return False
+    return True
+
+
+def fetch_em_fundflow_minute_evidence(ts_code: str) -> dict[str, Any]:
+    """Single-stock evidence wrapper around a-stock-data sidecar's
+    eastmoney_fund_flow_minute. Never raises - returns shaped dict in all paths."""
+    if not em_fundflow_third_fallback_enabled():
+        return {
+            "status": "missing",
+            "reason": "third_fallback_disabled",
+            "source": "eastmoney_fund_flow_minute",
+            "ts_code": ts_code,
+            "rows_count": 0,
+            "latest_time": "",
+            "latest_main_net": None,
+            "total_main_net": None,
+            "direction": "",
+        }
+    code6 = normalize_ts_code(ts_code).split(".")[0]
+    if not code6:
+        return {
+            "status": "missing",
+            "reason": "empty_ts_code",
+            "source": "eastmoney_fund_flow_minute",
+            "ts_code": ts_code,
+            "rows_count": 0,
+            "latest_time": "",
+            "latest_main_net": None,
+            "total_main_net": None,
+            "direction": "",
+        }
+    try:
+        import yoga_data_port_adapters_a_stock_sidecar as sidecar  # noqa: WPS433
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "status": "missing",
+            "reason": f"module_unavailable:{type(exc).__name__}",
+            "source": "eastmoney_fund_flow_minute",
+            "ts_code": ts_code,
+            "rows_count": 0,
+            "latest_time": "",
+            "latest_main_net": None,
+            "total_main_net": None,
+            "direction": "",
+        }
+    try:
+        payload = sidecar.eastmoney_fund_flow_minute(code6)
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "status": "missing",
+            "reason": f"fetch_failed:{type(exc).__name__}",
+            "source": "eastmoney_fund_flow_minute",
+            "ts_code": ts_code,
+            "rows_count": 0,
+            "latest_time": "",
+            "latest_main_net": None,
+            "total_main_net": None,
+            "direction": "",
+            "error_message": str(exc),
+        }
+    if not isinstance(payload, list) or not payload:
+        return {
+            "status": "missing",
+            "reason": "empty_payload",
+            "source": "eastmoney_fund_flow_minute",
+            "ts_code": ts_code,
+            "rows_count": 0,
+            "latest_time": "",
+            "latest_main_net": None,
+            "total_main_net": None,
+            "direction": "",
+        }
+    try:
+        total_main_net = round(sum(float(item.get("main_net", 0.0) or 0.0) for item in payload), 2)
+        latest_row = payload[-1] if isinstance(payload[-1], dict) else {}
+        latest_main_net = numeric(latest_row.get("main_net"))
+        latest_time = str(latest_row.get("time", ""))
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "status": "missing",
+            "reason": f"digest_failed:{type(exc).__name__}",
+            "source": "eastmoney_fund_flow_minute",
+            "ts_code": ts_code,
+            "rows_count": len(payload),
+            "latest_time": "",
+            "latest_main_net": None,
+            "total_main_net": None,
+            "direction": "",
+        }
+    direction = "flat"
+    if total_main_net > 0:
+        direction = "inflow"
+    elif total_main_net < 0:
+        direction = "outflow"
+    return {
+        "status": "ok",
+        "reason": "",
+        "source": "eastmoney_fund_flow_minute",
+        "ts_code": ts_code,
+        "rows_count": len(payload),
+        "latest_time": latest_time,
+        "latest_main_net": latest_main_net,
+        "total_main_net": total_main_net,
+        "direction": direction,
+    }
+
+
+def audit_em_fundflow_third_fallback(event: dict[str, Any], evidence: dict[str, Any]) -> None:
+    try:
+        EM_FUNDFLOW_AUDIT_LOG.parent.mkdir(parents=True, exist_ok=True)
+        row = {
+            "ts": datetime.now().isoformat(timespec="seconds"),
+            "ts_code": event.get("ts_code"),
+            "event_type": event.get("event_type"),
+            "source_family": event.get("source_family"),
+            "evidence_status": evidence.get("status"),
+            "evidence_reason": evidence.get("reason"),
+            "rows_count": evidence.get("rows_count"),
+            "direction": evidence.get("direction"),
+        }
+        with EM_FUNDFLOW_AUDIT_LOG.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+    except Exception:  # noqa: BLE001 - audit must never break the urgent path
+        pass
+
+
 def relay_redball_context_for_event(event: dict[str, Any]) -> dict[str, Any]:
     return {
         "score": event.get("redball_score"),
@@ -667,18 +922,44 @@ def attach_relay_guardrails_for_urgent_event(event: dict[str, Any], confidence: 
     except Exception as exc:
         kpl_result = {"status": "missing", "reason": "fetch_failed", "error": type(exc).__name__, "rows": []}
     try:
+        fundflow_result = fetch_relay_fundflow_batch([ts_code]) if should_fetch_fundflow_fallback(kpl_result, 1) else {"status": "missing", "reason": "not_requested", "rows": []}
+    except Exception as exc:
+        fundflow_result = {"status": "missing", "reason": "fetch_failed", "error": type(exc).__name__, "rows": []}
+    try:
         kline_5m = fetch_relay_kline(ts_code, klt=5, lmt=48)
     except Exception as exc:
         kline_5m = {"status": "missing", "reason": "fetch_failed", "error": type(exc).__name__, "rows": []}
     kline_rows = kline_5m.get("rows") if isinstance(kline_5m, dict) and isinstance(kline_5m.get("rows"), list) else []
     snapshot = first_context_row(snapshot_result, ts_code, "snapshot")
     kpl = first_context_row(kpl_result, ts_code, "kpl_snapshot")
+    fundflow = first_context_row(fundflow_result, ts_code, "fundflow")
+    # B: 第三层 fundflow fallback evidence — 只在 KPL + relay_fundflow 双失时触发，
+    # 仅挂在 relay_context 旁路供下游解释/AI prompt 参考；不喂给 generated_ths_boundaries，
+    # 不影响 decision_push_gate，不修改 fundflow 本身。
+    if should_use_em_fundflow_third_fallback(kpl, fundflow):
+        fundflow_em_minute = fetch_em_fundflow_minute_evidence(ts_code)
+        audit_em_fundflow_third_fallback(event, fundflow_em_minute)
+    else:
+        fundflow_em_minute = {
+            "status": "missing",
+            "reason": "upstream_ok_third_fallback_not_required",
+            "source": "eastmoney_fund_flow_minute",
+            "ts_code": ts_code,
+            "rows_count": 0,
+            "latest_time": "",
+            "latest_main_net": None,
+            "total_main_net": None,
+            "direction": "",
+        }
     event["relay_context"] = {
         "snapshot": snapshot,
         "snapshot_fetch": snapshot_result,
         "kline_5m": kline_5m,
         "kpl": kpl,
         "kpl_fetch": kpl_result,
+        "fundflow": fundflow,
+        "fundflow_fetch": fundflow_result,
+        "fundflow_em_minute": fundflow_em_minute,
         "redball": relay_redball_context_for_event(event),
     }
     try:
@@ -1092,6 +1373,7 @@ def detect_guidance_events(
     snapshot: dict[str, Any],
     kline_rows: list[dict[str, Any]],
     kpl: dict[str, Any],
+    fundflow: dict[str, Any],
     code_state: dict[str, Any],
     now: datetime,
 ) -> list[dict[str, Any]]:
@@ -1122,9 +1404,11 @@ def detect_guidance_events(
         except Exception as exc:
             boundaries = {"allow": False, "reason": f"boundary_failed:{type(exc).__name__}"}
     for detection in (
-        guidance_engine.detect_watch_breakout(candidate, snapshot, kpl, kline_rows, boundaries, now, code_state),
+        guidance_engine.detect_watch_breakout(candidate, snapshot, kpl, fundflow, kline_rows, boundaries, now, code_state),
         guidance_engine.detect_watch_pullback(candidate, snapshot, kpl, kline_rows, boundaries, now),
         guidance_engine.detect_kpl_escalation(candidate, snapshot, now, code_state),
+        # 改动2: F4b 不依赖闭合棒, 抓盘面强度直接确认 (prior>=1 池)
+        guidance_engine.detect_intraday_strength(candidate, snapshot, kpl, fundflow, kline_rows, now, code_state),
     ):
         if detection:
             detections.append(detection)
@@ -1296,6 +1580,18 @@ def run_once(args: argparse.Namespace) -> dict[str, Any]:
         except Exception as exc:
             kpl_result = {"status": "missing", "reason": "fetch_failed", "rows": []}
             heartbeat["errors"].append({"type": type(exc).__name__, "message": str(exc), "scope": "kpl_batch"})
+        if str(kpl_result.get("status") or "") != "ok":
+            heartbeat["errors"].append({
+                "type": "KplBatchUnavailable",
+                "message": str(kpl_result.get("reason") or "status_not_ok"),
+                "scope": "kpl_batch",
+                "status": str(kpl_result.get("status") or ""),
+            })
+        try:
+            fundflow_result = fetch_relay_fundflow_batch(ts_codes) if should_fetch_fundflow_fallback(kpl_result, len(ts_codes)) else {"status": "missing", "reason": "not_requested", "rows": []}
+        except Exception as exc:
+            fundflow_result = {"status": "missing", "reason": "fetch_failed", "rows": []}
+            heartbeat["errors"].append({"type": type(exc).__name__, "message": str(exc), "scope": "fundflow_batch"})
         if not str(args.cutoff_time or ""):
             # relay stamps ts at response time; re-anchor so snapshot age is not negative
             now_moment = datetime.now()
@@ -1309,6 +1605,7 @@ def run_once(args: argparse.Namespace) -> dict[str, Any]:
                     heartbeat["snapshot_stale_count"] += 1
                     continue
                 kpl = first_context_row(kpl_result, ts_code, "kpl_snapshot")
+                fundflow = first_context_row(fundflow_result, ts_code, "fundflow")
                 try:
                     kline_5m = fetch_relay_kline(ts_code, klt=5, lmt=48)
                 except Exception as exc:
@@ -1316,7 +1613,7 @@ def run_once(args: argparse.Namespace) -> dict[str, Any]:
                 kline_rows = kline_5m.get("rows") if isinstance(kline_5m, dict) and isinstance(kline_5m.get("rows"), list) else []
                 heartbeat["scanned_count"] += 1
                 code_state = engine_state.setdefault(ts_code, {})
-                detections = detect_guidance_events(candidate, snapshot, kline_rows, kpl, code_state, now_moment)
+                detections = detect_guidance_events(candidate, snapshot, kline_rows, kpl, fundflow, code_state, now_moment)
                 if not detections:
                     continue
                 freshness = guidance_engine.freshness_report(snapshot, kline_rows, kpl, now_moment)

@@ -39,6 +39,13 @@ OUTPUT_PATH = BASE_PATH / "output"
 
 FALLBACK_SECTOR_PLATE_ID = "886000"
 FALLBACK_STOCK_ID = "600519"
+AUCTION_HISTORY_SAMPLE_STOCK_IDS: tuple[str, ...] = (
+    "300061",
+    "600560",
+    "600610",
+    "603083",
+    "000785",
+)
 
 ENHANCEMENT_FIRST_WAVE: tuple[str, ...] = (
     "get_sector_pankou",
@@ -161,7 +168,7 @@ def is_auction_window_open(now: dt.datetime) -> bool:
 def extract_rows(payload: Any) -> tuple[str, list[Any]]:
     if not isinstance(payload, dict):
         return "", []
-    for key in ("list", "List", "data", "Data", "rows", "result"):
+    for key in ("list", "List", "data", "Data", "rows", "result", "bid", "Bid"):
         value = payload.get(key)
         if isinstance(value, list):
             return key, value
@@ -269,6 +276,61 @@ def digest_auction_history(payload: dict[str, Any], stock_id: str, day: str) -> 
     }
 
 
+def compact_to_iso_date(compact_day: str) -> str:
+    return f"{compact_day[:4]}-{compact_day[4:6]}-{compact_day[6:8]}"
+
+
+def shift_compact_day(compact_day: str, offset_days: int) -> str:
+    shifted = dt.datetime.strptime(compact_day, "%Y%m%d").date() + dt.timedelta(days=offset_days)
+    return shifted.strftime("%Y%m%d")
+
+
+def extract_candidate_stock_ids(payload: Any) -> list[str]:
+    if not isinstance(payload, dict):
+        return []
+    rows = payload.get("info")
+    if not isinstance(rows, list):
+        return []
+    stock_ids: list[str] = []
+    for row in rows:
+        if not isinstance(row, list) or not row:
+            continue
+        stock_id = str(row[0]).strip().split(".")[0]
+        if stock_id and stock_id not in stock_ids:
+            stock_ids.append(stock_id)
+        if len(stock_ids) >= 8:
+            break
+    return stock_ids
+
+
+def has_auction_history_rows(payload: Any) -> bool:
+    return isinstance(payload, dict) and isinstance(payload.get("bid"), list) and len(payload.get("bid")) > 0
+
+
+def resolve_auction_history_probe(client: KaipanlaClient, stock_id: str, report_date: str) -> tuple[str, str, Any]:
+    candidate_stock_ids = [stock_id]
+    bidding_payload, _, _ = call_with_guard("morning_bidding_list", client.get_morning_bidding_list)
+    for candidate in extract_candidate_stock_ids(bidding_payload):
+        if candidate not in candidate_stock_ids:
+            candidate_stock_ids.append(candidate)
+    for candidate in AUCTION_HISTORY_SAMPLE_STOCK_IDS:
+        if candidate not in candidate_stock_ids:
+            candidate_stock_ids.append(candidate)
+
+    candidate_days = [report_date]
+    for offset_days in range(1, 6):
+        shifted = shift_compact_day(report_date, -offset_days)
+        if shifted not in candidate_days:
+            candidate_days.append(shifted)
+
+    for candidate_day in candidate_days:
+        for candidate_stock_id in candidate_stock_ids:
+            payload = client.get_auction_history(candidate_stock_id, candidate_day)
+            if has_auction_history_rows(payload):
+                return candidate_stock_id, candidate_day, payload
+    return stock_id, report_date, client.get_auction_history(stock_id, report_date)
+
+
 def digest_sector_stock_auction(payload: dict[str, Any], plate_id: str, window_open: bool) -> dict[str, Any]:
     row_container, rows = extract_rows(payload)
     return {
@@ -364,11 +426,17 @@ def run_all_sector_interval(client: KaipanlaClient, report_date: str, now: dt.da
 
 
 def run_auction_history(client: KaipanlaClient, stock_id: str, report_date: str, now: dt.datetime) -> EnhancementResult:
-    payload, et, em = call_with_guard(
-        "get_auction_history",
-        lambda: client.get_auction_history(stock_id, report_date),
-    )
-    digest = digest_auction_history(payload, stock_id, report_date) if isinstance(payload, dict) else {}
+    try:
+        resolved_stock_id, resolved_day, payload = resolve_auction_history_probe(client, stock_id, report_date)
+        et = ""
+        em = ""
+    except Exception as exc:  # noqa: BLE001 - shadow adapter must isolate failures
+        payload = None
+        resolved_stock_id = stock_id
+        resolved_day = report_date
+        et = type(exc).__name__
+        em = str(exc)
+    digest = digest_auction_history(payload, resolved_stock_id, resolved_day) if isinstance(payload, dict) else {}
     return fill_result("get_auction_history", payload, digest, now, et, em)
 
 

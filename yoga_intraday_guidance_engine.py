@@ -51,8 +51,34 @@ SESSION_MIDDAY_BLOCK_END = dt.time(13, 2)
 SESSION_LATE_NO_ENTRY_START = dt.time(14, 45)
 
 PRIOR_ELIGIBLE_FAMILIES_FALLBACK = {"kpl_lock_king"}
-# 回放校准(guidance_replay 20260317-20260612): hunter_plan 仅 F4 有正 edge, 其余家族保持 prior=0
+# 回放校准(guidance_replay 20260317-20260612): hunter_plan 仅 F4 有正 edge
+# ths_self_selected 是用户手工筛选的高优先级池, 直接享受 prior=2 (用户主观授权,
+# 不依赖历史 edge), 见 prior_level / detect_intraday_strength
 F4_PRIOR2_SOURCE_FAMILIES = {"hunter_plan"}
+
+# F4b: 不依赖闭合棒的盘面强度参与信号 (改动2; 20260615 收紧后仅 money 路径保留)
+F4B_MIN_PCT = 4.0
+F4B_MIN_PRICE_VS_HIGH = 0.99
+F4B_MIN_INTRADAY_VOL_RATIO = 1.8
+# 以下两个常量保留但已无人引用: tape-only 路径在 ths intraday replay 上 next-open
+# mean -3.39%, 改动 (2026-06-15 二轮) 已在 detect_intraday_strength 删除该分支
+F4B_NOMONEY_MIN_PCT = 5.5
+F4B_NOMONEY_MIN_VOL_RATIO = 2.5
+F4B_COOLDOWN_SECONDS = 1800
+
+# F4b replay 度量 (track/handoffs/F4b_edge_remeasure_20260615.{md,csv})
+# 窗口 20260519-20260612, n=23 但 17/23 集中在 20260612 单日, 统计基础窄
+# 下次 4 周后 (~20260712) 在更长窗口重测; 重测后更新这几个常量
+F4B_REPLAY_FIRE_TO_30M_PCT = 0.28
+F4B_REPLAY_FIRE_TO_MAX_PCT = 1.75
+F4B_REPLAY_FIRE_TO_EOD_PCT = -0.56
+F4B_REPLAY_SAMPLE_N = 23
+F4B_RECOMMENDED_EXIT_WINDOW_MIN = 30
+F4B_RECOMMENDED_TAKE_PROFIT_PCT = 1.5
+
+# F4 tape-only fallback (改动3): KPL+fundflow 双失时的最后兜底, 仅 prior>=2
+F4_TAPE_FALLBACK_MIN_VOL_RATIO = 2.0
+F4_TAPE_FALLBACK_MIN_PCT = 3.0
 
 
 def session_zone(now: dt.datetime) -> str:
@@ -140,6 +166,10 @@ def kpl_is_fresh(kpl: JsonObject, now: dt.datetime) -> bool:
     return isinstance(kpl, dict) and kpl.get("status") == "ok" and context_is_fresh_at(kpl, KPL_MAX_AGE_SECONDS, now=now)
 
 
+def fundflow_is_fresh(fundflow: JsonObject, now: dt.datetime) -> bool:
+    return isinstance(fundflow, dict) and fundflow.get("status") == "ok" and context_is_fresh_at(fundflow, KPL_MAX_AGE_SECONDS, now=now)
+
+
 def same_slot_volume_baseline(kline_rows: list[JsonObject], bar_time: dt.datetime, lookback_days: int = 5) -> Optional[float]:
     """Average volume of bars in the same intraday slot over previous sessions."""
     volumes: list[float] = []
@@ -155,6 +185,43 @@ def same_slot_volume_baseline(kline_rows: list[JsonObject], bar_time: dt.datetim
         return None
     recent = volumes[-lookback_days:]
     return sum(recent) / len(recent)
+
+
+def cumulative_intraday_volume_ratio(
+    kline_rows: list[JsonObject],
+    now: dt.datetime,
+    lookback_days: int = 5,
+) -> Optional[float]:
+    """Today's cumulative intraday volume (up to ``now``) vs same-time avg over prior sessions.
+
+    Used by F4b ``detect_intraday_strength`` as an early strength proxy that does not
+    require a closed 5min bar. Returns None when there is no today data or no baseline.
+    """
+    today = now.date()
+    cutoff_time = now.time()
+    today_sum = 0.0
+    by_day: dict[dt.date, float] = {}
+    for row in kline_rows:
+        parsed = parse_time(row.get("time") or row.get("ts"), reference=now)
+        if parsed is None:
+            continue
+        if parsed.time() > cutoff_time:
+            continue
+        volume = numeric(row.get("volume"))
+        if volume is None or volume <= 0:
+            continue
+        day = parsed.date()
+        if day == today:
+            today_sum += volume
+        elif day < today:
+            by_day[day] = by_day.get(day, 0.0) + volume
+    if today_sum <= 0 or not by_day:
+        return None
+    recent_days = sorted(by_day.keys())[-lookback_days:]
+    base_avg = sum(by_day[d] for d in recent_days) / len(recent_days)
+    if base_avg <= 0:
+        return None
+    return today_sum / base_avg
 
 
 # --------------------------------------------------------------------------
@@ -361,6 +428,7 @@ def detect_watch_breakout(
     item: JsonObject,
     snapshot: JsonObject,
     kpl: JsonObject,
+    fundflow: JsonObject | None,
     kline_rows: list[JsonObject],
     boundaries: JsonObject,
     now: dt.datetime,
@@ -413,6 +481,77 @@ def detect_watch_breakout(
         return None
 
     if not kpl_is_fresh(kpl, now):
+        fallback = fundflow if isinstance(fundflow, dict) else {}
+        fundflow_event: Optional[JsonObject] = None
+        if fundflow_is_fresh(fallback, now):
+            main_net = numeric(fallback.get("main_net"))
+            net_vol_pct = numeric(fallback.get("net_vol_pct"))
+            estimated = bool(fallback.get("estimated"))
+            headroom = limit_headroom_pct(snapshot) if snapshot_is_fresh(snapshot, now) else None
+            if (
+                not estimated
+                and main_net is not None and main_net > 0
+                and net_vol_pct is not None and net_vol_pct >= 10.0
+                and headroom is not None and headroom >= F4_MIN_LIMIT_HEADROOM_PCT
+            ):
+                fundflow_event = {
+                    "signal_family": "F4_watch_breakout_confirm",
+                    "guidance_action": "manual_entry_condition_met",
+                    "direction": "bullish",
+                    "confidence": 0.66,
+                    "trigger_price": trigger_price,
+                    "support_price": numeric(boundaries.get("support_price")),
+                    "stop_price": numeric(boundaries.get("stop_price")),
+                    "target_price": numeric(boundaries.get("target_price")),
+                    "boundary_sources": list(boundaries.get("boundary_sources") or []),
+                    "limit_headroom_pct": headroom,
+                    "gate_cap": "manual_review",
+                    "evidence_sources": [
+                        "closed_5min_breakout_close",
+                        f"volume_ratio_{round(volume_ratio, 2)}_vs_5day_same_slot",
+                        "fundflow_main_net_positive",
+                        f"fundflow_net_vol_pct_{round(net_vol_pct, 2)}",
+                        "limit_headroom_ok",
+                    ],
+                    "why_now": f"closed bar {latest_close} > trigger {trigger_price}, vol x{round(volume_ratio, 2)}, fundflow_main_net {main_net}",
+                    "why_not_stronger": "kpl_missing_used_fundflow_fallback",
+                }
+        if fundflow_event is not None:
+            state["f4_breakout_bar_time"] = latest_time.isoformat()
+            return fundflow_event
+        # 改动3: prior>=2 池在 KPL+fundflow 双失时, 用闭合棒突破+盘面强度作 tape-only 兜底,
+        # 强制 manual_review 上限, 不进 high_conviction
+        if prior_level(item) >= 2 and volume_ratio >= F4_TAPE_FALLBACK_MIN_VOL_RATIO:
+            snap_pct = compute_pct(snapshot) if snapshot_is_fresh(snapshot, now) else None
+            snap_headroom = limit_headroom_pct(snapshot) if snapshot_is_fresh(snapshot, now) else None
+            if (
+                snap_pct is not None and snap_pct >= F4_TAPE_FALLBACK_MIN_PCT
+                and snap_headroom is not None and snap_headroom >= F4_MIN_LIMIT_HEADROOM_PCT
+            ):
+                state["f4_breakout_bar_time"] = latest_time.isoformat()
+                return {
+                    "signal_family": "F4_watch_breakout_confirm",
+                    "guidance_action": "manual_entry_condition_met",
+                    "direction": "bullish",
+                    "confidence": 0.62,
+                    "gate_cap": "manual_review",
+                    "trigger_price": trigger_price,
+                    "support_price": numeric(boundaries.get("support_price")),
+                    "stop_price": numeric(boundaries.get("stop_price")),
+                    "target_price": numeric(boundaries.get("target_price")),
+                    "boundary_sources": list(boundaries.get("boundary_sources") or []),
+                    "limit_headroom_pct": snap_headroom,
+                    "evidence_sources": [
+                        "closed_5min_breakout_close",
+                        f"volume_ratio_{round(volume_ratio, 2)}_vs_5day_same_slot",
+                        f"intraday_pct_{round(snap_pct, 2)}",
+                    ],
+                    "why_now": (
+                        f"closed bar {latest_close} > trigger {trigger_price}, "
+                        f"vol x{round(volume_ratio, 2)}, intraday +{round(snap_pct, 2)}% (tape only)"
+                    ),
+                    "why_not_stronger": "tape_only_no_money_corroboration",
+                }
         return None
     net_money = numeric(kpl.get("net_money"))
     active_buy_ratio = numeric(kpl.get("active_buy_ratio"))
@@ -528,15 +667,129 @@ def detect_kpl_escalation(
     if open_price is not None and price <= open_price:
         return None
     state["f6_last_phase"] = phase
+    # 改动4: prior>=2 池(用户高优先级)摘掉硬 observe cap, 升至 manual_review;
+    # 其他池保持原 observe 行为
+    item_prior = prior_level(item)
+    gate_cap = "manual_review" if item_prior >= 2 else "observe"
+    why_not = (
+        "pool_upgrade_observation_only"
+        if item_prior < 2
+        else "pool_upgrade_pre_F4_confirmation"
+    )
     return {
         "signal_family": "F6_kpl_phase_escalation",
         "guidance_action": "kpl_escalated_watch_upgrade",
         "direction": "bullish",
         "confidence": 0.6,
-        "gate_cap": "observe",
+        "gate_cap": gate_cap,
         "evidence_sources": [f"kpl_phase_{phase.lower()}", "snapshot_consistent_positive"],
         "why_now": f"KPL phase escalated to {phase}, pct {pct}, above open",
-        "why_not_stronger": "pool_upgrade_only_participation_requires_F4",
+        "why_not_stronger": why_not,
+    }
+
+
+def detect_intraday_strength(
+    item: JsonObject,
+    snapshot: JsonObject,
+    kpl: JsonObject,
+    fundflow: JsonObject | None,
+    kline_rows: list[JsonObject],
+    now: dt.datetime,
+    state: JsonObject | None = None,
+) -> Optional[JsonObject]:
+    """F4b: intraday strength early-tip (manual_review only, never high_conviction).
+
+    校准回顾 (THS intraday replay 20260519-20260612, 23 fires F4b money / 5 fires F4b tape):
+      - F4b money next-open mean -2.15%, median -1.49% (与 F4 重叠 0, 是独立信号但未验证正 edge)
+      - F4b tape-only next-open mean -3.39%, median -2.13% (5 样本, 方向明确差) → 直接砍
+
+    因此当前定位收紧为:
+      1) 强制 prior>=2 (positions / ths_self_selected / kpl_lock_king 等用户高优先池)
+      2) 必须 KPL 或 fundflow money 双确认 (tape-only 路径删除)
+      3) 永远 gate_cap=manual_review, 不允许进 high_conviction
+         理由: high_conviction 在系统里表示"最高确信推送", F4b 没有闭合棒确认,
+         也没有 F4 主路径的 KPL active_buy_ratio>=0.5 结构强度, 不应占用该层级.
+      4) 功能定位是"F4 主路径之前的早期 manual_review 提示", 给 5-15 分钟提前量,
+         如果后续 fire->EOD 校准也跑出负 edge, 整族该砍.
+
+    Limit-headroom intentionally NOT enforced — covers near-limit-up cases.
+    """
+    state = state if state is not None else {}
+    if not snapshot_is_fresh(snapshot, now):
+        return None
+    item_prior = prior_level(item)
+    if item_prior < 2:
+        return None
+    price = numeric(snapshot.get("price"))
+    high = numeric(snapshot.get("high"))
+    open_price = numeric(snapshot.get("open"))
+    pct = compute_pct(snapshot)
+    if price is None or high is None or open_price is None or pct is None:
+        return None
+    if pct < F4B_MIN_PCT:
+        return None
+    if price <= open_price:
+        return None
+    if high <= 0 or price < high * F4B_MIN_PRICE_VS_HIGH:
+        return None
+    vol_ratio = cumulative_intraday_volume_ratio(kline_rows, now)
+    if vol_ratio is None or vol_ratio < F4B_MIN_INTRADAY_VOL_RATIO:
+        return None
+
+    last_fire = state.get("f4b_last_fire")
+    if last_fire:
+        try:
+            elapsed = (now - dt.datetime.fromisoformat(str(last_fire))).total_seconds()
+        except ValueError:
+            elapsed = None
+        if elapsed is not None and elapsed < F4B_COOLDOWN_SECONDS:
+            return None
+
+    money_evidence: list[str] = []
+    if kpl_is_fresh(kpl, now):
+        net_money = numeric(kpl.get("net_money"))
+        if net_money is not None and net_money > 0:
+            money_evidence.append("kpl_net_money_positive")
+    if not money_evidence:
+        ff = fundflow if isinstance(fundflow, dict) else {}
+        if fundflow_is_fresh(ff, now):
+            main_net = numeric(ff.get("main_net"))
+            estimated = bool(ff.get("estimated"))
+            if not estimated and main_net is not None and main_net > 0:
+                money_evidence.append("fundflow_main_net_positive")
+
+    # tape-only 路径砍掉: 5 样本 next-open mean -3.39%, 无 money 直接拒触发
+    if not money_evidence:
+        return None
+
+    state["f4b_last_fire"] = now.isoformat()
+
+    evidence_sources = [
+        f"intraday_pct_{round(pct, 2)}",
+        f"price_near_high_{round(price / high, 3)}",
+        f"volume_ratio_intraday_{round(vol_ratio, 2)}",
+    ] + money_evidence
+
+    return {
+        "signal_family": "F4b_intraday_strength",
+        "guidance_action": "intraday_strength_confirm",
+        "direction": "bullish",
+        "confidence": 0.62,
+        # 强制 manual_review: replay edge 未验证前不允许 high_conviction
+        "gate_cap": "manual_review",
+        "evidence_sources": evidence_sources,
+        # why_now 带上 replay 度量 + 退场建议, 让推送本身就传达"短脉冲"性质
+        "why_now": (
+            f"intraday +{round(pct, 2)}% near high {high}, "
+            f"vol_ratio x{round(vol_ratio, 2)}, money corroborated; "
+            f"replay: 30m{F4B_REPLAY_FIRE_TO_30M_PCT:+.2f}%/"
+            f"max{F4B_REPLAY_FIRE_TO_MAX_PCT:+.2f}%/"
+            f"EOD{F4B_REPLAY_FIRE_TO_EOD_PCT:+.2f}% "
+            f"(n={F4B_REPLAY_SAMPLE_N} 短脉冲); "
+            f"建议 {F4B_RECOMMENDED_EXIT_WINDOW_MIN}min 内决策或 "
+            f"+{F4B_RECOMMENDED_TAKE_PROFIT_PCT}% 止盈"
+        ),
+        "why_not_stronger": "short_pulse_signal_exit_within_30min",
     }
 
 
@@ -556,7 +809,8 @@ def prior_level(item: JsonObject, eligible_families: set[str] | None = None) -> 
     if source_family in {"kpl_lock_king_shadow"} and "kpl_lock_king" in eligible:
         return 2
     if source_family == "ths_self_selected":
-        return 1
+        # 用户手工自选池: 直接享受 prior=2, 与 positions/hunter_plan/kpl_lock_king 同级
+        return 2
     return 0
 
 
@@ -582,24 +836,28 @@ def forbidden_zones(
     family = str(detection.get("signal_family") or "")
     direction = str(detection.get("direction") or "")
     is_defense = family in {"F1_hold_defense", "F2_hold_realization", "F3_hold_deterioration"}
+    # 改动2/4: tape-only 家族不依赖闭合棒, 不查 limit_headroom (允许靠近涨停)
+    is_tape_only = family in {"F4b_intraday_strength", "F6_kpl_phase_escalation"}
     is_participation = direction == "bullish" and family != "F2_hold_realization"
     zones: list[str] = []
     if not freshness.get("snapshot_fresh"):
         zones.append("snapshot_stale")
     if is_defense:
         return zones  # defense exempt from everything except snapshot staleness
-    if not freshness.get("last_closed_5m_fresh"):
-        zones.append("closed_5min_stale_or_missing")
-    if int(freshness.get("closed_bar_count") or 0) < 2:
-        zones.append("insufficient_closed_bars")
+    if not is_tape_only:
+        if not freshness.get("last_closed_5m_fresh"):
+            zones.append("closed_5min_stale_or_missing")
+        if int(freshness.get("closed_bar_count") or 0) < 2:
+            zones.append("insufficient_closed_bars")
     if is_participation:
         if zone == "opening_block":
             zones.append("opening_block_before_0940")
         if zone == "late_no_entry":
             zones.append("late_session_no_entry_after_1445")
-        headroom = numeric(detection.get("limit_headroom_pct"))
-        if headroom is not None and headroom < F4_MIN_LIMIT_HEADROOM_PCT:
-            zones.append("limit_headroom_below_2pct")
+        if not is_tape_only:
+            headroom = numeric(detection.get("limit_headroom_pct"))
+            if headroom is not None and headroom < F4_MIN_LIMIT_HEADROOM_PCT:
+                zones.append("limit_headroom_below_2pct")
         readiness = str(item.get("scorecard_readiness") or "")
         if readiness == "not_ready" and prior < 2:
             zones.append("source_family_scorecard_not_ready")
@@ -625,6 +883,8 @@ def assign_gate_level(
         return "observe", "forbidden_zones:" + ",".join(zones)
     if cap == "observe":
         return "observe", str(detection.get("why_not_stronger") or "detection_capped_observe")
+    if cap == "manual_review":
+        return "manual_review", str(detection.get("why_not_stronger") or "detection_capped_manual_review")
 
     core_ok = bool(freshness.get("snapshot_fresh"))
     if not is_defense:

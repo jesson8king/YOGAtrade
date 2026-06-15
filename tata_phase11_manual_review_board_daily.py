@@ -267,6 +267,27 @@ def build_chain(base_path: Path, target_date: str) -> dict[str, object]:
             "--write",
         ),
     )
+    # Evidence-only attribution sidecar runs AFTER postclose_runner so the pool
+    # artifact exists; runs BEFORE tata_daily_brief so brief notify can quote it.
+    # Hard guarantee: this step does NOT modify truth_resolution; failure here
+    # is tolerated and the chain continues.
+    try:
+        run_step(
+            base_path,
+            "tata_high_conviction_attribution_sidecar",
+            (
+                python,
+                "tata_high_conviction_attribution_sidecar.py",
+                "build",
+                "--date",
+                target_date,
+                "--write",
+            ),
+        )
+    except TATAManualReviewBoardDailyError as exc:
+        sys.stderr.write(
+            f"tata_high_conviction_attribution_sidecar step failed (evidence-only, non-blocking): {exc}\n"
+        )
     run_step(
         base_path,
         "tata_daily_brief",

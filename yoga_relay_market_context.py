@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import os
 import json
+import logging
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from time import perf_counter
@@ -15,9 +16,11 @@ import requests
 
 DEFAULT_RELAY_BASE_URL = "http://127.0.0.1:5088"
 DEFAULT_TIMEOUT_SECONDS = 3.0
+KPL_SNAPSHOT_MAX_ATTEMPTS = 2
 SNAPSHOT_MAX_AGE_SECONDS = 90
 KLINE_MAX_AGE_SECONDS = 300
 KPL_MAX_AGE_SECONDS = 90
+logger = logging.getLogger(__name__)
 
 
 class RelayFetchResultData(TypedDict):
@@ -44,6 +47,16 @@ class RelayFetchResult:
             "rows": [],
             "payload": None,
         }
+
+
+def _relay_error_result(kind: str, reason: str, *, error: Exception, attempts: int) -> RelayFetchResultData:
+    result = RelayFetchResult.missing(kind, reason)
+    result["payload"] = {
+        "error_type": type(error).__name__,
+        "error_message": str(error),
+        "attempts": attempts,
+    }
+    return result
 
 
 def numeric(value: Any) -> Optional[float]:
@@ -477,6 +490,18 @@ def _normalize_kpl_snapshot_row(row: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
+def _normalize_fundflow_row(row: dict[str, Any]) -> dict[str, Any]:
+    normalized = dict(row)
+    normalized["ts_code"] = normalize_ts_code(row.get("ts_code") or row.get("code"))
+    normalized["status"] = "ok"
+    normalized.setdefault("source", "relay_fundflow")
+    normalized.setdefault("estimated", bool(row.get("estimated", False)))
+    for key in ("main_net", "main_pct", "net_vol_pct", "buy_vol", "sell_vol", "net_vol", "total"):
+        if key in normalized:
+            normalized[key] = numeric(normalized.get(key))
+    return normalized
+
+
 def fetch_relay_snapshot_batch(
     ts_codes: list[str],
     *,
@@ -555,18 +580,72 @@ def fetch_kpl_snapshot_batch(
         return RelayFetchResult.missing(kind, "empty_codes")
 
     started_at = perf_counter()
+    url = f"{_base_url_or_default(base_url)}/api/kpl/snapshot"
+    last_error: Exception | None = None
+    for attempt in range(1, KPL_SNAPSHOT_MAX_ATTEMPTS + 1):
+        try:
+            response = post(url, json={"codes": codes}, headers=relay_headers(), timeout=timeout)
+            response.raise_for_status()
+            payload = response.json()
+            rows = [_normalize_kpl_snapshot_row(row) for row in _rows_from_payload(payload)]
+            ts = payload.get("time") if isinstance(payload, dict) else None
+            if not ts and rows:
+                ts = rows[0].get("ts") or rows[0].get("time")
+            return _result_ok(kind, rows, payload, started_at, ts=ts)
+        except Exception as exc:
+            last_error = exc
+            logger.warning(
+                "relay_kpl_snapshot_batch_attempt_failed",
+                extra={
+                    "kind": kind,
+                    "attempt": attempt,
+                    "max_attempts": KPL_SNAPSHOT_MAX_ATTEMPTS,
+                    "codes_count": len(codes),
+                    "error_type": type(exc).__name__,
+                    "error_message": str(exc),
+                },
+            )
+    assert last_error is not None
+    return _relay_error_result(kind, "fetch_failed", error=last_error, attempts=KPL_SNAPSHOT_MAX_ATTEMPTS)
+
+
+def fetch_relay_fundflow_batch(
+    ts_codes: list[str],
+    *,
+    post=requests.post,
+    base_url: Optional[str] = None,
+    timeout: int | float = DEFAULT_TIMEOUT_SECONDS,
+) -> RelayFetchResultData:
+    kind = "fundflow"
+    codes = [relay_code(ts_code) for ts_code in ts_codes if relay_code(ts_code)]
+    if not codes:
+        return RelayFetchResult.missing(kind, "empty_codes")
+
+    started_at = perf_counter()
     try:
-        url = f"{_base_url_or_default(base_url)}/api/kpl/snapshot"
+        url = f"{_base_url_or_default(base_url)}/api/fundflow/batch"
         response = post(url, json={"codes": codes}, headers=relay_headers(), timeout=timeout)
         response.raise_for_status()
         payload = response.json()
-        rows = [_normalize_kpl_snapshot_row(row) for row in _rows_from_payload(payload)]
+        rows = [_normalize_fundflow_row(row) for row in _rows_from_payload(payload)]
         ts = payload.get("time") if isinstance(payload, dict) else None
+        if ts:
+            for row in rows:
+                row.setdefault("ts", ts)
         if not ts and rows:
             ts = rows[0].get("ts") or rows[0].get("time")
         return _result_ok(kind, rows, payload, started_at, ts=ts)
-    except Exception:
-        return RelayFetchResult.missing(kind, "fetch_failed")
+    except Exception as exc:
+        logger.warning(
+            "relay_fundflow_batch_failed",
+            extra={
+                "kind": kind,
+                "codes_count": len(codes),
+                "error_type": type(exc).__name__,
+                "error_message": str(exc),
+            },
+        )
+        return _relay_error_result(kind, "fetch_failed", error=exc, attempts=1)
 
 
 def missing_context(kind: str, reason: str) -> RelayFetchResultData:

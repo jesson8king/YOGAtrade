@@ -945,6 +945,7 @@ class TestTataHighConvictionPostcloseRunner(unittest.TestCase):
 
         self.assertEqual(payload["summary"]["runner_status"], "RUN_OK")
         self.assertEqual(payload["summary"]["acceptance_status"], "PASS_EMPTY_POOL")
+        self.assertTrue((self.tmp.track_path / "high_conviction_daily_acceptance_20260609.json").exists())
 
     def test_postclose_runner_sends_fangtang_and_records_result(self) -> None:
         def unsafe_time() -> dt.datetime:
@@ -991,6 +992,7 @@ class TestTataHighConvictionPostcloseRunner(unittest.TestCase):
         self.assertEqual(payload["summary"]["runner_status"], "RUN_OK")
         self.assertEqual(payload["summary"]["notification_delivery_state"], "sent")
         self.assertEqual(payload["notification"]["delivery_state"], "sent")
+        self.assertTrue((self.tmp.track_path / "high_conviction_daily_acceptance_20260609.json").exists())
         self.assertTrue(Path(payload["written_paths"]["dated"]).exists())
         self.assertTrue(Path(payload["written_paths"]["log"]).exists())
 

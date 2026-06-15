@@ -16,6 +16,7 @@ from factor_backtest.intraday_watch import (  # noqa: E402
 from yoga_relay_market_context import (  # noqa: E402
     RelayFetchResult,
     closed_5m_rows,
+    fetch_relay_fundflow_batch,
     fetch_kpl_snapshot_batch,
     fetch_relay_kline,
     fetch_relay_snapshot_batch,
@@ -235,6 +236,93 @@ class RelayMarketContextTest(unittest.TestCase):
         self.assertEqual(1200000.0, row["net_money"])
         self.assertEqual(0.62, row["active_buy_ratio"])
         self.assertEqual("kpl_relay", row["source"])
+        self.assertEqual("2099-01-01 10:00:00", row["ts"])
+
+    def test_kpl_snapshot_batch_retries_once_before_success(self) -> None:
+        calls = []
+
+        class FakeResponse:
+            def raise_for_status(self) -> None:
+                return None
+
+            def json(self):
+                return {
+                    "data": [
+                        {
+                            "code": "002579",
+                            "price": "10.8",
+                            "net_money": "1200000",
+                            "active_buy_ratio": "0.62",
+                            "source": "kpl_relay",
+                            "ts": "2099-01-01 10:00:00",
+                        }
+                    ]
+                }
+
+        def fake_post(url, **kwargs):
+            calls.append((url, kwargs))
+            if len(calls) == 1:
+                raise RuntimeError("temporary relay timeout")
+            return FakeResponse()
+
+        result = fetch_kpl_snapshot_batch(["002579.SZ"], post=fake_post, base_url="http://relay")
+
+        self.assertEqual("ok", result["status"])
+        self.assertEqual(2, len(calls))
+        self.assertEqual("002579.SZ", result["rows"][0]["ts_code"])
+
+    def test_kpl_snapshot_batch_failure_keeps_error_context(self) -> None:
+        calls = []
+
+        def fake_post(url, **kwargs):
+            calls.append((url, kwargs))
+            raise RuntimeError("relay 500")
+
+        result = fetch_kpl_snapshot_batch(["002579.SZ"], post=fake_post, base_url="http://relay")
+
+        self.assertEqual("missing", result["status"])
+        self.assertEqual("fetch_failed", result["reason"])
+        self.assertEqual(2, len(calls))
+        self.assertEqual(
+            {
+                "error_type": "RuntimeError",
+                "error_message": "relay 500",
+                "attempts": 2,
+            },
+            result["payload"],
+        )
+
+    def test_fundflow_batch_normalizes_rows(self) -> None:
+        class FakeResponse:
+            def raise_for_status(self) -> None:
+                return None
+
+            def json(self):
+                return {
+                    "time": "2099-01-01 10:00:00",
+                    "data": [
+                        {
+                            "code": "002579",
+                            "main_net": "12345.6",
+                            "main_pct": "0.88",
+                            "net_vol_pct": "12.5",
+                            "estimated": False,
+                        }
+                    ],
+                }
+
+        result = fetch_relay_fundflow_batch(
+            ["002579.SZ"],
+            post=lambda url, **kwargs: FakeResponse(),
+            base_url="http://relay",
+        )
+
+        self.assertEqual("ok", result["status"])
+        row = result["rows"][0]
+        self.assertEqual("002579.SZ", row["ts_code"])
+        self.assertEqual(12345.6, row["main_net"])
+        self.assertEqual(0.88, row["main_pct"])
+        self.assertEqual(12.5, row["net_vol_pct"])
         self.assertEqual("2099-01-01 10:00:00", row["ts"])
 
     def test_relay_generation_source_gate_allows_only_generated_watch_families(self) -> None:

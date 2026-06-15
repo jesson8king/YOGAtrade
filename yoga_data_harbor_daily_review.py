@@ -313,6 +313,11 @@ class ReportContext:
     tushare_port: LoadedArtifact
     kpl_http_port: LoadedArtifact
     kpl_catalog: LoadedArtifact
+    kpl_emotion_shadow: LoadedArtifact
+    a_stock_sidecar: LoadedArtifact
+    data_port_serve_shadow: LoadedArtifact
+    kpl_macro_flow_shadow: LoadedArtifact
+    kpl_theme_dragon_shadow: LoadedArtifact
     emotion_phase: LoadedArtifact
     signal_tracking: LoadedArtifact
     post_market_news: LoadedArtifact
@@ -384,6 +389,11 @@ def build_context(date_key: str, stage: str) -> ReportContext:
         tushare_port=load_json_artifact("tushare_minute_price_volume_port", TRACK_PATH / f"tushare_minute_price_volume_port_{date_key}.json"),
         kpl_http_port=load_json_artifact("kpl_http_data_port", TRACK_PATH / f"kpl_http_data_port_{date_key}.json"),
         kpl_catalog=load_json_artifact("kpl_data_port_catalog", TRACK_PATH / f"kpl_data_port_catalog_{date_key}.json"),
+        kpl_emotion_shadow=load_json_artifact("kpl_emotion_shadow", TRACK_PATH / f"kpl_emotion_shadow_{date_key}.json"),
+        a_stock_sidecar=load_json_artifact("a_stock_data_sidecar", TRACK_PATH / f"a_stock_data_sidecar_{date_key}.json"),
+        data_port_serve_shadow=load_json_artifact("data_port_serve_shadow", TRACK_PATH / f"data_port_serve_shadow_{date_key}.json"),
+        kpl_macro_flow_shadow=load_json_artifact("kpl_macro_flow_shadow", TRACK_PATH / f"kpl_macro_flow_shadow_{date_key}.json"),
+        kpl_theme_dragon_shadow=load_json_artifact("kpl_theme_dragon_shadow", TRACK_PATH / f"kpl_theme_dragon_shadow_{date_key}.json"),
         emotion_phase=load_json_artifact("emotion_phase", TRACK_PATH / f"emotion_phase_{date_key}.json"),
         signal_tracking=load_json_artifact("signal_tracking", TRACK_PATH / f"signal_tracking_{date_key}.json"),
         post_market_news=load_json_artifact("post_market_news", TRACK_PATH / f"post_market_news_{date_key}.json"),
@@ -1727,6 +1737,89 @@ def catalog_summary(context: ReportContext) -> dict[str, Any]:
     return read_dict(context.kpl_catalog).get("summary", {}) if context.kpl_catalog.exists else {}
 
 
+def a_stock_sidecar_summary(context: ReportContext) -> dict[str, Any]:
+    return read_dict(context.a_stock_sidecar).get("summary", {}) if context.a_stock_sidecar.exists else {}
+
+
+def serve_shadow_summary(context: ReportContext) -> dict[str, Any]:
+    return read_dict(context.data_port_serve_shadow).get("summary", {}) if context.data_port_serve_shadow.exists else {}
+
+
+def a_stock_sidecar_ready_labels(context: ReportContext) -> list[str]:
+    payload = read_dict(context.a_stock_sidecar)
+    rows = payload.get("results", [])
+    if not isinstance(rows, list):
+        return []
+    result: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if not bool(row.get("ok", False)):
+            continue
+        if bool(row.get("degraded", True)):
+            continue
+        label = str(row.get("label", "")).strip()
+        if label:
+            result.append(label)
+    return result
+
+
+def a_stock_sidecar_degraded_labels(context: ReportContext) -> list[str]:
+    payload = read_dict(context.a_stock_sidecar)
+    rows = payload.get("results", [])
+    if not isinstance(rows, list):
+        return []
+    result: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if not bool(row.get("degraded", False)):
+            continue
+        label = str(row.get("label", "")).strip()
+        if label:
+            result.append(label)
+    return result
+
+
+def a_stock_sidecar_family_lines(context: ReportContext) -> list[str]:
+    summary = a_stock_sidecar_summary(context)
+    family_status = summary.get("family_status", {})
+    if not isinstance(family_status, dict):
+        return []
+    lines: list[str] = []
+    for family_name in ("external_context", "supporting_signal", "postclose_attribution"):
+        row = family_status.get(family_name, {})
+        if not isinstance(row, dict):
+            continue
+        ready_labels = row.get("ready_labels", [])
+        degraded_labels = row.get("degraded_labels", [])
+        failed_labels = row.get("failed_labels", [])
+        lines.append(
+            "a-stock-data family："
+            f"{family_name} ready=`{int(row.get('ready', 0))}` "
+            f"degraded=`{int(row.get('degraded', 0))}` "
+            f"failed=`{int(row.get('failed', 0))}` "
+            f"total=`{int(row.get('total', 0))}`"
+            + (
+                f" | ready_labels={','.join(ready_labels[:3])}"
+                if isinstance(ready_labels, list) and ready_labels
+                else ""
+            )
+            + (
+                f" | degraded_labels={','.join(degraded_labels[:3])}"
+                if isinstance(degraded_labels, list) and degraded_labels
+                else ""
+            )
+            + (
+                f" | failed_labels={','.join(failed_labels[:3])}"
+                if isinstance(failed_labels, list) and failed_labels
+                else ""
+            )
+            + "。"
+        )
+    return lines
+
+
 def catalog_layer_labels(context: ReportContext, layer_name: str) -> list[str]:
     payload = read_dict(context.kpl_catalog)
     layers = payload.get("interface_layers", {})
@@ -2416,6 +2509,8 @@ def build_data_health_lines(context: ReportContext, supplement: KPLSupplement) -
     tushare_summary = read_dict(context.tushare_port).get("rt_min_daily_summary", {})
     kpl_summary = read_dict(context.kpl_http_port).get("summary", {})
     kpl_catalog_summary = catalog_summary(context)
+    a_stock_summary = a_stock_sidecar_summary(context)
+    serve_shadow = serve_shadow_summary(context)
 
     tushare_ready = bool(read_dict(context.tushare_port).get("summary", {}).get("read_only_port_ready", False))
     tushare_freshness = str(tushare_summary.get("freshness_class", "unknown"))
@@ -2492,6 +2587,39 @@ def build_data_health_lines(context: ReportContext, supplement: KPLSupplement) -
                 + (" 等" if len(external_labels) > 4 else "")
                 + "。"
             )
+    if a_stock_summary:
+        summary_rows.append(
+            "a-stock-data shadow："
+            f"contract_ok=`{a_stock_summary.get('sidecar_contract_ok', False)}`，"
+            f"ready=`{a_stock_summary.get('ready_count', 0)}`，"
+            f"degraded=`{a_stock_summary.get('degraded_count', 0)}`，"
+            f"failed=`{a_stock_summary.get('failed_count', 0)}`。"
+        )
+        ready_labels = a_stock_sidecar_ready_labels(context)
+        degraded_labels = a_stock_sidecar_degraded_labels(context)
+        if ready_labels:
+            summary_rows.append(
+                "a-stock-data ready shadow："
+                + "、".join(ready_labels[:4])
+                + (" 等" if len(ready_labels) > 4 else "")
+                + "。"
+            )
+        if degraded_labels:
+            summary_rows.append(
+                "a-stock-data degraded shadow："
+                + "、".join(degraded_labels[:4])
+                + (" 等" if len(degraded_labels) > 4 else "")
+                + "。"
+            )
+        summary_rows.extend(a_stock_sidecar_family_lines(context))
+    if serve_shadow:
+        summary_rows.append(
+            "serve-shadow catalog："
+            f"ready=`{serve_shadow.get('ready_shadow_count', 0)}`，"
+            f"degraded=`{serve_shadow.get('degraded_shadow_count', 0)}`，"
+            f"catalog_only=`{serve_shadow.get('catalog_only_count', 0)}`，"
+            f"missing_runtime=`{serve_shadow.get('missing_runtime_evidence_count', 0)}`。"
+        )
 
     if not kpl_live_ready and kpl_closed_ready:
         warnings.append("KPL HTTP 当天盘中 live 就绪不足，但盘后 same-day-closed 证据完整，因此盘后复盘可信、盘中归因需保留。")
@@ -2501,6 +2629,8 @@ def build_data_health_lines(context: ReportContext, supplement: KPLSupplement) -
         warnings.append("KPL HTTP 连 payload 都不稳定，主线和持续性判断要显式降级。")
     if context.kpl_catalog.exists and not bool(kpl_catalog_summary.get("catalog_contract_ok", False)):
         warnings.append("KPL catalog shadow 契约未通过，数据港目录层暂时只能旁路阅读，不能提升为稳定 serve 依据。")
+    if context.a_stock_sidecar.exists and not bool(a_stock_summary.get("sidecar_contract_ok", False)):
+        warnings.append("a-stock-data sidecar 契约未通过，当前只能保留为外部补强观察层，不能提升为稳定 serve 依据。")
     if not context.market_intel.exists:
         warnings.append(f"MarketIntel sidecar 缺失，已按零证据降级运行；预期路径 {context.market_intel.path}")
     if context.market_intel.exists and not market_intel_highlights(context):
@@ -2962,6 +3092,11 @@ def evidence_index(context: ReportContext, supplement: KPLSupplement) -> list[Ar
         context.tushare_port,
         context.kpl_http_port,
         context.kpl_catalog,
+        context.kpl_emotion_shadow,
+        context.a_stock_sidecar,
+        context.data_port_serve_shadow,
+        context.kpl_macro_flow_shadow,
+        context.kpl_theme_dragon_shadow,
         context.emotion_phase,
         context.signal_tracking,
         context.post_market_news,

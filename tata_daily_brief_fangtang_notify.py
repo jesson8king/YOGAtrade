@@ -27,6 +27,7 @@ MODULE = "TATADailyBriefNotify"
 MAX_BODY_LENGTH = 1800
 MAX_WATCH_HIGHLIGHT_ROWS = 8
 MAX_NEW_CANDIDATE_ROWS = 3
+MAX_ATTRIBUTION_ROW_LINES = 5
 
 
 JsonObject = dict[str, Any]
@@ -191,12 +192,80 @@ def candidate_lines(brief: JsonObject) -> list[str]:
     return lines
 
 
+def attribution_sidecar_artifact_path(trade_date: str) -> Path:
+    return TRACK_PATH / f"high_conviction_attribution_sidecar_{trade_date}.json"
+
+
+def attribution_lines(brief: JsonObject) -> list[str]:
+    """Return evidence-only attribution lines from the attribution sidecar artifact.
+
+    Hard guarantees:
+      - Sidecar artifact is OPTIONAL: missing file means caller still works.
+      - Does NOT read truth_resolution; only sidecar's auction+LHB evidence.
+      - Does NOT emit hit/stop tokens or any decision word.
+    """
+    trade_date = str(brief.get("trade_date", "") or "")
+    if not trade_date:
+        return []
+    path = attribution_sidecar_artifact_path(trade_date)
+    if not path.exists():
+        return ["D 归因证据：未生成（attribution_sidecar 旁路缺失）"]
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return ["D 归因证据：旁路 JSON 解析失败"]
+    if not isinstance(payload, dict):
+        return ["D 归因证据：旁路 JSON 非 object"]
+    summary = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
+    rows = payload.get("rows") if isinstance(payload.get("rows"), list) else []
+    market_lhb = payload.get("market_lhb_evidence") if isinstance(payload.get("market_lhb_evidence"), dict) else {}
+    header = (
+        f"D 归因证据（evidence-only，不进 truth）："
+        f"池{summary.get('pool_row_count', 0)} "
+        f"竞价命中{summary.get('auction_evidence_available_count', 0)} "
+        f"个股龙虎{summary.get('lhb_stock_evidence_available_count', 0)} "
+        f"市场龙虎{'有' if summary.get('market_lhb_available') else '无'}"
+    )
+    out_lines: list[str] = [header]
+    if market_lhb.get("available"):
+        top_stock = market_lhb.get("top_stock_name") or "-"
+        resolved = market_lhb.get("resolved_trade_date") or "-"
+        out_lines.append(f"  市场龙虎@{resolved} 龙头{top_stock}")
+    if not rows:
+        out_lines.append("  池内候选无（无 row 可挂归因）")
+        return out_lines
+    for row in rows[:MAX_ATTRIBUTION_ROW_LINES]:
+        if not isinstance(row, dict):
+            continue
+        ts_code = str(row.get("ts_code") or row.get("code") or "")
+        name = str(row.get("name") or "")
+        auction = row.get("auction_evidence") if isinstance(row.get("auction_evidence"), dict) else {}
+        lhb = row.get("lhb_stock_evidence") if isinstance(row.get("lhb_stock_evidence"), dict) else {}
+        auction_text = (
+            f"竞价{auction.get('bid_row_count', 0)}@{auction.get('queried_day', '')}"
+            if auction.get("available")
+            else f"竞价缺[{auction.get('downgrade_reason', '-')[:24]}]"
+        )
+        lhb_text = (
+            f"龙虎{lhb.get('record_count', 0)}次/近{lhb.get('latest_lhb_date', '')}"
+            if lhb.get("available")
+            else "龙虎无"
+        )
+        out_lines.append(f"  {ts_code} {name} {auction_text} {lhb_text}")
+    truncated = len(rows) - MAX_ATTRIBUTION_ROW_LINES
+    if truncated > 0:
+        out_lines.append(f"  ...（其余 {truncated} 行省略）")
+    return out_lines
+
+
 def notification_body(brief: JsonObject, brief_path: Path) -> str:
     lines = [f"TATA 每日简报（{brief.get('trade_date', '')}）"]
     lines.extend(pool_lines(brief))
     lines.extend(holding_lines(brief))
     lines.extend(watch_lines(brief))
     lines.extend(candidate_lines(brief))
+    lines.extend(attribution_lines(brief))
     lines.append("边界：只读简报，仅供人工决策，不含交易动作")
     body = "\n".join(lines)
     if len(body) > MAX_BODY_LENGTH:
