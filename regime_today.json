@@ -1,39 +1,39 @@
 {
-  "detect_date": "20260612",
-  "detect_time": "20:10:17",
-  "regime_score": 39,
-  "regime_type": "BEAR_WEAK",
-  "regime": "BEAR_WEAK",
-  "score": 39,
+  "detect_date": "20260616",
+  "detect_time": "20:10:38",
+  "regime_score": 67,
+  "regime_type": "BULL_WEAK",
+  "regime": "BULL_WEAK",
+  "score": 67,
   "dimensions": {
-    "index_trend": 7,
-    "breadth_trend": 5,
+    "index_trend": 8,
+    "breadth_trend": 18,
     "volume_trend": 8,
-    "volatility": 8,
-    "sector_rotation": 5,
-    "fund_flow": 6
+    "volatility": 12,
+    "sector_rotation": 12,
+    "fund_flow": 9
   },
   "dimension_details": {
-    "index_trend": "上证:20(斜率-1.8%) | 深成:35(斜率-1.1%) | 创业板:55(斜率+1.1%)",
-    "breadth_trend": "均比33% 趋势↑",
-    "volume_trend": "量比0.94x",
-    "volatility": "ATR%:1.6% 收膨比:1.09",
-    "sector_rotation": "集中度18% 热点:电气设备/软件服务",
-    "fund_flow": "融资9509亿(-0.2%近5日) | 量价2/5日偏多"
+    "index_trend": "上证:35(斜率-1.8%) | 深成:35(斜率-1.3%) | 创业板:45(斜率+0.7%)",
+    "breadth_trend": "均比57% 趋势↑",
+    "volume_trend": "量比0.98x",
+    "volatility": "ATR%:1.2% 收膨比:0.87",
+    "sector_rotation": "集中度35% 热点:元器件/电气设备",
+    "fund_flow": "融资9588亿(+0.8%近5日) | 量价2/5日偏多"
   },
   "adaptive_params": {
-    "hunter_max_picks": 1,
-    "hunter_min_amount": 6000,
-    "hunter_fund_net_pct": 3.0,
-    "confirm_skip_above_pct": 0.01,
-    "trend_rider_min_score": 55,
-    "dragon_return_min_score": 50,
-    "max_total_position": 25,
-    "single_position_max": 15,
-    "stop_loss_atr_mult": 1.3,
-    "env_desc_prefix": "🟠偏空"
+    "hunter_max_picks": 2,
+    "hunter_min_amount": 4000,
+    "hunter_fund_net_pct": 1.5,
+    "confirm_skip_above_pct": 0.02,
+    "trend_rider_min_score": 40,
+    "dragon_return_min_score": 35,
+    "max_total_position": 60,
+    "single_position_max": 25,
+    "stop_loss_atr_mult": 1.8,
+    "env_desc_prefix": "🟡偏多"
   },
-  "substate": "抵抗下跌",
-  "substate_desc": "BEAR_WEAK/抵抗下跌",
-  "updated_by_state": "2026-06-15 08:20:38"
+  "substate": "",
+  "substate_desc": "BULL_WEAK",
+  "updated_by_state": "2026-06-16 20:10:42"
 }

@@ -937,23 +937,33 @@ def run_scheduler():
         try:
             old_pid = int(open(pid_file).read().strip())
             if old_pid != os.getpid():
-                os.kill(old_pid, 0)  # 检查旧进程是否存活
-                _log(f"⚠️ 发现旧调度器(PID={old_pid})，正在接管...")
                 try:
-                    os.kill(old_pid, _sig.SIGTERM)
-                    import time as _t
-                    for _ in range(30):  # 最多等3秒
-                        _t.sleep(0.1)
-                        try:
-                            os.kill(old_pid, 0)
-                        except ProcessLookupError:
-                            break
-                    else:
-                        os.kill(old_pid, _sig.SIGKILL)  # 3秒还没退就强杀
+                    os.kill(old_pid, 0)  # 检查旧进程是否存活
                 except ProcessLookupError:
-                    pass
-                _log(f"✅ 旧调度器(PID={old_pid})已终止，新实例接管")
-        except (ProcessLookupError, ValueError):
+                    old_pid = 0
+                except PermissionError:
+                    _log(f"⚠️ 无法验证旧调度器(PID={old_pid})权限，直接覆盖 PID 文件继续启动")
+                    old_pid = 0
+                if old_pid:
+                    _log(f"⚠️ 发现旧调度器(PID={old_pid})，正在接管...")
+                    try:
+                        os.kill(old_pid, _sig.SIGTERM)
+                        import time as _t
+                        for _ in range(30):  # 最多等3秒
+                            _t.sleep(0.1)
+                            try:
+                                os.kill(old_pid, 0)
+                            except ProcessLookupError:
+                                break
+                            except PermissionError:
+                                _log(f"⚠️ 无法继续检查旧调度器(PID={old_pid})状态，停止接管等待")
+                                break
+                        else:
+                            os.kill(old_pid, _sig.SIGKILL)  # 3秒还没退就强杀
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                    _log(f"✅ 旧调度器(PID={old_pid})已终止，新实例接管")
+        except ValueError:
             pass
     open(pid_file, "w").write(str(os.getpid()))
     atexit.register(lambda: os.path.exists(pid_file) and os.remove(pid_file))
