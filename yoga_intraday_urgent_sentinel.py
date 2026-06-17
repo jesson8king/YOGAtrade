@@ -92,10 +92,224 @@ EM_FUNDFLOW_THIRD_FALLBACK_ENV = "URGENT_SENTINEL_EM_FUNDFLOW_FALLBACK"
 EM_FUNDFLOW_THIRD_FALLBACK_DEFAULT = True
 EM_FUNDFLOW_AUDIT_LOG = BASE_PATH / "logs" / "urgent_em_fundflow_third_fallback.jsonl"
 
+# === A-plan P0.1 hard push filter ===
+# Default ON. Set TATA_A_PLAN_PUSH_FILTER_ENABLED=0 to bypass (testing only).
+A_PLAN_PUSH_FILTER_ENV = "TATA_A_PLAN_PUSH_FILTER_ENABLED"
+A_PLAN_AUDIT_LOG = BASE_PATH / "logs" / "a_plan_push_filter.jsonl"
+A_PLAN_PROTECTIVE_EVENT_TYPES = {"break_stop_loss", "break_entry_zone_low", "fast_drop"}
+A_PLAN_PROTECTIVE_SIGNAL_FAMILIES = {"F1_hold_defense"}
+A_PLAN_ENTRY_SIGNAL_FAMILIES = {"F4_watch_breakout_confirm"}
+A_PLAN_BLOCKED_REASON_KEY = "a_plan_blocked_reason"
+
 
 def unmapped_alert_state_audit_path(trade_date: str) -> Path:
     suffix = str(trade_date or "unknown")
     return URGENT_DIR / f"unmapped_alert_state_events_{suffix}.jsonl"
+
+
+def a_plan_push_filter_enabled() -> bool:
+    raw = os.environ.get(A_PLAN_PUSH_FILTER_ENV, "1")
+    return str(raw).strip().lower() not in {"0", "false", "no", "off"}
+
+
+def a_plan_intraday_push_disabled(trade_date: str) -> bool:
+    try:
+        import tata_daily_cache_guard
+    except ImportError:
+        return False
+    try:
+        return bool(tata_daily_cache_guard.is_intraday_push_disabled(trade_date))
+    except Exception:
+        return False
+
+
+def a_plan_normalize_ts_code(raw_value: Any) -> str:
+    normalized = normalize_ts_code(raw_value)
+    if normalized:
+        return normalized
+    return str(raw_value or "").strip().upper()
+
+
+def a_plan_eligible_codes(trade_date: str) -> set[str]:
+    """Stocks today's kpl_lock_king lock-confirmed list OR three_line high_priority.
+
+    F4 entry signals only get to push when the underlying ts_code is in this
+    set. Both source artifacts are optional; missing => empty set => no F4
+    pushes today, which is the safe failure mode for the A-plan.
+    """
+    codes: set[str] = set()
+    if not trade_date:
+        return codes
+    lock_path = TRACK_DIR / f"kpl_lock_king_live_guard_{trade_date}_lock_confirmed.json"
+    if lock_path.exists():
+        try:
+            payload = json.loads(lock_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            payload = {}
+        for item in payload.get("candidates", []) or []:
+            if not isinstance(item, dict):
+                continue
+            ts_code = a_plan_normalize_ts_code(item.get("ts_code") or item.get("code") or "")
+            if ts_code:
+                codes.add(ts_code)
+    import glob as _glob
+    three_line_paths = sorted(_glob.glob(str(TRACK_DIR / f"three_line_ai_adjudication_{trade_date}_*.json")))
+    if three_line_paths:
+        try:
+            payload = json.loads(Path(three_line_paths[-1]).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            payload = {}
+        for row in payload.get("records", []) or payload.get("rows", []) or []:
+            if not isinstance(row, dict):
+                continue
+            ts_code = a_plan_normalize_ts_code(row.get("ts_code") or row.get("code") or "")
+            priority = str(row.get("priority") or row.get("priority_grade") or "").lower()
+            if ts_code and (not priority or priority in {"high", "high_priority", "official_high_priority"}):
+                codes.add(ts_code)
+    return codes
+
+
+def a_plan_event_decision(event: dict[str, Any], eligible_codes: set[str]) -> tuple[bool, str]:
+    """Return (allowed, reason). Only F1 defense and F4 entry from eligible families pass."""
+    event_type = str(event.get("event_type") or "")
+    signal_family = str(event.get("signal_family") or "")
+    ts_code = a_plan_normalize_ts_code(event.get("ts_code") or "")
+    if event_type in A_PLAN_PROTECTIVE_EVENT_TYPES:
+        return True, "protective_event_type"
+    if signal_family in A_PLAN_PROTECTIVE_SIGNAL_FAMILIES:
+        return True, "protective_signal_family"
+    if signal_family in A_PLAN_ENTRY_SIGNAL_FAMILIES:
+        if ts_code in eligible_codes:
+            return True, "entry_from_eligible_family"
+        return False, "a_plan_filter:entry_ts_code_not_in_kpl_or_three_line_eligible"
+    if signal_family:
+        return False, f"a_plan_filter:family_not_in_scope:{signal_family}"
+    if event_type:
+        return False, f"a_plan_filter:event_type_not_in_scope:{event_type}"
+    return False, "a_plan_filter:no_signal_family_or_event_type"
+
+
+def a_plan_apply_filter(events: list[dict[str, Any]], trade_date: str) -> dict[str, Any]:
+    """Mutate events with a_plan_blocked_reason. Returns audit summary."""
+    audit: dict[str, Any] = {
+        "trade_date": trade_date,
+        "filter_enabled": a_plan_push_filter_enabled(),
+        "disabled_by_flag": False,
+        "eligible_codes": [],
+        "events_seen": len(events),
+        "events_blocked": 0,
+        "events_allowed": 0,
+        "block_reasons": {},
+    }
+    if not audit["filter_enabled"]:
+        audit["events_allowed"] = len(events)
+        return audit
+    if a_plan_intraday_push_disabled(trade_date):
+        audit["disabled_by_flag"] = True
+        for event in events:
+            event[A_PLAN_BLOCKED_REASON_KEY] = "a_plan_filter:daily_cache_disable_flag"
+            audit["events_blocked"] += 1
+        audit["block_reasons"]["a_plan_filter:daily_cache_disable_flag"] = audit["events_blocked"]
+        return audit
+    eligible = a_plan_eligible_codes(trade_date)
+    audit["eligible_codes"] = sorted(eligible)
+    for event in events:
+        allowed, reason = a_plan_event_decision(event, eligible)
+        if allowed:
+            audit["events_allowed"] += 1
+            continue
+        event[A_PLAN_BLOCKED_REASON_KEY] = reason
+        audit["events_blocked"] += 1
+        audit["block_reasons"][reason] = audit["block_reasons"].get(reason, 0) + 1
+    try:
+        append_jsonl(A_PLAN_AUDIT_LOG, {"generated_at": now_iso(), **audit})
+    except OSError:
+        pass
+    return audit
+
+
+def a_plan_guard_result(trade_date: str, should_mutate: bool, current_trade_date: str) -> dict[str, Any]:
+    audit: dict[str, Any] = {
+        "trade_date": trade_date,
+        "current_trade_date": current_trade_date,
+        "guard_evaluated": False,
+        "guard_triggered": False,
+        "skipped_reason": "",
+    }
+    if not a_plan_push_filter_enabled():
+        audit["skipped_reason"] = "filter_disabled"
+        return audit
+    if not should_mutate:
+        audit["skipped_reason"] = "no_write_or_push"
+        return audit
+    if trade_date != current_trade_date:
+        audit["skipped_reason"] = "historical_trade_date"
+        return audit
+    audit["guard_evaluated"] = True
+    try:
+        import tata_daily_cache_guard
+    except ImportError as exc:
+        audit["skipped_reason"] = f"guard_import_failed:{exc}"
+        return audit
+    result = tata_daily_cache_guard.guard(trade_date, attempt_backfill=True)
+    audit["guard_triggered"] = True
+    audit["result"] = result
+    return audit
+
+
+def a_plan_push_kind(event: dict[str, Any]) -> str | None:
+    signal_family = str(event.get("signal_family") or "")
+    event_type = str(event.get("event_type") or "")
+    if signal_family == "F4_watch_breakout_confirm":
+        return "intraday_f4_entry"
+    if signal_family == "F1_hold_defense" or event_type in A_PLAN_PROTECTIVE_EVENT_TYPES:
+        return "intraday_f1_defense"
+    return None
+
+
+def a_plan_append_pushed_events_to_ledger(events: list[dict[str, Any]], trade_date: str) -> dict[str, Any]:
+    audit: dict[str, Any] = {
+        "trade_date": trade_date,
+        "append_attempted": False,
+        "appended_count": 0,
+        "skipped_count": 0,
+        "error_count": 0,
+        "errors": [],
+    }
+    pushed_events = [event for event in events if event.get("pushed")]
+    if not pushed_events:
+        return audit
+    try:
+        import tata_a_plan_ledger
+    except ImportError as exc:
+        audit["error_count"] = len(pushed_events)
+        audit["errors"].append(f"ledger_import_failed:{exc}")
+        return audit
+    audit["append_attempted"] = True
+    for event in pushed_events:
+        push_kind = a_plan_push_kind(event)
+        if push_kind is None:
+            audit["skipped_count"] += 1
+            continue
+        entry = {
+            "entry_date": trade_date,
+            "ts_code": a_plan_normalize_ts_code(event.get("ts_code") or ""),
+            "name": str(event.get("name") or ""),
+            "source_family": str(event.get("source_family") or ""),
+            "push_kind": push_kind,
+            "event_key": str(event.get("guidance_id") or ""),
+            "entry_price": numeric(event.get("close_at_fire")),
+            "truth_status": "pending_intraday_guidance_truth",
+            "generated_at": now_iso(),
+        }
+        try:
+            tata_a_plan_ledger.append_entry(entry)
+        except Exception as exc:
+            audit["error_count"] += 1
+            audit["errors"].append(f"{entry['ts_code']}:{type(exc).__name__}:{exc}")
+            continue
+        audit["appended_count"] += 1
+    return audit
 
 
 def parse_args() -> argparse.Namespace:
@@ -519,19 +733,19 @@ def event_title(event: dict[str, Any]) -> str:
 # 模板里 {trigger}/{stop}/{target}/{support}/{abort} 由 event_action_line 填
 # 改动语义直接对齐操作手册 (manual_review = 看一眼盘口再动; high_conviction = 标准仓直接执行)
 GUIDANCE_ACTION_PLAYBOOK: dict[str, tuple[str, str]] = {
-    "exit_now_manual":              ("🛑", "**立刻清仓** — 跌破防守价 {abort}"),
-    "reduce_or_exit":               ("🛑", "**半仓减仓** — 跌破止损 {stop} (连续两次确认)"),
-    "reduce_structural":            ("⚠️", "**至少减半仓** — 收盘价连破支撑 {support}"),
-    "target_hit_fading_reduce":     ("💰", "**止盈 2/3** — 触及目标 {target} 后冲高回落"),
-    "limit_up_broken_reduce":       ("💰", "**直接出 2/3 以上** — 涨停被砸开"),
+    "exit_now_manual":              ("🛑", "**高风险复核** — 已跌破防守价 {abort}"),
+    "reduce_or_exit":               ("🛑", "**风险升级复核** — 已跌破止损 {stop} (连续两次确认)"),
+    "reduce_structural":            ("⚠️", "**结构走弱复核** — 收盘价连破支撑 {support}"),
+    "target_hit_fading_reduce":     ("💰", "**目标兑现复核** — 触及目标 {target} 后冲高回落"),
+    "limit_up_broken_reduce":       ("💰", "**开板异动复核** — 涨停被砸开"),
     "limit_up_sealing_hold":        ("✅", "**继续持有** — 封单实, 板未破"),
-    "weakening_reduce_watch":       ("⚠️", "**减 1/3 仓** — 连 3 根棒 < VWAP + 主动买盘弱"),
-    "breakout_failed_stand_aside":  ("❌", "**别追, 已入场考虑止损** — 突破后跌回 trigger 下"),
-    "momentum_lost_drop":           ("⚠️", "**立刻减半仓** — 动能丢失 (历史 64% 概率继续跌≥2%)"),
+    "weakening_reduce_watch":       ("⚠️", "**走弱观察** — 连 3 根棒 < VWAP + 主动买盘弱"),
+    "breakout_failed_stand_aside":  ("❌", "**突破失败观察** — 突破后跌回 trigger 下"),
+    "momentum_lost_drop":           ("⚠️", "**动能丢失复核** — 动能丢失 (历史 64% 概率继续跌≥2%)"),
     "kpl_escalated_watch_upgrade":  ("📍", "**加进盯盘列表, 不入场** — 等 F4 / F4b 进一步确认"),
-    "intraday_strength_confirm":    ("⚡", "**短脉冲试探 (1/3 仓)** — 30min 内 +1.5% 止盈, 不到 +1% 直接出"),
+    "intraday_strength_confirm":    ("⚡", "**短脉冲观察** — 重点观察 30min 内是否延续上冲"),
     # 以下两条需要按 gate_level / why_not_stronger 细分, 在函数里特判
-    "manual_entry_condition_met":   ("🟢", "**入场** — trigger {trigger} / stop {stop} / target {target}"),
+    "manual_entry_condition_met":   ("🟢", "**突破确认复核** — trigger {trigger} / stop {stop} / target {target}"),
     "target_hit_consider_reduce":   ("⏸️", "**先不动, 等下个 tick** — 触及目标 {target} 但 KPL 缺数据"),
 }
 
@@ -570,20 +784,20 @@ def event_action_line(event: dict[str, Any]) -> str:
     # F4 入场: 按 gate + why_not_stronger 细分仓位与依据
     if event_type == "manual_entry_condition_met":
         if gate_level == "high_conviction":
-            sub = "**入场 (标准仓)**"
+            sub = "**突破确认复核**"
         elif why_not == "kpl_missing_used_fundflow_fallback":
-            sub = "**降档入场 (1/2 仓)** — KPL 缺, 用 fundflow 兜底"
+            sub = "**降档确认复核** — KPL 缺, 用 fundflow 兜底"
         elif why_not == "tape_only_no_money_corroboration":
-            sub = "**半仓试探** — 仅盘面强度, 看是否回踩 trigger 站稳"
+            sub = "**盘面试探观察** — 仅盘面强度, 看是否回踩 trigger 站稳"
         else:
-            sub = "**入场 (1/2 仓)**"
+            sub = "**突破确认复核**"
         body = f"{sub} — trigger {fields['trigger']} / stop {fields['stop']} / target {fields['target']}"
 
     # F2 target_hit_consider_reduce: KPL stale = observe, fresh = manual_review
     if event_type == "target_hit_consider_reduce":
         if gate_level in {"manual_review", "high_conviction"}:
             emoji = "💰"
-            body = f"**减仓 1/2** — 触及目标 {fields['target']}, KPL 资金面支持"
+            body = f"**目标兑现复核** — 触及目标 {fields['target']}, KPL 资金面支持"
         # 否则保持默认 (⏸️ 先不动)
 
     try:
@@ -1069,6 +1283,8 @@ def apply_catalyst_shadow_translation(event: dict[str, Any], trade_date: str, st
 def push_events(events: list[dict[str, Any]], state: dict[str, str], alert_state_payload: dict[str, Any]) -> int:
     pushed = 0
     for event in events:
+        if event.get(A_PLAN_BLOCKED_REASON_KEY):
+            continue
         if event.get("suppress_push"):
             continue
         confidence = numeric(event.get("confidence_override"))
@@ -1524,6 +1740,9 @@ def guidance_record_for_event(
 def guidance_delivery(event: dict[str, Any]) -> dict[str, Any]:
     if event.get("pushed"):
         return {"pushed": True, "suppressed_reason": ""}
+    blocked_reason = event.get(A_PLAN_BLOCKED_REASON_KEY)
+    if blocked_reason:
+        return {"pushed": False, "suppressed_reason": str(blocked_reason)}
     if str(event.get("gate_level") or "") not in GUIDANCE_PUSHABLE_GATE_LEVELS:
         return {"pushed": False, "suppressed_reason": "gate_level_observe"}
     if event.get("cooldown_state") == "cooldown_skip":
@@ -1542,6 +1761,7 @@ def guidance_delivery(event: dict[str, Any]) -> dict[str, Any]:
 
 def run_once(args: argparse.Namespace) -> dict[str, Any]:
     trade_date = normalize_date(str(args.date))
+    current_trade_date = normalize_date("today")
     cutoff = cutoff_timestamp(trade_date, str(args.cutoff_time or ""))
     now_moment = cutoff.to_pydatetime() if str(args.cutoff_time or "") else datetime.now()
     zone = guidance_engine.session_zone(now_moment)
@@ -1567,6 +1787,11 @@ def run_once(args: argparse.Namespace) -> dict[str, Any]:
     all_events: list[dict[str, Any]] = []
     guidance_entries: list[tuple[dict[str, Any], dict[str, Any]]] = []
     try:
+        heartbeat["a_plan_guard"] = a_plan_guard_result(
+            trade_date,
+            should_mutate=bool(args.write) or bool(args.push),
+            current_trade_date=current_trade_date,
+        )
         candidates = load_candidates(trade_date)
         heartbeat["candidate_count"] = len(candidates)
         ts_codes = [str(row["ts_code"]) for row in candidates]
@@ -1637,6 +1862,7 @@ def run_once(args: argparse.Namespace) -> dict[str, Any]:
                     all_events.append(event)
                     record = guidance_record_for_event(event, detection, snapshot, trade_date, now_moment)
                     if record is not None:
+                        event["guidance_id"] = record["guidance_id"]
                         guidance_entries.append((event, record))
             except Exception as exc:
                 heartbeat["errors"].append({
@@ -1667,6 +1893,8 @@ def run_once(args: argparse.Namespace) -> dict[str, Any]:
         )
         push_events_selected = select_push_events(state_ready_events)
         heartbeat["push_candidate_count"] = len(push_events_selected)
+        a_plan_audit = a_plan_apply_filter(push_events_selected, trade_date)
+        heartbeat["a_plan_filter"] = a_plan_audit
         accepted_assist_ids: set[str] = set()
         if bool(args.write) or bool(args.push):
             assist_path = ASSIST_DIR / f"urgent_sentinel_assist_{trade_date}_{run_stamp}.jsonl"
@@ -1675,8 +1903,10 @@ def run_once(args: argparse.Namespace) -> dict[str, Any]:
             routed_events = [
                 event for event in push_events_selected
                 if str((event.get("assist_signal") or {}).get("signal_id")) in accepted_assist_ids
+                and not event.get(A_PLAN_BLOCKED_REASON_KEY)
             ]
             heartbeat["pushed_count"] = push_events(routed_events, state, alert_state_payload)
+            heartbeat["a_plan_ledger"] = a_plan_append_pushed_events_to_ledger(routed_events, trade_date)
         if bool(args.write) or bool(args.push):
             alert_state.save_alert_state(alert_state_payload, writer="intraday_urgent_sentinel")
         for event in push_events_selected:

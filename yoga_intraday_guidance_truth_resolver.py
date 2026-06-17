@@ -24,6 +24,7 @@ SCHEMA_VERSION = "intraday_guidance_truth_resolver_v1"
 
 sys.path.insert(0, str(BASE_PATH))
 
+import tata_a_plan_ledger  # noqa: E402
 from yoga_relay_market_context import normalize_ts_code  # noqa: E402
 
 
@@ -379,8 +380,20 @@ def main(argv: Sequence[str]) -> int:
         payload = build_truth(trade_date)
         if args.write:
             write_json(truth_file(trade_date), payload)
+            payload["a_plan_ledger_sync"] = tata_a_plan_ledger.sync_intraday_truth_rows(payload["rows"])
     else:
         payload = build_truth_window(trade_date, int(args.lookback_trade_days), bool(args.write))
+        if args.write:
+            sync_summaries: list[JsonObject] = []
+            for summary in payload["summaries"]:
+                sync_payload = build_truth(str(summary["trade_date"]))
+                sync_summaries.append(
+                    {
+                        "trade_date": str(summary["trade_date"]),
+                        **tata_a_plan_ledger.sync_intraday_truth_rows(sync_payload["rows"]),
+                    }
+                )
+            payload["a_plan_ledger_sync"] = sync_summaries
     json.dump(payload, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
     sys.stdout.write("\n")
     return 0
